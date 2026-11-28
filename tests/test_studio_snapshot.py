@@ -1681,7 +1681,8 @@ const spawned = [];
 for (const fn of ["spawnSync", "execFileSync", "spawn", "execFile"]) {
   const orig = cp[fn];
   cp[fn] = function (...a) {
-    const args = (a[1] || []).filter((x) => x !== "-C" && !String(x).startsWith("/"));
+    const raw = a[1] || [];
+    const args = raw.filter((x, i) => x !== "-C" && raw[i - 1] !== "-C");
     spawned.push([a[0], ...args].slice(0, 3).join(" "));
     return orig.apply(this, a);
   };
