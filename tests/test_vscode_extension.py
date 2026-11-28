@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,6 +14,12 @@ from tools.validate import REPO_ROOT
 
 NODE_BIN = shutil.which("node")
 EXT_DIR = REPO_ROOT / "vscode-extension"
+EXT_ENTRY = EXT_DIR / "src" / "extension.mjs"
+
+
+def _isolated_env(tmp_path: Path) -> dict[str, str]:
+    """Environment that keeps Flow config and runtime state inside `tmp_path`."""
+    return {**os.environ, "FLOW_CONFIG_DIR": str(tmp_path / "cfg"), "FLOW_RUNTIME_DIR": str(tmp_path / "rt")}
 
 
 def _seed_workspace(tmp_path: Path) -> Path:
@@ -62,14 +69,19 @@ def _seed_workspace(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_vscode_extension_manifest_declares_cjs_entry_editor_native_commands_and_no_catalog_bloat() -> None:
-    """Verify vscode-extension/package.json uses extension.cjs, drops Knowledge Catalog, and adds native commands."""
+def test_vscode_extension_manifest_declares_bundled_entry_and_editor_native_commands() -> None:
+    """The manifest points at the bundled entry, activates on Flow workspaces only, and lists native commands."""
     pkg = json.loads((EXT_DIR / "package.json").read_text(encoding="utf-8"))
     root_pkg = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))
     assert pkg["name"] == "flow-studio"
     assert pkg["version"] == root_pkg["version"]
-    assert pkg["main"] == "./extension.cjs"
+    assert pkg["main"] == "./extension.js"
     assert "type" not in pkg
+    assert pkg["activationEvents"] == [
+        "workspaceContains:.agents/setup-state.json",
+        "workspaceContains:.agents/bundles/index.md",
+    ]
+    assert {"esbuild", "@vscode/vsce"} <= set(pkg["devDependencies"])
 
     contributes = pkg["contributes"]
     containers = contributes["viewsContainers"]["activitybar"]
@@ -113,13 +125,23 @@ def test_vscode_extension_comment_controller_status_bar_codelens_and_csp_webview
     """Verify SpecCommentController, status bar, SpecsTreeProvider, CodeLenses, and CSP-hardened queued webview."""
     assert NODE_BIN is not None
     ws = _seed_workspace(tmp_path)
-    ext_entry = EXT_DIR / "extension.mjs"
+    ext_entry = EXT_ENTRY
 
     probe_js = """
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
 import { pathToFileURL } from "node:url";
+
+const spawned = [];
+for (const fn of ["spawnSync", "execFileSync", "spawn", "execFile"]) {
+  const orig = cp[fn];
+  cp[fn] = function (...a) { spawned.push(String(a[0])); return orig.apply(this, a); };
+}
+syncBuiltinESMExports();
 
 const extUrl = pathToFileURL(process.argv[1]).href;
 const wsPath = process.argv[2];
+const watcherHandlers = [];
 
 const registeredCommands = new Map();
 const treeProviders = new Map();
@@ -212,10 +234,11 @@ const vscodeMock = {
       },
       update: async () => {},
     }),
-    createFileSystemWatcher: () => ({
-      onDidChange: () => ({ dispose() {} }),
-      onDidCreate: () => ({ dispose() {} }),
-      onDidDelete: () => ({ dispose() {} }),
+    createFileSystemWatcher: (glob) => ({
+      glob,
+      onDidChange: (fn) => { watcherHandlers.push(fn); return { dispose() {} }; },
+      onDidCreate: (fn) => { watcherHandlers.push(fn); return { dispose() {} }; },
+      onDidDelete: (fn) => { watcherHandlers.push(fn); return { dispose() {} }; },
       dispose() {},
     }),
     openTextDocument: async (uri) => ({ ...specDocMock, uri }),
@@ -275,6 +298,16 @@ const mod = await import(extUrl);
 const extUri = vscodeMock.Uri.file(process.argv[3]);
 const context = { extensionPath: process.argv[3], extensionUri: extUri, subscriptions: [] };
 await mod.activateWithVscode(context, vscodeMock);
+const spawnsDuringActivation = spawned.length;
+const statusBarTextAtActivation = statusBarItems[0]?.text || "";
+await new Promise((r) => setTimeout(r, 20));
+const spawnsAfterFirstPaint = spawned.length;
+
+let treeRefreshes = 0;
+treeProviders.get("flowSpecsTree").onDidChangeTreeData(() => { treeRefreshes += 1; });
+for (let i = 0; i < 20; i += 1) watcherHandlers[i % watcherHandlers.length]();
+await new Promise((r) => setTimeout(r, 450));
+const refreshesAfterBurst = treeRefreshes;
 
 const ranges = commentControllerRef.commentingRangeProvider.provideCommentingRanges(specDocMock);
 const draftThread = {
@@ -315,6 +348,10 @@ await webviewMessageListener({
 await mod.deactivate();
 
 process.stdout.write(JSON.stringify({
+  spawnsDuringActivation,
+  spawnsAfterFirstPaint,
+  statusBarTextAtActivation,
+  refreshesAfterBurst,
   rangeCount: ranges.length,
   openThreadCount: latestOpenThread.comments.length,
   resolvedContextValue: resolvedThread.contextValue,
@@ -334,9 +371,15 @@ process.stdout.write(JSON.stringify({
         text=True,
         capture_output=True,
         cwd=str(REPO_ROOT),
+        env=_isolated_env(tmp_path),
         check=True,
     )
     out = json.loads(proc.stdout)
+    assert out["spawnsDuringActivation"] == 0
+    assert out["spawnsAfterFirstPaint"] == 0
+    assert out["statusBarTextAtActivation"] == ""
+    assert out["refreshesAfterBurst"] == 1
+    assert not (tmp_path / "cfg" / "studio-cache.sqlite").exists()
     assert out["rangeCount"] == 1
     assert out["openThreadCount"] == 2
     assert out["resolvedContextValue"] == "flowReviewResolved"
@@ -371,7 +414,7 @@ def test_vscode_extension_follows_active_editor_workspace_and_syncs_webview(tmp_
         .replace("title: Studio UI", "title: Beta Workspace Plan"),
         encoding="utf-8",
     )
-    ext_entry = EXT_DIR / "extension.mjs"
+    ext_entry = EXT_ENTRY
 
     probe_js = """
 import { pathToFileURL } from "node:url";
@@ -553,6 +596,7 @@ process.stdout.write(JSON.stringify({
         text=True,
         capture_output=True,
         cwd=str(REPO_ROOT),
+        env=_isolated_env(tmp_path),
         check=True,
     )
     out = json.loads(proc.stdout)
@@ -567,7 +611,7 @@ process.stdout.write(JSON.stringify({
     vs_candidates = models_resp["result"].get("dynamicByHarness", {}).get("vscode", {}).get("candidates", [])
     discovered_ids = {c["model"] for c in vs_candidates}
     assert "gpt-5.4" in discovered_ids
-    assert (ws_beta / ".github" / "agents" / "flow-model-strong.agent.md").is_file()
+    assert not (ws_beta / ".github").exists()
     ws_events = [
         m["event"]
         for m in out["postedWebviewMessages"]
@@ -576,124 +620,133 @@ process.stdout.write(JSON.stringify({
     assert any(ev["workspacePath"] == str(ws_alpha) for ev in ws_events)
 
 
-@pytest.mark.skipif(NODE_BIN is None, reason="node is required")
-def test_vscode_extension_installer_creates_runnable_recursive_bundle(tmp_path: Path) -> None:
-    """Verify install.mjs recursively bundles sidecars/studio/ and the installed CJS entrypoint activates cleanly."""
+def _fake_editor_cli(bin_dir: Path, name: str, log: Path, installed: str | None) -> None:
+    """Write a stand-in editor CLI that logs its arguments and reports `installed` from --list-extensions."""
+    listing = f"cofin.flow-studio@{installed}" if installed else "ms-python.python@2026.1.0"
+    script = bin_dir / name
+    script.write_text(
+        "#!/bin/sh\n"
+        f'echo "{name} $*" >> "{log}"\n'
+        f'if [ "$1" = "--list-extensions" ]; then echo "{listing}"; fi\n'
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+
+
+@pytest.mark.skipif(NODE_BIN is None or os.name == "nt", reason="node and a POSIX shell are required")
+def test_vscode_extension_installer_uses_editor_cli_install_extension(tmp_path: Path) -> None:
+    """install.mjs installs the .vsix through each editor CLI on PATH and honours --update-only / --if-needed."""
     assert NODE_BIN is not None
-    ext_dir = tmp_path / "extensions"
-    ws = _seed_workspace(tmp_path / "ws")
-    installer = EXT_DIR / "install.mjs"
+    version = json.loads((EXT_DIR / "package.json").read_text(encoding="utf-8"))["version"]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "cli.log"
+    _fake_editor_cli(bin_dir, "code", log, installed="0.0.1")
+    _fake_editor_cli(bin_dir, "cursor", log, installed=None)
+    _fake_editor_cli(bin_dir, "windsurf", log, installed=version)
+    vsix = tmp_path / "flow-studio.vsix"
+    vsix.write_bytes(b"PK")
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{Path(NODE_BIN).parent}"}
 
-    proc_update_only_empty = subprocess.run(
-        [NODE_BIN, str(installer), "--extensions-dir", str(ext_dir), "--update-only"],
-        text=True,
-        capture_output=True,
-        cwd=str(REPO_ROOT),
-        check=True,
-    )
-    assert not list(ext_dir.glob("cofin.flow-studio-*"))
-    assert "No VS Code-compatible editor updated" in proc_update_only_empty.stdout
+    node = NODE_BIN
 
-    proc = subprocess.run(
-        [NODE_BIN, str(installer), "--extensions-dir", str(ext_dir)],
-        text=True,
-        capture_output=True,
-        cwd=str(REPO_ROOT),
-        check=True,
-    )
-    assert "Installed cofin.flow-studio@" in proc.stdout
-    installed_dirs = list(ext_dir.glob("cofin.flow-studio-*"))
-    assert len(installed_dirs) == 1
-    bundle_dir = installed_dirs[0]
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [node, str(EXT_DIR / "install.mjs"), *args], text=True, capture_output=True, env=env, check=True
+        )
 
-    for rel in (
-        "package.json",
-        "extension.cjs",
-        "extension.mjs",
-        "README.md",
-        "sidecars/studio/router.mjs",
-        "sidecars/studio/bridges/python.mjs",
-        "sidecars/studio/core/fs-io.mjs",
-        "sidecars/studio/spec/feedback.mjs",
-        "sidecars/studio/web/app.js",
-        "sidecars/studio/web/host-bridge.js",
-        "sidecars/studio/web/index.html",
-        "sidecars/studio/web/styles.css",
-    ):
-        assert (bundle_dir / rel).is_file(), f"Missing bundled asset: {rel}"
+    plan = json.loads(run("--dry-run", "--update-only", "--if-needed").stdout)
+    actions = {r["editor"]: r["action"] for r in plan["results"]}
+    assert actions == {"vscode": "install", "windsurf": "up-to-date"}
 
-    assert "./sidecars/studio/" in (bundle_dir / "extension.mjs").read_text(encoding="utf-8")
+    log.write_text("", encoding="utf-8")
+    out = run("--vsix", str(vsix), "--update-only", "--if-needed")
+    assert "vscode (" in out.stdout and ": installed" in out.stdout
+    install_calls = [line for line in log.read_text(encoding="utf-8").splitlines() if "--install-extension" in line]
+    assert install_calls == [f"code --install-extension {vsix} --force"]
 
-    # Actually load the installed bundle via CJS require() from outside the repo tree.
-    cjs_probe = """
-const path = require("node:path");
-const bundleDir = process.argv[1];
-const wsPath = process.argv[2];
-const cjsEntry = require(path.join(bundleDir, "extension.cjs"));
-if (typeof cjsEntry.activate !== "function" || typeof cjsEntry.deactivate !== "function") {
-  throw new Error("extension.cjs missing activate/deactivate exports");
-}
-import(require("node:url").pathToFileURL(path.join(bundleDir, "extension.mjs")).href).then(async (mod) => {
-  const cmds = new Set();
-  const vscodeMock = {
-    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
-    TreeItem: class { constructor(l, s) { this.label = l; this.collapsibleState = s; } },
-    EventEmitter: class { constructor() { this.event = () => ({ dispose() {} }); } fire() {} },
-    Uri: { file: (p) => ({ fsPath: p, toString: () => `file://${p}` }) },
-    ViewColumn: { One: 1 },
-    workspace: {
-      workspaceFolders: [{ uri: { fsPath: wsPath } }],
-      getConfiguration: () => ({ get: (_k, d) => d, update: async () => {} }),
-      createFileSystemWatcher: () => ({ onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {} }),
-    },
-    window: { registerTreeDataProvider: () => ({ dispose() {} }) },
-    languages: { registerCodeLensProvider: () => ({ dispose() {} }) },
-    commands: { registerCommand: (id) => { cmds.add(id); return { dispose() {} }; } },
-  };
-  await mod.activateWithVscode({ subscriptions: [] }, vscodeMock);
-  await mod.deactivate();
-  process.stdout.write(JSON.stringify({ ok: true, count: cmds.size }) + "\\n");
-});
-"""
-    load_proc = subprocess.run(
-        [NODE_BIN, "-e", cjs_probe, str(bundle_dir), str(ws)],
-        text=True,
-        capture_output=True,
-        cwd=str(tmp_path),
-        check=True,
-    )
-    loaded = json.loads(load_proc.stdout.strip().splitlines()[-1])
-    assert loaded["ok"] is True
-    assert loaded["count"] >= 10
-
-    proc_if_needed = subprocess.run(
-        [NODE_BIN, str(installer), "--extensions-dir", str(ext_dir), "--if-needed", "--update-only"],
-        text=True,
-        capture_output=True,
-        cwd=str(REPO_ROOT),
-        check=True,
-    )
-    assert "(up-to-date)" in proc_if_needed.stdout
+    log.write_text("", encoding="utf-8")
+    run("--vsix", str(vsix), "--target", "cursor")
+    assert log.read_text(encoding="utf-8").splitlines() == [f"cursor --install-extension {vsix} --force"]
 
 
-@pytest.mark.skipif(NODE_BIN is None, reason="node is required")
+@pytest.mark.skipif(NODE_BIN is None or os.name == "nt", reason="node and a POSIX shell are required")
 def test_vscode_extension_installer_runs_through_npm_bin_symlink(tmp_path: Path) -> None:
-    """Verify the installer runs when launched through a node_modules/.bin symlink, as npx does."""
+    """The installer runs when launched through a node_modules/.bin symlink, as npx does."""
     assert NODE_BIN is not None
     bin_dir = tmp_path / "node_modules" / ".bin"
     bin_dir.mkdir(parents=True)
     bin_link = bin_dir / "flow-studio-vscode"
     bin_link.symlink_to(EXT_DIR / "install.mjs")
-    ext_dir = tmp_path / "extensions"
+    cli_dir = tmp_path / "bin"
+    cli_dir.mkdir()
+    _fake_editor_cli(cli_dir, "code", tmp_path / "cli.log", installed=None)
     proc = subprocess.run(
-        [NODE_BIN, str(bin_link), "--extensions-dir", str(ext_dir)],
+        [NODE_BIN, str(bin_link), "--dry-run"],
         text=True,
         capture_output=True,
         cwd=str(tmp_path),
+        env={**os.environ, "PATH": f"{cli_dir}{os.pathsep}{Path(NODE_BIN).parent}"},
         check=True,
     )
-    assert "Installed cofin.flow-studio@" in proc.stdout
-    assert len(list(ext_dir.glob("cofin.flow-studio-*"))) == 1
+    expected = [{"editor": "vscode", "cli": str(cli_dir / "code"), "action": "install"}]
+    assert json.loads(proc.stdout)["results"] == expected
+
+
+@pytest.mark.skipif(
+    NODE_BIN is None or not (EXT_DIR / "node_modules" / "esbuild").is_dir(),
+    reason="node and vscode-extension dev dependencies (npm ci --prefix vscode-extension) required",
+)
+def test_vscode_extension_bundle_activates_through_require(tmp_path: Path) -> None:
+    """The esbuild bundle loads through CommonJS `require("vscode")` and activates without spawning processes."""
+    assert NODE_BIN is not None
+    subprocess.run([NODE_BIN, str(EXT_DIR / "build.mjs")], cwd=str(REPO_ROOT), check=True, capture_output=True)
+    bundle = EXT_DIR / "dist" / "pkg" / "extension.js"
+    assert (EXT_DIR / "dist" / "pkg" / "web" / "index.html").is_file()
+    ws = _seed_workspace(tmp_path / "ws")
+    probe = """
+const Module = require("node:module");
+const cp = require("node:child_process");
+let spawns = 0;
+for (const fn of ["spawnSync", "execFileSync", "spawn", "execFile"]) {
+  const orig = cp[fn];
+  cp[fn] = function (...a) { spawns += 1; return orig.apply(this, a); };
+}
+const d = { dispose() {} };
+const cmds = new Set();
+const vscode = {
+  EventEmitter: class { constructor() { this.event = () => d; } fire() {} },
+  TreeItem: class {}, TreeItemCollapsibleState: { None: 0 }, StatusBarAlignment: { Left: 1 },
+  Uri: { file: (p) => ({ fsPath: p }) },
+  window: { createStatusBarItem: () => ({ show() {}, hide() {}, dispose() {} }), registerTreeDataProvider: () => d },
+  languages: { registerCodeLensProvider: () => d },
+  workspace: {
+    workspaceFolders: [{ uri: { fsPath: process.argv[2] } }], textDocuments: [],
+    createFileSystemWatcher: () => ({ onDidChange() {}, onDidCreate() {}, onDidDelete() {}, dispose() {} }),
+  },
+  commands: { registerCommand: (id) => { cmds.add(id); return d; } },
+};
+const load = Module._load;
+Module._load = function (req, ...rest) { return req === "vscode" ? vscode : load.call(this, req, ...rest); };
+const ext = require(process.argv[1]);
+const ctx = { subscriptions: [] };
+Promise.resolve(ext.activate(ctx)).then(() => new Promise((r) => setTimeout(r, 30))).then(async () => {
+  for (const s of ctx.subscriptions) s.dispose?.();
+  await ext.deactivate();
+  process.stdout.write(JSON.stringify({ commands: cmds.size, spawns }) + "\\n");
+});
+"""
+    proc = subprocess.run(
+        [NODE_BIN, "-e", probe, str(bundle), str(ws)],
+        text=True,
+        capture_output=True,
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path),
+        check=True,
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert out == {"commands": 14, "spawns": 0}
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node is required")
@@ -703,7 +756,7 @@ def test_vscode_extension_installer_help_prints_usage_without_installing(tmp_pat
     assert NODE_BIN is not None
     ext_dir = tmp_path / "extensions"
     proc = subprocess.run(
-        [NODE_BIN, str(EXT_DIR / "install.mjs"), flag, "--extensions-dir", str(ext_dir)],
+        [NODE_BIN, str(EXT_DIR / "install.mjs"), flag],
         text=True,
         capture_output=True,
         cwd=str(tmp_path),

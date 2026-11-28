@@ -1,35 +1,30 @@
 # Flow Studio for VS Code & Cursor
 
-**Flow Studio** brings editor-native Spec-Driven Development (`OKF v0.2`) directly into **VS Code**, **Cursor**, **Windsurf**, and **Positron** — without requiring Python, DuckDB, or external services.
+**Flow Studio** brings editor-native Spec-Driven Development (`OKF v0.2`) into **VS Code**, **Cursor**, **Windsurf**, and **Positron**. Specs are read straight from your working tree; there is no database, Python, or background service to install.
 
 ## Features
 
-- **Native Inline Spec Review (`CommentController`)**: Add, reply to, resolve, and reopen line-anchored review notes directly in the gutter of any `.agents/bundles/specs/**/*.md` or bundle doc. Notes persist to Flow's out-of-tree `SpecFeedbackStore` (`<git-common-dir>/spec-feedback/`) and dispatch straight into `/flow:revise`.
-- **Active-Flow Status Bar & Quick Actions**: Displays the active spec, verified task count, and unresolved review notes in the status bar with a single-click action menu (`Sync`, `Implement`, `Review`, `Revise`, `Search Bundle Notes`, `Open Flow Studio`).
-- **Specs & Tasks Explorer**: Browse specs, chapters, and tasks with status icons, open Markdown worksheets directly in the editor, and launch implement/review/sync actions inline.
-- **Actionable `spec.md` CodeLenses**: Inline `Implement <chapter>`, `Review Flow`, `Sync`, `Revise (N open notes)`, and `Open in Flow Studio` links at the top of every spec.
-- **Optional Studio Webview**: Open the full multi-branch spec/DAG/activity dashboard on demand inside a CSP-hardened VS Code Webview.
+- **Inline Spec Review**: Add, reply to, resolve, and reopen line-anchored review notes in the gutter of any `.agents/bundles/specs/**/*.md` or bundle doc. Notes are stored in `<git-common-dir>/spec-feedback/` and sent to `/flow:revise`.
+- **Status Bar & Quick Actions**: The active spec, task progress, and open review notes, with one-click `Sync`, `Implement`, `Review`, `Revise`, `Search`, and `Open Flow Studio`.
+- **Specs & Tasks Explorer**: Specs, chapters, and tasks with status icons; open any worksheet in the editor.
+- **`spec.md` CodeLenses**: `Implement <chapter>`, `Review Flow`, `Sync`, `Revise (N open notes)`, and `Open in Flow Studio`.
+- **Studio Webview**: The full Studio dashboard, started on demand.
 
 ## Installation
 
-### One-Command Remote Install via `npx`
-
 ```bash
-# Auto-detect installed VS Code-compatible editors and install cofin.flow-studio
+# Install into every editor CLI on PATH (code, code-insiders, cursor, windsurf, positron)
 npx --yes --package github:cofin/flow flow-studio-vscode
 
-# Target a specific editor (vscode | vscode-insiders | cursor | windsurf | positron | all)
+# Or target one editor
 npx --yes --package github:cofin/flow flow-studio-vscode --target cursor
 ```
 
-### Contributors (From a Local Checkout)
+The installer runs `<editor> --install-extension flow-studio-<version>.vsix`. Run it from a Remote-SSH, WSL, or dev-container terminal to install on that remote host. Reload the window afterwards.
+
+### From a checkout
 
 ```bash
-# Bundle and install into detected editors
-make install-vscode
-
-# Or symlink live checkout for extension development
-node ./vscode-extension/install.mjs --link
+make install-vscode   # npm ci, bundle with esbuild, package the .vsix, install it
+make vsix             # only build dist/flow-studio-<version>.vsix
 ```
-
-Reload the window (`Developer: Reload Window` in the Command Palette) after installing. Existing installs are kept up to date automatically on `SessionStart` (`--update-only`).

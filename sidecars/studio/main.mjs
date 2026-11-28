@@ -147,6 +147,45 @@ const API_ROUTES = [
   "/api/run-entrypoint",
 ];
 
+const READ_DEADLINE_MS = 20_000;
+/** @type {Map<string, Promise<any>>} */
+const inflightReads = new Map();
+
+/**
+ * Share one computation between identical concurrent reads, so a burst of polls costs one pass.
+ *
+ * @param {string} routePath
+ * @param {Record<string, any>} data
+ */
+function coalescedRead(routePath, data) {
+  const key = `${routePath}\n${JSON.stringify(data)}`;
+  const pending = inflightReads.get(key);
+  if (pending) return pending;
+  const work = service.handleApi(routePath, data).finally(() => inflightReads.delete(key));
+  inflightReads.set(key, work);
+  return work;
+}
+
+/**
+ * @template T
+ * @param {Promise<T>} work
+ * @returns {Promise<T>}
+ */
+function withDeadline(work) {
+  /** @type {NodeJS.Timeout | undefined} */
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DeadlineError()), READ_DEADLINE_MS);
+  });
+  return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+}
+
+class DeadlineError extends Error {
+  constructor() {
+    super("Flow Studio is still computing this view; retry shortly.");
+  }
+}
+
 function createApiHandler(routePath, { readOnly = false } = {}) {
   return async (rawData) => {
     try {
@@ -161,13 +200,22 @@ function createApiHandler(routePath, { readOnly = false } = {}) {
           });
         }
       }
-      const result = await service.handleApi(routePath, data);
+      const result = readOnly
+        ? await withDeadline(coalescedRead(routePath, data))
+        : await service.handleApi(routePath, data);
       return new Response(JSON.stringify(result), {
         contentType: "application/json; charset=utf-8",
         status: 200,
         headers: SEC_HEADERS,
       });
     } catch (err) {
+      if (err instanceof DeadlineError) {
+        return new Response(JSON.stringify({ error: err.message, retryAfterMs: 2000 }), {
+          contentType: "application/json; charset=utf-8",
+          status: 503,
+          headers: { ...SEC_HEADERS, "Retry-After": "2" },
+        });
+      }
       const status = err instanceof StudioRequestError ? 400 : 500;
       const message = err instanceof Error ? err.message : "Unexpected sidecar error";
       return new Response(JSON.stringify({ error: message }), {

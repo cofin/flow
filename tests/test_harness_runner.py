@@ -185,7 +185,12 @@ def test_cross_harness_runner_worktree_symlinking_and_quota_model_fallback(tmp_p
         "});"
         "process.stdout.write(JSON.stringify(res) + '\\n');"
     )
-    env = {**os.environ, "FLOW_HARNESS_BIN_DIR": str(mock_bin), "FLOW_CONFIG_DIR": str(tmp_path / "cfg")}
+    env = {
+        **os.environ,
+        "FLOW_HARNESS_BIN_DIR": str(mock_bin),
+        "FLOW_CONFIG_DIR": str(tmp_path / "cfg"),
+        "CLAUDE_CONFIG_DIR": str(tmp_path / "claude"),
+    }
     proc = subprocess.run(
         [NODE_BIN, "--input-type=module", "-e", js],
         env=env,

@@ -55,9 +55,9 @@ Flow separates planning and review from isolated task execution:
 
 ## Flow Studio & Extensions
 
-Flow includes **Flow Studio** ([`studio.md`](skills/flow/references/studio.md)) and cross-harness orchestration ([`orchestration.md`](skills/flow/references/orchestration.md)). It runs across **Google Antigravity** (`mcp_config.json` + `sidecars/studio/mcp-server.mjs` MCP App), **Claude Code** (`mods/claude-flow/`), **Codex CLI** (`CodexAppServerBridge`), **VS Code & Cursor** (`vscode-extension/`), and **OpenCode V2** (`.opencode/plugins/flow.js`):
+Flow includes **Flow Studio** ([`studio.md`](skills/flow/references/studio.md)) and cross-harness orchestration ([`orchestration.md`](skills/flow/references/orchestration.md)). It runs across **Google Antigravity** (`sidecars/studio/sidecar.json` Sidecar + `mcp_config.json` tools), **Claude Code** (`mods/claude-flow/`), **Codex CLI** (`CodexAppServerBridge`), **VS Code & Cursor** (`vscode-extension/`), and **OpenCode V2** (`.opencode/plugins/flow.js`):
 
-- **Antigravity Sidecar, MCP App & Standalone Studio**: Runs Flow Studio in Antigravity App and Antigravity Web via `sidecars/studio/sidecar.json` (`GET` read transport for Hub proxies) alongside `mcp_config.json` MCP tools and an inline `flow_status` card. Also ships a standalone loopback server (`npx --yes --package github:cofin/flow flow-studio`).
+- **Antigravity Sidecar & Standalone Studio**: Runs Flow Studio in Antigravity App and Antigravity Web via `sidecars/studio/sidecar.json`, alongside `mcp_config.json` agent tools and an inline `flow_status` card. Also ships a standalone loopback server (`npx --yes --package github:cofin/flow flow-studio`). Specs are read from the working tree and the configured spec branch; nothing is indexed into a database by default.
 - **Editor-Native VS Code / Cursor Extension**: Adds inline spec review comments (`CommentController`) in `spec.md` gutters synced to `<git-common-dir>/spec-feedback/` and `/flow:revise`. Includes an active-flow status bar, Specs & Tasks explorer, CodeLenses, and an optional Studio webview.
 - **Instant Pure-Node Bundle Search (Opt-In DuckDB)**: Searches local and sibling `.agents/bundles/` workspaces with zero-Python BM25 and graph lint (`flow catalog search|lint|drift`). Optional DuckDB + `EmbeddingGemma` semantic indexing (`tools/catalog/`) stays strictly opt-in (`FLOW_ENABLE_DUCKDB=1` or `uv sync --group catalog && uv run flow-catalog`).
 
@@ -96,7 +96,7 @@ Then run `/plugins` inside a Codex session to enable `flow`, or update with `cod
 ### Cursor
 
 1. **Agent Plugin (`.cursor-plugin/plugin.json`)**: Install Flow as a Cursor plugin (`https://github.com/cofin/flow`) so skills, subagents, and lifecycle hooks (`hooks/hooks-cursor.json`) load automatically.
-2. **Flow Studio Extension (`vscode-extension/`)**: Install directly from GitHub without cloning the repository (existing installs are kept in sync on `SessionStart` via `--update-only`):
+2. **Flow Studio Extension (`vscode-extension/`)**: Install from GitHub without cloning. The installer uses each editor's CLI (`cursor --install-extension`), and `SessionStart` updates existing installs in the background:
 
 ```bash
 npx --yes --package github:cofin/flow flow-studio-vscode --target cursor
@@ -116,14 +116,14 @@ If OpenCode reports `Plugin must export a default definition with an id and an e
 
 ### VS Code / Copilot ( plus Windsurf & Positron )
 
-1. **Chat / Agent Plugin**: Install Flow through **Chat: Install Plugin From Source** (or from a local checkout, where `make install-vscode` / `node ./vscode-extension/install.mjs --link` can also be used for local development).
-2. **Flow Studio Extension (`vscode-extension/`)**: Run the one-line installer from GitHub (no Git clone needed) to bundle `vscode-extension/` + `sidecars/studio/` and register `cofin.flow-studio` into your editor's `extensions.json`. Then reload the window (`Developer: Reload Window`):
+1. **Chat / Agent Plugin**: Install Flow through **Chat: Install Plugin From Source**. From a local checkout, `make install-vscode` builds and installs the extension.
+2. **Flow Studio Extension (`vscode-extension/`)**: Run the one-line installer (no Git clone needed). It installs the release `.vsix` with each editor CLI on `PATH`; from a Remote-SSH or WSL terminal it installs on the remote host. Then reload the window (`Developer: Reload Window`):
 
 ```bash
-# Auto-detect installed VS Code-compatible editors and install cofin.flow-studio
+# Install into every editor CLI on PATH (code, code-insiders, cursor, windsurf, positron)
 npx --yes --package github:cofin/flow flow-studio-vscode
 
-# Or target a specific editor (vscode | vscode-insiders | cursor | windsurf | positron | all)
+# Or target one editor
 npx --yes --package github:cofin/flow flow-studio-vscode --target vscode
 ```
 

@@ -1,8 +1,8 @@
 {
   "name": "flow-studio",
   "displayName": "Flow Studio",
-  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to /flow:revise, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and optional Studio dashboard.",
-  "version": "0.34.1",
+  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to /flow:revise, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and an optional Studio dashboard. Specs are read straight from your working tree.",
+  "version": "0.35.0",
   "publisher": "cofin",
   "license": "Apache-2.0",
   "icon": "icon.png",
@@ -10,7 +10,7 @@
     "color": "#202235",
     "theme": "dark"
   },
-  "main": "./extension.cjs",
+  "main": "./extension.js",
   "engines": {
     "vscode": "^1.93.0"
   },
@@ -20,13 +20,7 @@
   ],
   "activationEvents": [
     "workspaceContains:.agents/setup-state.json",
-    "workspaceContains:.agents/bundles/index.md",
-    "onView:flowSpecsTree",
-    "onCommand:flow.openStudio",
-    "onCommand:flow.newSpec",
-    "onCommand:flow.syncSpecs",
-    "onCommand:flow.searchDocs",
-    "onCommand:flow.quickActions"
+    "workspaceContains:.agents/bundles/index.md"
   ],
   "contributes": {
     "viewsContainers": {
@@ -214,5 +208,17 @@
         }
       }
     }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cofin/flow.git"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "package": "node build.mjs --package"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2"
   }
 }

@@ -16,8 +16,8 @@ import {
   StudioStateStore,
   writeJsonAtomic,
 } from "../core/fs-io.mjs";
-import { GitRunner, resolveGitIdentity } from "../core/git.mjs";
-import { DEFAULT_FEEDBACK_STORE_DIR, resolveWorktreeContext } from "../core/worktree.mjs";
+import { resolveGitIdentity } from "../core/git.mjs";
+import { DEFAULT_FEEDBACK_STORE_DIR, findCommonGitDir, resolveWorktreeContext } from "../core/worktree.mjs";
 
 export const VALID_COMMENT_KINDS = new Set(["feedback", "change_request", "question", "approval"]);
 export const VALID_COMMENT_STATES = new Set(["open", "addressed", "dismissed"]);
@@ -289,6 +289,8 @@ export class SpecFeedbackStore {
     this.workspaceRoot = workspaceRoot ? path.resolve(workspaceRoot) : null;
     this.env = env;
     this.repoLocator = repoLocator || null;
+    /** @type {string | null | undefined} */
+    this.commonGitDir = undefined;
     if (this.workspaceRoot) {
       const wt = resolveWorktreeContext(this.workspaceRoot);
       this.agentsBaseRoot = wt.effectiveAgentsRoot;
@@ -311,11 +313,11 @@ export class SpecFeedbackStore {
    * @returns {string | null}
    */
   resolveCommonGitDir() {
-    if (!this.workspaceRoot || !fs.existsSync(this.workspaceRoot)) return null;
-    const git = GitRunner.forWorkspace(this.workspaceRoot, { timeoutMs: 2500, env: this.env });
-    if (!git.isGitRepo()) return null;
-    const common = git.gitCommonDir();
-    return common.ok && common.value ? common.value : null;
+    if (this.commonGitDir === undefined) {
+      this.commonGitDir =
+        this.workspaceRoot && fs.existsSync(this.workspaceRoot) ? findCommonGitDir(this.workspaceRoot) : null;
+    }
+    return this.commonGitDir;
   }
 
   /**

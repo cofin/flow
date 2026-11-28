@@ -72,6 +72,65 @@ export function safeLinkPath(src, dst) {
 }
 
 /**
+ * Locate the per-worktree Git dir and `<git-common-dir>` for `startDir` by walking up to the nearest
+ * `.git` marker, without spawning git.
+ *
+ * @param {string} startDir
+ * @returns {{ gitDir: string, commonDir: string } | null}
+ */
+export function findGitDirs(startDir) {
+  let dir = path.resolve(startDir);
+  for (;;) {
+    const marker = path.join(dir, ".git");
+    try {
+      const st = fs.statSync(marker);
+      if (st.isDirectory()) return { gitDir: marker, commonDir: marker };
+      if (st.isFile()) {
+        const match = fs.readFileSync(marker, "utf8").match(/^gitdir:\s*(.+)$/m);
+        if (!match) return null;
+        const gitDir = path.resolve(dir, match[1].trim());
+        const commonFile = path.join(gitDir, "commondir");
+        const commonDir = fs.existsSync(commonFile)
+          ? path.resolve(gitDir, fs.readFileSync(commonFile, "utf8").trim())
+          : gitDir;
+        return { gitDir, commonDir };
+      }
+    } catch {
+      // No marker at this level.
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+/**
+ * @param {string} startDir
+ * @returns {string | null}
+ */
+export function findCommonGitDir(startDir) {
+  return findGitDirs(startDir)?.commonDir || null;
+}
+
+/**
+ * Current branch name from `HEAD`, or null when detached or outside Git. Reads files only.
+ *
+ * @param {string} startDir
+ * @returns {string | null}
+ */
+export function readCurrentBranch(startDir) {
+  const dirs = findGitDirs(startDir);
+  if (!dirs) return null;
+  try {
+    const head = fs.readFileSync(path.join(dirs.gitDir, "HEAD"), "utf8").trim();
+    const match = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+    return match ? match[1] : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Resolve linked Git worktree metadata without spawning git when `.git` is a regular file,
  * falling back to `git rev-parse --git-common-dir` when needed.
  *

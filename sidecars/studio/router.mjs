@@ -13,9 +13,8 @@ import { ActivityMonitor } from "./activity-monitor.mjs";
 import { AntigravityBridge } from "./bridges/antigravity.mjs";
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { buildEntrypointCommand, detectWorkspacePython } from "./bridges/python.mjs";
-import { StudioCacheStore } from "./core/cache-store.mjs";
 import { isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
-import { GitRunner } from "./core/git.mjs";
+import { readCurrentBranch } from "./core/worktree.mjs";
 import { CatalogBridge, DEFAULT_PLUGIN_ROOT } from "./knowledge/catalog.mjs";
 import { DynamicModelCatalog } from "./models/inventory.mjs";
 import { AdaptiveModelRouter, DecisionEngine } from "./models/routing.mjs";
@@ -67,6 +66,8 @@ export class StudioApiService {
     const explicitEnvDefault = this.env.FLOW_STUDIO_DEFAULT_WORKSPACE
       ? path.resolve(this.env.FLOW_STUDIO_DEFAULT_WORKSPACE)
       : null;
+    /** A host-supplied default (standalone `--workspace`, VS Code folder) outranks discovered workspaces. */
+    this.explicitDefaultWorkspace = explicitEnvDefault && fs.existsSync(explicitEnvDefault) ? explicitEnvDefault : null;
     const cwdCandidate = process.cwd() ? path.resolve(process.cwd()) : null;
     this.workspaceRegistry = new WorkspaceRegistry(explicitEnvDefault || cwdCandidate, {
       env: this.env,
@@ -99,7 +100,6 @@ export class StudioApiService {
     });
     /** @type {Set<string>} */
     this.indexedWorkspaces = new Set();
-    this.cache = StudioCacheStore.shared({ env: this.env });
   }
 
   /**
@@ -173,7 +173,7 @@ export class StudioApiService {
         if (candidate && fs.existsSync(candidate)) return candidate;
       }
     }
-    return this.workspaceRegistry.getLastActiveWorkspace() || this.defaultWorkspace;
+    return this.explicitDefaultWorkspace || this.workspaceRegistry.getLastActiveWorkspace() || this.defaultWorkspace;
   }
 
   /**
@@ -199,13 +199,23 @@ export class StudioApiService {
         for (const dWs of discovered.workspaces) {
           if (fs.existsSync(dWs)) this.workspaceRegistry.addWorkspace(dWs, { setActive: false });
         }
-        if (!explicitWs && activeFromClient.length === 0 && discovered.activeWorkspace && fs.existsSync(discovered.activeWorkspace)) {
+        if (
+          !explicitWs &&
+          activeFromClient.length === 0 &&
+          !this.explicitDefaultWorkspace &&
+          discovered.activeWorkspace &&
+          fs.existsSync(discovered.activeWorkspace)
+        ) {
           this.workspaceRegistry.addWorkspace(discovered.activeWorkspace, { setActive: true });
         }
       }
 
       const ws =
-        explicitWs || activeFromClient[0] || this.workspaceRegistry.getLastActiveWorkspace() || this.defaultWorkspace;
+        explicitWs ||
+        activeFromClient[0] ||
+        this.explicitDefaultWorkspace ||
+        this.workspaceRegistry.getLastActiveWorkspace() ||
+        this.defaultWorkspace;
       const workspaces = this.workspaceRegistry.listWorkspaces();
       if (ws && !workspaces.includes(ws)) workspaces.unshift(ws);
 
@@ -260,24 +270,18 @@ export class StudioApiService {
         this.workspaceRegistry.addWorkspace(ws, { setActive: data.setActive !== false });
       }
       const snap = BundleSnapshotBuilder.build(ws);
-      let currentBranch = null;
-      let otherBranchSpecs = [];
-      if (data.includeBranches !== false) {
-        const scanner = new GitBranchSpecScanner(ws, { env: this.env });
-        const git = await GitRunner.forWorkspace(ws, { env: this.env });
-        if (git) {
-          currentBranch = await git.revParseVerify("HEAD", { abbrevRef: true });
-        }
-        const allBranchSpecs = await scanner.listAllBranchSpecs({
-          localSpecs: snap.specs,
-          includeArchived: Boolean(data.includeArchived),
-        });
-        otherBranchSpecs = allBranchSpecs.filter((s) => !s.on_current_branch);
-      }
+      const scanner = new GitBranchSpecScanner(ws, { env: this.env });
+      const localIds = new Set(snap.specs.map((s) => s.flowId));
+      const otherBranchSpecs = scanner
+        .readConfiguredBranch({ includeArchived: Boolean(data.includeArchived) })
+        .filter((s) => !localIds.has(s.flow_id));
       const contentEtag = sha1Hex(
-        JSON.stringify({ specs: snap.specs, otherBranchSpecs, knowledge: snap.knowledge, counts: snap.counts }),
+        JSON.stringify({ specs: snap.specs, otherBranchSpecs, knowledge: snap.knowledge, counts: snap.counts, live: snap.liveEtag }),
       );
-      return { ...snap, currentBranch, otherBranchSpecs, contentEtag };
+      if (data.etag && data.etag === contentEtag) {
+        return { unchanged: true, contentEtag };
+      }
+      return { ...snap, currentBranch: readCurrentBranch(ws), specBranch: scanner.specBranch, otherBranchSpecs, contentEtag };
     }
 
     if (routePath === "/api/portfolio-snapshot") {
@@ -823,7 +827,6 @@ export class StudioApiService {
   close() {
     this.catalog.close();
     this.harnessRunner.codexBridge?.close();
-    this.cache.close();
   }
 
   async #ensureWorkspaceIndexed(ws) {

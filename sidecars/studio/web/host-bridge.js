@@ -9,10 +9,9 @@
  */
 (function initFlowHostBridge() {
   const vscodeApi = typeof window.acquireVsCodeApi === "function" ? window.acquireVsCodeApi() : null;
-  const mcpSdk = window.__FLOW_MCP_APP__ && window.__MCP_EXT_APPS__ ? window.__MCP_EXT_APPS__ : null;
-  const isMcpApp = Boolean(mcpSdk && !vscodeApi && !window.__FLOW_STANDALONE__);
-  const isSidecar = Boolean(window.sidecar && !vscodeApi && !isMcpApp && !window.__FLOW_STANDALONE__);
-  const hostKind = vscodeApi ? "vscode" : isMcpApp ? "mcp-app" : isSidecar ? "antigravity" : "standalone";
+  const isSidecar = Boolean(window.sidecar && !vscodeApi && !window.__FLOW_STANDALONE__);
+  const hostKind = vscodeApi ? "vscode" : isSidecar ? "antigravity" : "standalone";
+  const READ_TIMEOUT_MS = 15_000;
 
   const READ_API_ROUTES = new Set([
     "/api/studio-context",
@@ -45,10 +44,6 @@
   const pendingVsCode = new Map();
   /** @type {Set<(evt: any) => void>} */
   const listeners = new Set();
-  /** @type {Set<(payload: any) => void>} */
-  const toolResultListeners = new Set();
-  /** @type {any} */
-  let lastToolResult = null;
   /** @type {string[]} */
   let activeWorkspaceUris =
     typeof window.__FLOW_INITIAL_WORKSPACE__ === "string" && window.__FLOW_INITIAL_WORKSPACE__.trim()
@@ -60,86 +55,9 @@
     canUpdateContext: false,
     canOpenFile: Boolean(vscodeApi || (isSidecar && typeof window.sidecar?.ui?.toggleAuxPane === "function")),
     canOpenExternal: !vscodeApi,
+    canWrite: true,
+    pushesSnapshots: Boolean(vscodeApi),
   };
-
-  /** @type {any} */
-  let mcpApp = null;
-  /** @type {Promise<void>} */
-  let mcpReadyPromise = Promise.resolve();
-  const MAX_INFLIGHT_MCP_CALLS = 3;
-  let inflightMcpCalls = 0;
-  /** @type {Array<() => void>} */
-  const mcpCallQueue = [];
-
-  function runWithMcpSlot(fn) {
-    return new Promise((resolve, reject) => {
-      const execute = async () => {
-        inflightMcpCalls += 1;
-        try {
-          resolve(await fn());
-        } catch (err) {
-          reject(err);
-        } finally {
-          inflightMcpCalls -= 1;
-          const next = mcpCallQueue.shift();
-          if (next) next();
-        }
-      };
-      if (inflightMcpCalls < MAX_INFLIGHT_MCP_CALLS) {
-        void execute();
-      } else {
-        mcpCallQueue.push(() => void execute());
-      }
-    });
-  }
-
-  function applyMcpHostContext(ctx) {
-    if (!ctx || !mcpSdk) return;
-    if (ctx.theme && typeof mcpSdk.applyDocumentTheme === "function") {
-      mcpSdk.applyDocumentTheme(ctx.theme);
-      document.documentElement.setAttribute("data-theme", ctx.theme === "dark" ? "dark" : "light");
-    }
-    if (ctx.styles?.variables && typeof mcpSdk.applyHostStyleVariables === "function") {
-      mcpSdk.applyHostStyleVariables(ctx.styles.variables);
-    }
-  }
-
-  if (isMcpApp) {
-    mcpApp = new mcpSdk.App({ name: "Flow Studio", version: "0.34.0" }, {});
-    mcpApp.ontoolinput = () => {};
-    mcpApp.ontoolresult = (result) => {
-      const payload = result?.structuredContent ?? null;
-      lastToolResult = payload;
-      if (payload?.workspace) {
-        activeWorkspaceUris = [String(payload.workspace)];
-      }
-      for (const fn of toolResultListeners) {
-        try {
-          fn(payload);
-        } catch {
-          // Ignore listener failure.
-        }
-      }
-    };
-    mcpApp.onhostcontextchanged = (ctx) => {
-      applyMcpHostContext(ctx);
-      for (const fn of listeners) fn({ type: "theme.changed", context: ctx });
-    };
-
-    mcpReadyPromise = (async () => {
-      try {
-        await mcpApp.connect();
-        const hostCaps = (typeof mcpApp.getHostCapabilities === "function" ? mcpApp.getHostCapabilities() : {}) || {};
-        capabilities.canSendMessage = Boolean(hostCaps.message);
-        capabilities.canUpdateContext = Boolean(hostCaps.updateModelContext);
-        capabilities.canOpenFile = true;
-        capabilities.canOpenExternal = Boolean(hostCaps.openLinks);
-        applyMcpHostContext(typeof mcpApp.getHostContext === "function" ? mcpApp.getHostContext() : null);
-      } catch {
-        // Keep defaults if host connect fails in headless test harnesses.
-      }
-    })();
-  }
 
   /**
    * Normalize a `file://` URI or filesystem path for comparison.
@@ -216,7 +134,6 @@
       }
     });
   } else if (
-    !isMcpApp &&
     !isSidecar &&
     urlParams.get("sse") !== "0" &&
     typeof window.EventSource === "function"
@@ -275,42 +192,23 @@
       });
     }
 
-    if (isMcpApp && mcpApp) {
-      await mcpReadyPromise;
-      return runWithMcpSlot(async () => {
-        const res = await mcpApp.callServerTool({
-          name: "flow_studio_api",
-          arguments: { route: routePath, payload: enrichedPayload },
-        });
-        if (res?.isError) {
-          const errText =
-            Array.isArray(res.content) && res.content[0]?.text
-              ? res.content[0].text
-              : `MCP tool call failed (${routePath})`;
-          throw new Error(errText);
-        }
-        if (res && res.structuredContent !== undefined) {
-          return res.structuredContent;
-        }
-        const rawText = Array.isArray(res?.content) ? res.content.find((c) => c?.text)?.text : "";
-        if (rawText) {
-          try {
-            return JSON.parse(rawText);
-          } catch {
-            return { text: rawText };
-          }
-        }
-        return {};
-      });
-    }
-
     if (isSidecar) {
       if (isReadApiRequest(routePath, enrichedPayload)) {
         const serialized = JSON.stringify(enrichedPayload);
         const encoded = encodeURIComponent(serialized);
         const getUrl = `${routePath}?payload=${encoded}`;
         if (getUrl.length < 7500) {
-          const resp = await fetch(getUrl, { method: "GET" });
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), READ_TIMEOUT_MS);
+          let resp;
+          try {
+            resp = await fetch(getUrl, { method: "GET", signal: controller.signal });
+          } catch (err) {
+            if (controller.signal.aborted) throw new Error("Flow Studio did not answer in time; retrying.");
+            throw err;
+          } finally {
+            clearTimeout(timer);
+          }
           const data = await resp.json().catch(() => ({}));
           if (!resp.ok) {
             throw new Error(data.error || `Request failed (${resp.status})`);
@@ -333,6 +231,12 @@
         body: JSON.stringify(enrichedPayload),
       });
       const data = await resp.json().catch(() => ({}));
+      if (resp.status === 401) {
+        capabilities.canWrite = false;
+        throw new Error(
+          "This pane can read but not write: the host did not grant it a session token. Ask the agent in chat, or use Antigravity Desktop.",
+        );
+      }
       if (!resp.ok) {
         throw new Error(data.error || `Request failed (${resp.status})`);
       }
@@ -388,35 +292,6 @@
       return { sent: true, mode: "vscode" };
     }
 
-    if (isMcpApp && mcpApp) {
-      await mcpReadyPromise;
-      if (capabilities.canSendMessage && typeof mcpApp.sendMessage === "function") {
-        const meta = options.startNew
-          ? { "com.google.antigravity/message": { target: "new" } }
-          : undefined;
-        await mcpApp.sendMessage({
-          role: "user",
-          content: [{ type: "text", text: message }],
-          ...(meta ? { _meta: meta } : {}),
-        });
-        return { sent: true, mode: options.startNew ? "new-conversation" : "mcp-message" };
-      }
-      const res = await api("/api/start-workspace-conversation", {
-        workspacePath: options.workspacePath,
-        message,
-        title: options.title || message.slice(0, 60),
-      }).catch(() => ({ workspace_bound: false }));
-      if (res?.workspace_bound && res?.conversation_id) {
-        return { sent: true, mode: "workspace-cascade", conversationId: res.conversation_id };
-      }
-      await copyText(message);
-      return {
-        sent: false,
-        copied: true,
-        reason: "Copied command to clipboard (open Flow Studio in a conversation side panel to send directly).",
-      };
-    }
-
     if (isSidecar) {
       const matchesActiveChat =
         activeWorkspaceUris.length === 0 || isWorkspaceMatchingActiveChat(options.workspacePath);
@@ -457,20 +332,13 @@
   }
 
   /**
-   * Attach text context to the user's next message when supported by the MCP App host.
+   * Copy text context for the user's next message.
    *
    * @param {string} text
    */
   async function attachContext(text) {
     const clean = String(text || "").trim();
     if (!clean) return { attached: false };
-    if (isMcpApp && mcpApp) {
-      await mcpReadyPromise;
-      if (capabilities.canUpdateContext && typeof mcpApp.updateModelContext === "function") {
-        await mcpApp.updateModelContext({ content: [{ type: "text", text: clean }] });
-        return { attached: true };
-      }
-    }
     await copyText(clean);
     return { attached: false, copied: true };
   }
@@ -488,15 +356,6 @@
     if (vscodeApi) {
       vscodeApi.postMessage({ type: "openFile", absPath, relPath, line });
       return true;
-    }
-    if (isMcpApp && mcpApp && typeof mcpSdk?.toggleAuxPaneFile === "function") {
-      await mcpReadyPromise;
-      try {
-        const res = await mcpSdk.toggleAuxPaneFile(mcpApp, `file://${absPath}`);
-        return !res?.isError;
-      } catch {
-        return false;
-      }
     }
     if (isSidecar && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
       window.sidecar.ui.toggleAuxPane({
@@ -518,9 +377,6 @@
       typeof workspacePath === "string" && workspacePath.trim()
         ? `?workspace=${encodeURIComponent(workspacePath.trim())}`
         : "";
-    if (isMcpApp) {
-      return;
-    }
     if (isSidecar && typeof window.sidecar?.ui?.toggleAuxPane === "function") {
       window.sidecar.ui.toggleAuxPane({
         tabType: "sidecarView",
@@ -550,16 +406,12 @@
   }
 
   /**
-   * Resolve initial workspace URIs from URL parameters, Antigravity sidecar, MCP App tool result,
-   * or VS Code globals, using a bounded timeout so Sidebar views never hang before a chat opens.
+   * Resolve initial workspace URIs from URL parameters, the Antigravity sidecar, or VS Code globals, using a bounded timeout so Sidebar views never hang before a chat opens.
    *
    * @param {number} [timeoutMs]
    * @returns {Promise<string[]>}
    */
   async function getInitialWorkspaceUris(timeoutMs = 350) {
-    if (isMcpApp) {
-      await mcpReadyPromise;
-    }
     const explicitUri = urlParams.get("workspaceUri") || "";
     const explicitWs = urlParams.get("workspace") || "";
     if (explicitUri.trim()) {
@@ -617,13 +469,6 @@
     onEvent(fn) {
       listeners.add(fn);
       return () => listeners.delete(fn);
-    },
-    onToolResult(fn) {
-      toolResultListeners.add(fn);
-      if (lastToolResult) {
-        queueMicrotask(() => fn(lastToolResult));
-      }
-      return () => toolResultListeners.delete(fn);
     },
     getInitialWorkspaceUris,
     getInitialWorkspaceUri,

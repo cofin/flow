@@ -88,7 +88,7 @@ clean:                                              ## Cleanup temporary build a
 .PHONY: lint
 lint:                                               ## Check Markdown, Python, and JavaScript sources without changing them
 	@npx --yes markdownlint-cli2 $(MARKDOWN_GLOBS)
-	@for f in bin/*.mjs sidecars/studio/*.mjs sidecars/studio/*/*.mjs sidecars/studio/web/app.js sidecars/studio/web/host-bridge.js .opencode/plugins/flow.js mods/claude-flow/hooks/*.mjs vscode-extension/*.mjs vscode-extension/*.cjs; do [ -f "$$f" ] && node --check "$$f"; done
+	@for f in bin/*.mjs sidecars/studio/*.mjs sidecars/studio/*/*.mjs sidecars/studio/web/app.js sidecars/studio/web/host-bridge.js .opencode/plugins/flow.js mods/claude-flow/hooks/*.mjs vscode-extension/*.mjs vscode-extension/src/*.mjs; do [ ! -f "$$f" ] || node --check "$$f" || exit 1; done
 	@uv run ruff check tools/ tests/ workflows/flow_common/
 	@uv run ruff format --check tools/ tests/ workflows/flow_common/
 	@uv run mypy tools/ tests/
@@ -123,8 +123,13 @@ check: lint validate test                           ## Verify sources, manifests
 studio:                                             ## Launch standalone Flow Studio UI on loopback HTTP + SSE
 	@node ./sidecars/studio/server.mjs
 
+.PHONY: vsix
+vsix:                                               ## Bundle and package the Flow Studio extension (.vsix in dist/)
+	@npm ci --prefix vscode-extension --no-audit --no-fund --silent
+	@node ./vscode-extension/build.mjs --package
+
 .PHONY: install-vscode
-install-vscode:                                     ## Install Flow Studio extension into VS Code / Cursor / Windsurf
+install-vscode: vsix                                ## Build the .vsix and install it with each editor CLI on PATH
 	@node ./vscode-extension/install.mjs
 
 .PHONY: build-mcp-sdk

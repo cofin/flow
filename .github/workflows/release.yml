@@ -35,6 +35,14 @@ jobs:
           UV_PYTHON: "3.11"
         run: make build
 
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Package Flow Studio extension
+        run: make vsix
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v1
         with:

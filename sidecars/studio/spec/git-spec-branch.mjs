@@ -9,9 +9,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { StudioCacheStore } from "../core/cache-store.mjs";
 import { extractH1, FrontmatterCodec, FrontmatterDocument } from "../core/frontmatter.mjs";
-import { isClosedState, sha256Hex, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
+import { isClosedState, KeyedMemo, sha256Hex, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
 import { GitRunner, IndexFreeBranchWriter, RepoLocator, resolveGitIdentity } from "../core/git.mjs";
 import { PRBodyValidator } from "../core/git-tools.mjs";
 import {
@@ -24,6 +23,11 @@ import { parseFeedbackJsonText, SpecComment, SpecFeedbackStore } from "./feedbac
 import { SpecEngine } from "./spec-engine.mjs";
 
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+
+/** Parsed spec trees per commit SHA; commits are immutable, so entries never go stale. */
+const REF_SPECS_MEMO = new KeyedMemo({ maxEntries: 128 });
+const OPEN_PRS_MEMO = new KeyedMemo({ maxEntries: 32, ttlMs: 60_000 });
+const REMOTE_BLOB_MEMO = new KeyedMemo({ maxEntries: 2048 });
 const CONFLICT_START_RE = /^<{7}(?: .*)?$/m;
 const CONFLICT_SEP_RE = /^={7}$/m;
 const CONFLICT_END_RE = /^>{7}(?: .*)?$/m;
@@ -840,6 +844,10 @@ export class AgentsBranchSync {
   }
 }
 
+function refPatternsFor(includeRemote) {
+  return includeRemote ? ["refs/heads", "refs/remotes/origin"] : ["refs/heads"];
+}
+
 /**
  * Scans specs across HEAD, linked worktrees, local/remote branches, and `flow-specs` / `*-specs` hubs.
  */
@@ -863,7 +871,6 @@ export class GitBranchSpecScanner {
     this.specBranch = setup.spec_branch || DEFAULT_SPEC_BRANCH;
     this.env = env;
     this.git = GitRunner.forWorkspace(this.effectiveRoot, { timeoutMs: 5000, env });
-    this.cache = StudioCacheStore.shared({ env });
     this.feedback = new SpecFeedbackStore(this.effectiveRoot, { env });
   }
 
@@ -872,10 +879,9 @@ export class GitBranchSpecScanner {
   }
 
   listOpenPullRequests({ refresh = false } = {}) {
-    const commonRes = this.git.isGitRepo() ? this.git.gitCommonDir() : { ok: false, value: "" };
-    const commonDir = commonRes.ok && commonRes.value ? commonRes.value : this.effectiveRoot;
-    const nowBucket = refresh ? String(Date.now()) : String(Math.floor(Date.now() / 20_000));
-    return this.cache.getOrComputeWorkspace(commonDir, "open_prs_v1", nowBucket, () => {
+    const key = this.effectiveRoot;
+    if (refresh) OPEN_PRS_MEMO.cache.delete(key);
+    return OPEN_PRS_MEMO.getOrCompute(key, () => {
       if (!this.git.remoteUrl("origin").ok) return [];
       try {
         const items = this.git.runHubJson(
@@ -923,9 +929,13 @@ export class GitBranchSpecScanner {
         ? "refs/heads/main"
         : null;
     const defaultSha = defaultRef ? this.git.revParseVerify(defaultRef).value : null;
+    const mergedRefs = new Set();
+    if (defaultRef) {
+      const merged = this.git.readGit(["for-each-ref", `--merged=${defaultRef}`, "--format=%(refname)", ...refPatternsFor(includeRemote)]);
+      if (merged.ok) for (const line of merged.stdout.split(/\r?\n/)) if (line.trim()) mergedRefs.add(line.trim());
+    }
 
-    const refPatterns = ["refs/heads"];
-    if (includeRemote) refPatterns.push("refs/remotes/origin");
+    const refPatterns = refPatternsFor(includeRemote);
     const forEach = this.git.readGit([
       "for-each-ref",
       "--sort=-committerdate",
@@ -968,7 +978,7 @@ export class GitBranchSpecScanner {
         defaultSha &&
         sha !== defaultSha
       ) {
-        if (this.git.readGit(["merge-base", "--is-ancestor", sha, defaultRef]).ok) continue;
+        if (mergedRefs.has(fullRef)) continue;
       }
 
       byBranch.set(shortBranch, {
@@ -1002,12 +1012,8 @@ export class GitBranchSpecScanner {
 
   scanRefSpecs(refInfo, { includeArchived = false } = {}) {
     if (!refInfo?.commit_sha || !refInfo?.git_ref) return [];
-    const commonRes = this.git.gitCommonDir();
-    const commonDir = commonRes.ok && commonRes.value ? commonRes.value : this.effectiveRoot;
-    const rawSpecs = this.cache.getOrComputeWorkspace(
-      commonDir,
-      `branch_specs_v1_${refInfo.branch.replace(/[^a-zA-Z0-9._-]/g, "_")}`,
-      refInfo.commit_sha,
+    const rawSpecs = REF_SPECS_MEMO.getOrCompute(
+      `${this.effectiveRoot}::${this.setup.bundle_root}::${refInfo.commit_sha}::${refInfo.is_orphan_hub ? 1 : 0}`,
       () => this.#parseSpecsFromCommit(refInfo),
     );
     return rawSpecs
@@ -1100,6 +1106,45 @@ export class GitBranchSpecScanner {
       }
     }
     return [...byFlow.values()];
+  }
+
+  /**
+   * Specs on the configured spec branch (`spec_branch` in `setup-state.json`, default `flow-specs`).
+   * Costs one `for-each-ref` when the branch is absent; otherwise `ls-tree` + one `cat-file --batch`
+   * per new commit, memoized by commit SHA.
+   */
+  readConfiguredBranch({ includeArchived = false } = {}) {
+    if (!this.specBranch || this.specBranch.startsWith("-")) return [];
+    const res = this.git.readGit([
+      "for-each-ref",
+      "--format=%(refname)\t%(objectname)\t%(committerdate:unix)",
+      `refs/heads/${this.specBranch}`,
+      `refs/remotes/origin/${this.specBranch}`,
+    ]);
+    if (!res.ok) return [];
+    const refs = res.stdout
+      .split(/\r?\n/)
+      .filter((line) => line.trim())
+      .map((line) => {
+        const [gitRef = "", sha = "", ts = "0"] = line.split("\t");
+        return { gitRef, sha, ts: Number.parseInt(ts, 10) || 0 };
+      });
+    const chosen = refs.find((r) => r.gitRef.startsWith("refs/heads/")) || refs[0];
+    if (!chosen?.sha) return [];
+    return this.scanRefSpecs(
+      {
+        branch: this.specBranch,
+        git_ref: chosen.gitRef,
+        commit_sha: chosen.sha,
+        committer_ts: chosen.ts,
+        is_remote: chosen.gitRef.startsWith("refs/remotes/"),
+        is_current: false,
+        is_orphan_hub: true,
+        worktree_path: null,
+        pr: null,
+      },
+      { includeArchived },
+    );
   }
 
   readDocumentFromRef(relPath, gitRef) {
@@ -1277,10 +1322,15 @@ export class GitBranchSpecScanner {
       blobsBySpec.get(key).files.set(match.subPath, { relPath, sha: meta[2] });
     }
 
-    const readBlob = (sha) => {
-      const res = this.git.readGit(["cat-file", "-p", sha]);
-      return res.ok ? res.stdout : "";
-    };
+    const neededShas = [];
+    for (const bucket of blobsBySpec.values()) {
+      if (!bucket.files.has("spec.md")) continue;
+      for (const info of bucket.files.values()) {
+        if (info.relPath.endsWith(".md") || info.relPath.endsWith(".json")) neededShas.push(info.sha);
+      }
+    }
+    const blobs = this.git.readBlobs(neededShas);
+    const readBlob = (sha) => blobs.get(sha) || "";
 
     const parseTasksMap = (entries, flowId, chapterId) => {
       const out = [];
@@ -1550,7 +1600,6 @@ export class SpecBranchPuller {
       }
     }
 
-    StudioCacheStore.shared({ env: this.env }).invalidateWorkspace(this.effectiveRoot);
     return {
       ok: true,
       flow_id: cleanFlow,
@@ -1723,7 +1772,6 @@ export class SpecPrPublisher {
       }
     }
 
-    StudioCacheStore.shared({ env: this.env }).invalidateWorkspace(this.effectiveRoot);
     return {
       ok: true,
       flow_id: cleanFlow,
@@ -1828,7 +1876,6 @@ export class SpecPrPublisher {
         comments: group.comments,
       });
     }
-    StudioCacheStore.shared({ env: this.env }).invalidateWorkspace(this.effectiveRoot);
     return { ok: true, imported_count: importedCount, pr_number: resolvedPr.number };
   }
 
@@ -2243,7 +2290,6 @@ export class OrphanSpecBranchSync {
       else throw new Error(`Failed to push ${this.specBranch} to origin: ${(pushRes.stderr || pushRes.stdout).trim()}`);
     }
 
-    StudioCacheStore.shared({ env: this.env }).invalidateWorkspace(this.effectiveRoot);
     return {
       ok: true,
       branch: this.specBranch,
@@ -2339,7 +2385,6 @@ export class RemoteRepoSpecClient {
     this.repoSlug = `${this.owner}/${this.repo}`;
     this.specBranch = specBranch || DEFAULT_SPEC_BRANCH;
     this.env = env;
-    this.cache = StudioCacheStore.shared({ env });
     this.feedback = new SpecFeedbackStore(null, { env, repoLocator: this.repoSlug });
     const cwd = workspacePath && fs.existsSync(workspacePath) ? path.resolve(workspacePath) : os.tmpdir();
     this.git = GitRunner.forWorkspace(cwd, { hubBinary, timeoutMs: 15000, env });
@@ -2450,10 +2495,8 @@ export class RemoteRepoSpecClient {
   }
 
   #fetchBlobText(blobSha) {
-    return this.cache.getOrComputeWorkspace(
-      path.join(os.tmpdir(), `flow-remote-${this.owner}-${this.repo}`),
-      "blob_v1",
-      blobSha,
+    return REMOTE_BLOB_MEMO.getOrCompute(
+      `${this.host}/${this.repoSlug}:${blobSha}`,
       () => {
         const blob = this.git.runApiJson(`repos/${this.owner}/${this.repo}/git/blobs/${blobSha}`, { host: this.host });
         if (!blob || typeof blob.content !== "string") {

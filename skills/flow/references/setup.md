@@ -118,10 +118,13 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
        "workflow_preferences": {
          "ignore_policy": "shared",
          "model_routing": "auto",
-         "sha_tracking": "strict"
+         "sha_tracking": "strict",
+         "spec_branch": "flow-specs"
        }
      }
      ```
+
+   - `spec_branch` names the one shared spec branch Flow Studio reads besides the working tree; it is skipped when the branch does not exist.
 
    - Keep any existing optional `knowledge_catalog` block (`enabled`, `project_id`, `location`, `entry_group`, `entry_groups`, `content_layout`, `last_synced_sha256`) when updating `.agents/setup-state.json`.
 4. Verify all relative links in `.agents/bundles/index.md`, `knowledge/index.md`, and `.agents/skills/index.md` resolve on disk, and ask whether to start the first flow (`/flow:spec` or `/flow:prd`).

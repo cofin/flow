@@ -228,8 +228,8 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
-def test_antigravity_mcp_app_server_capabilities_resources_and_api_bridge(tmp_path: Path) -> None:
-    """Verify mcp-server.mjs negotiates MCP App capabilities, bundles CSP-safe HTML, and bridges StudioApiService."""
+def test_mcp_server_exposes_agent_tools_and_status_card_only(tmp_path: Path) -> None:
+    """mcp-server.mjs serves agent tools plus the inline status card; the Studio UI ships as the Sidecar."""
     assert NODE_BIN is not None
     ws = _seed_studio_workspace(tmp_path)
     mcp_uri = (REPO_ROOT / "sidecars" / "studio" / "mcp-server.mjs").as_uri()
@@ -240,76 +240,35 @@ import {{ createMcpSession }} from {json.dumps(mcp_uri)};
 const ws = process.argv[1];
 const uiSession = createMcpSession({{ defaultWorkspace: ws }});
 const cliSession = createMcpSession({{ defaultWorkspace: ws }});
-
+const uiCaps = {{ extensions: {{ "io.modelcontextprotocol/ui": {{}} }} }};
 const uiInit = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 1,
-  method: "initialize",
-  params: {{
-    capabilities: {{
-      extensions: {{
-        "io.modelcontextprotocol/ui": {{}},
-        "com.google.antigravity/ui": {{ entrypoints: ["aux_pane", "global"] }},
-      }},
-    }},
-  }},
+  jsonrpc: "2.0", id: 1, method: "initialize", params: {{ capabilities: uiCaps }},
 }});
 const uiTools = await uiSession.handle({{ jsonrpc: "2.0", id: 2, method: "tools/list" }});
 const uiResources = await uiSession.handle({{ jsonrpc: "2.0", id: 3, method: "resources/list" }});
 const studioHtml = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 4,
-  method: "resources/read",
-  params: {{ uri: "ui://flow/studio.html" }},
+  jsonrpc: "2.0", id: 4, method: "resources/read", params: {{ uri: "ui://flow/studio.html" }},
 }});
 const statusCardHtml = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 5,
-  method: "resources/read",
-  params: {{ uri: "ui://flow/status-card.html" }},
+  jsonrpc: "2.0", id: 5, method: "resources/read", params: {{ uri: "ui://flow/status-card.html" }},
 }});
-const launchRes = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 6,
-  method: "tools/call",
-  params: {{ name: "flow_studio", arguments: {{}} }},
+const statusRes = await uiSession.handle({{
+  jsonrpc: "2.0", id: 6, method: "tools/call", params: {{ name: "flow_status", arguments: {{}} }},
 }});
-const snapRes = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 7,
-  method: "tools/call",
-  params: {{
-    name: "flow_studio_api",
-    arguments: {{ route: "/api/bundle-snapshot", payload: {{ workspacePath: ws }} }},
-  }},
-}});
-const badRouteRes = await uiSession.handle({{
-  jsonrpc: "2.0",
-  id: 8,
-  method: "tools/call",
-  params: {{ name: "flow_studio_api", arguments: {{ route: "/api/does-not-exist", payload: {{}} }} }},
-}});
-
 await cliSession.handle({{ jsonrpc: "2.0", id: 1, method: "initialize", params: {{ capabilities: {{}} }} }});
 const cliTools = await cliSession.handle({{ jsonrpc: "2.0", id: 2, method: "tools/list" }});
-
 uiSession.close();
 cliSession.close();
 
 process.stdout.write(JSON.stringify({{
   uiCaps: uiInit.result.capabilities,
   uiToolNames: uiTools.result.tools.map((t) => t.name),
-  studioTool: uiTools.result.tools.find((t) => t.name === "flow_studio"),
   statusTool: uiTools.result.tools.find((t) => t.name === "flow_status"),
-  apiTool: uiTools.result.tools.find((t) => t.name === "flow_studio_api"),
-  cliToolNames: cliTools.result.tools.map((t) => t.name),
-  cliStudioTool: cliTools.result.tools.find((t) => t.name === "flow_studio"),
+  cliStatusTool: cliTools.result.tools.find((t) => t.name === "flow_status"),
   resourceUris: uiResources.result.resources.map((r) => r.uri),
-  studioContent: studioHtml.result.contents[0],
+  studioError: studioHtml.error,
   statusCardContent: statusCardHtml.result.contents[0],
-  launchRes: launchRes.result,
-  snapRepo: snapRes.result.structuredContent.repoName,
-  badRouteError: badRouteRes.error,
+  statusIsError: Boolean(statusRes.result?.isError),
 }}) + "\\n");
 """
     run_res = subprocess.run(
@@ -322,31 +281,15 @@ process.stdout.write(JSON.stringify({{
     out = json.loads(run_res.stdout.strip().splitlines()[-1])
 
     assert "io.modelcontextprotocol/ui" in out["uiCaps"]["extensions"]
-    assert "flow_studio" in out["uiToolNames"]
-    assert "flow_studio_api" in out["uiToolNames"]
-    assert "flow_studio_api" not in out["cliToolNames"]
-    assert "_meta" not in out["cliStudioTool"]
-
-    assert "com.google.antigravity/ui" not in out["studioTool"]["_meta"]
-    assert out["studioTool"]["_meta"]["ui"]["resourceUri"] == "ui://flow/studio.html"
+    assert "flow_studio" not in out["uiToolNames"]
+    assert "flow_studio_api" not in out["uiToolNames"]
+    assert out["resourceUris"] == ["ui://flow/status-card.html"]
+    assert out["studioError"]["code"] == -32602
     assert out["statusTool"]["_meta"]["ui"]["resourceUri"] == "ui://flow/status-card.html"
-    assert out["apiTool"]["_meta"]["ui"]["visibility"] == ["app"]
-
-    html_text = out["studioContent"]["text"]
-    assert out["studioContent"]["mimeType"] == "text/html;profile=mcp-app"
-    assert len(html_text.encode("utf-8")) < 10 * 1024 * 1024
-    assert "<script src=" not in html_text
-    assert '<link rel="stylesheet"' not in html_text
-    assert "__MCP_EXT_APPS__" in html_text
-    assert "__FLOW_MCP_APP__" in html_text
-
-    card_text = out["statusCardContent"]["text"]
+    assert "_meta" not in out["cliStatusTool"]
     assert out["statusCardContent"]["mimeType"] == "text/html;profile=mcp-app"
-    assert "<script src=" not in card_text
-
-    assert len(json.dumps(out["launchRes"]).encode("utf-8")) < 1024 * 1024
-    assert out["snapRepo"] == "payments-service"
-    assert out["badRouteError"]["code"] == -32602
+    assert "<script src=" not in out["statusCardContent"]["text"]
+    assert out["statusIsError"] is False
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
@@ -372,6 +315,7 @@ const sandbox = {{
   clearTimeout,
   queueMicrotask,
   encodeURIComponent,
+  AbortController,
   fetch: async (url, init = {{}}) => {{
     calls.push({{ url: String(url), method: init.method || "GET", headers: init.headers || {{}} }});
     return {{ ok: true, status: 200, async json() {{ return {{ ok: true }}; }} }};
@@ -518,157 +462,6 @@ service.close();
     assert out["createdFlowId"] == "follow-selected-workspace"
     assert Path(out["createdAbsPath"]).is_file()
     assert ws_two.as_posix() in out["createdAbsPath"].replace("\\", "/")
-
-
-@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
-def test_host_bridge_mcp_app_concurrency_queue_dispatch_context_and_open_file(tmp_path: Path) -> None:
-    """Verify host-bridge.js MCP App driver throttles tool calls, sends messages, attaches context, and opens files."""
-    assert NODE_BIN is not None
-    ws_active = tmp_path / "active-repo"
-    ws_active.mkdir()
-
-    probe_js = """
-import fs from "node:fs";
-import vm from "node:vm";
-
-const bridgePath = process.argv[1];
-const wsActive = process.argv[2];
-
-let inflight = 0;
-let peakInflight = 0;
-const serverCalls = [];
-const sentMessages = [];
-const attachedContexts = [];
-const openedFiles = [];
-const appliedThemes = [];
-
-class MockMcpApp {
-  constructor() {
-    this.ontoolinput = null;
-    this.ontoolresult = null;
-    this.onhostcontextchanged = null;
-  }
-  async connect() {}
-  getHostCapabilities() {
-    return { serverTools: {}, message: {}, updateModelContext: {}, openLinks: {} };
-  }
-  getHostContext() {
-    return { theme: "dark", styles: { variables: { "--color-background-primary": "#111" } } };
-  }
-  async callServerTool({ name, arguments: args }) {
-    inflight += 1;
-    peakInflight = Math.max(peakInflight, inflight);
-    serverCalls.push({ name, route: args.route });
-    await new Promise((r) => setTimeout(r, 15));
-    inflight -= 1;
-    return { content: [{ type: "text", text: "ok" }], structuredContent: { route: args.route, ok: true } };
-  }
-  async sendMessage(msg) {
-    sentMessages.push(msg);
-  }
-  async updateModelContext(ctx) {
-    attachedContexts.push(ctx);
-  }
-}
-
-let mockAppInstance = null;
-const docAttrs = {};
-const sandboxWindow = {
-  __FLOW_MCP_APP__: true,
-  __MCP_EXT_APPS__: {
-    App: class extends MockMcpApp {
-      constructor(...a) {
-        super(...a);
-        mockAppInstance = this;
-      }
-    },
-    applyDocumentTheme: (t) => appliedThemes.push(t),
-    applyHostStyleVariables: () => {},
-    toggleAuxPaneFile: async (_app, uri) => {
-      openedFiles.push(uri);
-      return { isError: false };
-    },
-  },
-  document: {
-    documentElement: {
-      setAttribute: (k, v) => { docAttrs[k] = v; },
-    },
-  },
-  location: { pathname: "/", search: "" },
-  navigator: { clipboard: { writeText: async () => {} } },
-  URL,
-  URLSearchParams,
-  setTimeout,
-  clearTimeout,
-  queueMicrotask,
-};
-sandboxWindow.window = sandboxWindow;
-
-const code = fs.readFileSync(bridgePath, "utf8");
-vm.runInNewContext(code, sandboxWindow);
-
-const host = sandboxWindow.flowHost;
-const toolResults = [];
-host.onToolResult((p) => toolResults.push(p));
-mockAppInstance.ontoolresult({ structuredContent: { workspace: wsActive, initialTab: "review" } });
-
-const parallelResults = await Promise.all([
-  host.api("/api/studio-context", {}),
-  host.api("/api/bundle-snapshot", { workspacePath: wsActive }),
-  host.api("/api/activity", { workspacePath: wsActive }),
-  host.api("/api/harnesses", { workspacePath: wsActive }),
-  host.api("/api/permissions", { workspacePath: wsActive }),
-  host.api("/api/catalog-status", { workspacePath: wsActive }),
-]);
-
-const dispatchRes = await host.dispatchPrompt({ workspacePath: wsActive, message: "/flow:spec demo" });
-const newConvRes = await host.dispatchPrompt({ workspacePath: wsActive, message: "/flow:review demo", startNew: true });
-const ctxRes = await host.attachContext("Open notes for demo");
-const opened = await host.openFile(wsActive, ".agents/bundles/specs/demo/spec.md");
-
-process.stdout.write(JSON.stringify({
-  kind: host.kind,
-  peakInflight,
-  parallelCount: parallelResults.length,
-  serverCallsCount: serverCalls.length,
-  dispatchRes,
-  newConvRes,
-  sentMessages,
-  ctxRes,
-  attachedContexts,
-  opened,
-  openedFiles,
-  appliedThemes,
-  docAttrs,
-  toolResults,
-}) + "\\n");
-"""
-    proc = subprocess.run(
-        [
-            NODE_BIN,
-            "--input-type=module",
-            "-e",
-            probe_js,
-            str(REPO_ROOT / "sidecars" / "studio" / "web" / "host-bridge.js"),
-            str(ws_active),
-        ],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out["kind"] == "mcp-app"
-    assert out["peakInflight"] <= 3
-    assert out["parallelCount"] == 6
-    assert out["serverCallsCount"] == 6
-    assert out["dispatchRes"]["mode"] == "mcp-message"
-    assert out["newConvRes"]["mode"] == "new-conversation"
-    assert out["sentMessages"][1]["_meta"]["com.google.antigravity/message"]["target"] == "new"
-    assert out["ctxRes"]["attached"] is True
-    assert out["opened"] is True
-    assert out["openedFiles"][0].endswith("/.agents/bundles/specs/demo/spec.md")
-    assert out["appliedThemes"] == ["dark"]
-    assert out["toolResults"][0]["workspace"] == str(ws_active)
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
@@ -1007,7 +800,7 @@ def test_mcp_server_and_claude_mod_hooks(tmp_path: Path) -> None:
         "const toolsRes = await handleMcpRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' },"
         "  { defaultWorkspace: ws });"
         "const resRead = await handleMcpRequest({"
-        "  jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://flow/studio' }"
+        "  jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'ui://flow/status-card.html' }"
         "}, { defaultWorkspace: ws });"
         "const tasksRes = await handleMcpRequest({"
         "  jsonrpc: '2.0', id: 4, method: 'tools/call',"
@@ -1614,53 +1407,6 @@ def test_multi_branch_spec_scanner_puller_orphan_and_index_free_writer(tmp_path:
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
-@pytest.mark.parametrize(
-    ("case_id", "force_json"),
-    (
-        ("sqlite-wal-or-json", "0"),
-        ("forced-json-fallback", "1"),
-    ),
-)
-def test_studio_cache_store_sqlite_and_json_fallback(tmp_path: Path, case_id: str, force_json: str) -> None:
-    """Verify StudioCacheStore computes, serves cache hits, and invalidates cleanly in both modes."""
-    assert NODE_BIN is not None
-    sample_file = tmp_path / "doc.md"
-    sample_file.write_text("# V1\n", encoding="utf-8")
-    cache_uri = (REPO_ROOT / "sidecars" / "studio" / "core" / "cache-store.mjs").as_uri()
-    cache_dir_json = json.dumps(str(tmp_path / "cache"))
-    sample_json = json.dumps(str(sample_file))
-    force_json_js = json.dumps(force_json)
-    js = (
-        f"import {{ StudioCacheStore }} from {json.dumps(cache_uri)};"
-        f"const store = new StudioCacheStore({{ dataDir: {cache_dir_json},"
-        f" env: {{ FLOW_FORCE_JSON_CACHE: {force_json_js} }} }});"
-        "store.setKv('ns', 'k1', { hello: 'world' });"
-        "const kv = store.getKv('ns', 'k1');"
-        "let computeCount = 0;"
-        "const computeFn = () => { computeCount += 1; return { rev: computeCount }; };"
-        f"const f1 = store.getOrComputeFile({sample_json}, 'doc', computeFn);"
-        f"const f2 = store.getOrComputeFile({sample_json}, 'doc', computeFn);"
-        "const diag = store.diagnostics();"
-        "store.close();"
-        "process.stdout.write(JSON.stringify({ kv, f1, f2, computeCount, diag }) + '\\n');"
-    )
-    proc = subprocess.run(
-        [NODE_BIN, "--input-type=module", "-e", js],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out["kv"] == {"hello": "world"}, f"[{case_id}]"
-    assert out["f1"]["rev"] == 1
-    assert out["f2"]["rev"] == 1
-    assert out["computeCount"] == 1
-    if force_json == "1":
-        assert out["diag"]["backend"] == "json"
-
-
-@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
 def test_antigravity_bridge_model_filtering_and_catalog_opt_in_default(tmp_path: Path) -> None:
     """Verify AntigravityBridge model picker filtering and CatalogBridge pure-Node BM25 default."""
     assert NODE_BIN is not None
@@ -1914,3 +1660,182 @@ def test_studio_web_app_renders_external_source_pills_and_compact_reader_chrome(
     assert "md-outline-bar" in app_src
     assert "dag-view-header-compact" in app_src
     assert 'c.externalSource ? el("span"' not in app_src
+
+
+def _git(ws: Path, *args: str) -> str:
+    """Run git in `ws` with a fixed identity and return stdout."""
+    env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.com",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.com",
+    }
+    return subprocess.run(["git", "-C", str(ws), *args], env=env, capture_output=True, text=True, check=True).stdout
+
+
+_SPAWN_COUNTING_SNAPSHOT_JS = """
+import cp from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+const spawned = [];
+for (const fn of ["spawnSync", "execFileSync", "spawn", "execFile"]) {
+  const orig = cp[fn];
+  cp[fn] = function (...a) {
+    const raw = a[1] || [];
+    const args = raw.filter((x, i) => x !== "-C" && raw[i - 1] !== "-C");
+    spawned.push([a[0], ...args].slice(0, 3).join(" "));
+    return orig.apply(this, a);
+  };
+}
+syncBuiltinESMExports();
+const { StudioApiService } = await import(process.argv[1]);
+const ws = process.argv[2];
+const svc = new StudioApiService({ env: { ...process.env, FLOW_STUDIO_DEFAULT_WORKSPACE: ws } });
+const first = await svc.handleApi("/api/bundle-snapshot", { workspacePath: ws });
+const firstSpawns = spawned.splice(0);
+const second = await svc.handleApi("/api/bundle-snapshot", { workspacePath: ws, etag: first.contentEtag });
+const secondSpawns = spawned.splice(0);
+svc.close();
+process.stdout.write(JSON.stringify({
+  local: first.specs.map((s) => s.flowId),
+  other: first.otherBranchSpecs.map((s) => [s.flow_id, s.source_branch]),
+  currentBranch: first.currentBranch,
+  firstSpawns,
+  second,
+  secondSpawns,
+}) + "\\n");
+"""
+
+
+@pytest.mark.skipif(NODE_BIN is None or shutil.which("git") is None, reason="node and git required")
+def test_bundle_snapshot_reads_working_tree_and_configured_spec_branch_only(tmp_path: Path) -> None:
+    """Feature branches are never scanned; the configured spec branch is read with one batched blob read."""
+    assert NODE_BIN is not None
+    ws = _seed_studio_workspace(tmp_path)
+    _git(ws, "init", "-q", "-b", "main")
+    _git(ws, "add", "-A")
+    _git(ws, "commit", "-q", "-m", "init")
+    for idx in range(5):
+        _git(ws, "checkout", "-q", "-b", f"feature-{idx}")
+        spec_dir = ws / ".agents" / "bundles" / "specs" / f"feature-spec-{idx}"
+        spec_dir.mkdir(parents=True)
+        (spec_dir / "spec.md").write_text(f"---\nflow_id: feature-spec-{idx}\n---\n# F{idx}\n", encoding="utf-8")
+        _git(ws, "add", "-A")
+        _git(ws, "commit", "-q", "-m", f"feature {idx}")
+        _git(ws, "checkout", "-q", "main")
+        shutil.rmtree(spec_dir, ignore_errors=True)
+    _git(ws, "checkout", "-q", "--orphan", "flow-specs")
+    _git(ws, "rm", "-rqf", ".")
+    hub_dir = ws / ".agents" / "bundles" / "specs" / "shared-roadmap"
+    hub_dir.mkdir(parents=True, exist_ok=True)
+    (hub_dir / "spec.md").write_text("---\nflow_id: shared-roadmap\nstate: active\n---\n# Shared\n", encoding="utf-8")
+    (hub_dir / "tasks").mkdir()
+    (hub_dir / "tasks" / "t01-a.md").write_text("---\nid: t01\nstate: pending\n---\n# A\n", encoding="utf-8")
+    _git(ws, "add", "-A")
+    _git(ws, "commit", "-q", "-m", "hub")
+    _git(ws, "checkout", "-q", "-f", "main")
+
+    router = (REPO_ROOT / "sidecars" / "studio" / "router.mjs").as_uri()
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", _SPAWN_COUNTING_SNAPSHOT_JS, router, str(ws)],
+        env={**os.environ, "FLOW_CONFIG_DIR": str(tmp_path / "cfg"), "FLOW_RUNTIME_DIR": str(tmp_path / "rt")},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["local"] == ["idempotent-webhooks"]
+    assert out["other"] == [["shared-roadmap", "flow-specs"]]
+    assert out["currentBranch"] == "main"
+    assert sorted(cmd.split(" ")[1] for cmd in out["firstSpawns"]) == ["cat-file", "for-each-ref", "ls-tree"]
+    assert out["second"] == {"unchanged": True, "contentEtag": out["second"]["contentEtag"]}
+    assert [cmd.split(" ")[1] for cmd in out["secondSpawns"]] == ["for-each-ref"]
+    assert not (tmp_path / "cfg" / "studio-cache.sqlite").exists()
+
+
+_STUB_SIDECAR_SDK = """
+import http from "node:http";
+export class Response {
+  constructor(body, { contentType = "text/plain", status = 200, headers } = {}) {
+    Object.assign(this, { body, contentType, status, headers });
+  }
+}
+export class SidecarApp {
+  #apis = new Map();
+  page() {}
+  api(p, fn, method = "POST") {
+    if (!this.#apis.has(p)) this.#apis.set(p, new Map());
+    this.#apis.get(p).set(method, fn);
+  }
+  run() {
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url, "http://x");
+      const fn = this.#apis.get(url.pathname)?.get(req.method);
+      if (!fn) { res.writeHead(404); res.end(); return; }
+      const data = Object.fromEntries(url.searchParams);
+      const out = await fn(data);
+      res.writeHead(out.status, { "Content-Type": out.contentType });
+      res.end(out.body);
+    });
+    const port = Number(process.env.ANTIGRAVITY_SIDECAR_WEB_PORT);
+    return new Promise((r) => server.listen(port, "127.0.0.1", () => r(server)));
+  }
+}
+"""
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+def test_sidecar_coalesces_concurrent_snapshot_reads(tmp_path: Path) -> None:
+    """A burst of identical GET polls shares one snapshot computation and every request answers."""
+    assert NODE_BIN is not None
+    ws = _seed_studio_workspace(tmp_path)
+    sdk_dir = tmp_path / "node_modules" / "sidecar_sdk"
+    sdk_dir.mkdir(parents=True)
+    (sdk_dir / "package.json").write_text('{"name":"sidecar_sdk","type":"module","main":"index.mjs"}', encoding="utf-8")
+    (sdk_dir / "index.mjs").write_text(_STUB_SIDECAR_SDK, encoding="utf-8")
+    studio_copy = tmp_path / "plugin" / "sidecars" / "studio"
+    shutil.copytree(REPO_ROOT / "sidecars" / "studio", studio_copy)
+    (tmp_path / "plugin" / "package.json").write_text('{"version":"0.0.0"}', encoding="utf-8")
+    counter = tmp_path / "count.js"
+    counter.write_text(
+        "import { StudioApiService } from "
+        + json.dumps((studio_copy / "router.mjs").as_uri())
+        + ";\nconst orig = StudioApiService.prototype.handleApi;\nglobalThis.__computeCount = 0;\n"
+        "StudioApiService.prototype.handleApi = async function (route, data) {\n"
+        "  if (route === '/api/bundle-snapshot') {\n"
+        "    globalThis.__computeCount += 1;\n"
+        "    await new Promise((r) => setTimeout(r, 150));\n"
+        "  }\n"
+        "  return orig.call(this, route, data);\n};\n",
+        encoding="utf-8",
+    )
+    port = _free_port()
+    env = {
+        **os.environ,
+        "ANTIGRAVITY_SIDECAR_WEB_PORT": str(port),
+        "FLOW_CONFIG_DIR": str(tmp_path / "cfg"),
+        "FLOW_RUNTIME_DIR": str(tmp_path / "rt"),
+    }
+    driver = tmp_path / "driver.mjs"
+    driver.write_text(
+        "import " + json.dumps(counter.as_uri()) + ";\n"
+        "await import(" + json.dumps((studio_copy / "main.mjs").as_uri()) + ");\n"
+        "const payload = encodeURIComponent(JSON.stringify({ workspacePath: process.argv[2] }));\n"
+        "const url = `http://127.0.0.1:${process.env.ANTIGRAVITY_SIDECAR_WEB_PORT}/api/bundle-snapshot?payload=${payload}`;\n"
+        "const t0 = Date.now();\n"
+        "const results = await Promise.all(Array.from({ length: 50 }, () => fetch(url).then((r) => r.status)));\n"
+        "const summary = { results, computeCount: globalThis.__computeCount, ms: Date.now() - t0 };\n"
+        "process.stdout.write(JSON.stringify(summary) + '\\n');\n"
+        "process.exit(0);\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+    proc = subprocess.run(
+        [NODE_BIN, str(driver), str(ws)], env=env, cwd=tmp_path, capture_output=True, text=True, timeout=60, check=True
+    )
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+
+    assert out["results"] == [200] * 50
+    assert out["computeCount"] == 1
+    assert out["ms"] < 5000

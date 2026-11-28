@@ -25,8 +25,6 @@ const STUDIO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(STUDIO_DIR, "web");
 const PLUGIN_ROOT = path.resolve(STUDIO_DIR, "..", "..");
 
-const STUDIO_UI_URI = "ui://flow/studio.html";
-const STUDIO_UI_LEGACY_URI = "ui://flow/studio";
 const STATUS_CARD_UI_URI = "ui://flow/status-card.html";
 const MCP_APP_MIME = "text/html;profile=mcp-app";
 
@@ -39,64 +37,7 @@ const PKG_VERSION = (() => {
   }
 })();
 
-export const ALLOWED_STUDIO_API_ROUTES = Object.freeze(
-  new Set([
-    "/api/studio-context",
-    "/api/pin-workspace",
-    "/api/bundle-snapshot",
-    "/api/portfolio-snapshot",
-    "/api/spec-document",
-    "/api/spec-dag",
-    "/api/spec-review",
-    "/api/review-comments",
-    "/api/create-spec",
-    "/api/import-plan",
-    "/api/sync",
-    "/api/spec-branches",
-    "/api/spec-pull",
-    "/api/spec-pr",
-    "/api/spec-share-branch",
-    "/api/remote-repo-specs",
-    "/api/workspace-setup",
-    "/api/workspace-asset",
-    "/api/catalog-index",
-    "/api/catalog-search",
-    "/api/catalog-provenance",
-    "/api/catalog-entry",
-    "/api/catalog-drift",
-    "/api/catalog-status",
-    "/api/start-workspace-conversation",
-    "/api/models-and-quota",
-    "/api/review-plan",
-    "/api/trajectories",
-    "/api/activity",
-    "/api/permissions",
-    "/api/harnesses",
-    "/api/harness-dispatch",
-    "/api/harness-delegate",
-    "/api/harness-runs",
-    "/api/run-entrypoint",
-  ]),
-);
-
 const BASE_FLOW_MCP_TOOLS = Object.freeze([
-  {
-    name: "flow_studio",
-    description:
-      "Open Flow Studio to inspect active specs, chapters, review comments, and bundle notes.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        workspace: { type: "string" },
-        flow_id: { type: "string" },
-        tab: { type: "string" },
-        rel_path: { type: "string" },
-      },
-    },
-    _meta: {
-      ui: { resourceUri: STUDIO_UI_URI },
-    },
-  },
   {
     name: "flow_status",
     description: "Inspect Flow spec status and next ready task.",
@@ -231,99 +172,15 @@ const BASE_FLOW_MCP_TOOLS = Object.freeze([
   },
 ]);
 
-const APP_ONLY_API_TOOL = Object.freeze({
-  name: "flow_studio_api",
-  description:
-    "Internal UI RPC bridge for Flow Studio MCP App views (app-only; prefer flow_status/flow_tasks/flow_sync).",
-  inputSchema: {
-    type: "object",
-    properties: {
-      route: { type: "string" },
-      payload: { type: "object" },
-    },
-    required: ["route"],
-  },
-  _meta: {
-    ui: { visibility: ["app"] },
-  },
-});
-
 export const FLOW_MCP_TOOLS = BASE_FLOW_MCP_TOOLS;
 
 function escapeInlineScript(src) {
   return String(src || "").replace(/<\/script/gi, "<\\/script");
 }
 
-function escapeInlineStyle(src) {
-  return String(src || "").replace(/<\/style/gi, "<\\/style");
-}
-
 function readWebAsset(fileName) {
   const fullPath = path.join(WEB_DIR, fileName);
   return fs.existsSync(fullPath) ? fs.readFileSync(fullPath, "utf8") : "";
-}
-
-function readLogoDataUri() {
-  const svg = readWebAsset("logo.svg");
-  if (!svg) return "";
-  return `data:image/svg+xml;base64,${Buffer.from(svg, "utf8").toString("base64")}`;
-}
-
-const MCP_THEME_BRIDGE_CSS = `
-:root {
-  --flow-bg: var(--color-background-primary, var(--background, #f8fafc));
-  --flow-fg: var(--color-text-primary, var(--foreground, #202235));
-  --flow-surface: var(--color-background-secondary, var(--card, #ffffff));
-  --flow-surface-subtle: var(--color-background-tertiary, var(--muted, #f1f4f8));
-  --flow-muted-fg: var(--color-text-secondary, var(--muted-foreground, #5a6275));
-  --flow-line: var(--color-border-primary, var(--border, #dcdfe4));
-  --flow-primary: var(--color-ring-primary, var(--primary, #202235));
-  --flow-primary-fg: var(--color-text-inverse, var(--primary-foreground, #ffffff));
-  --flow-ok: var(--color-text-success, #188038);
-  --flow-warn: var(--color-text-warning, #b06000);
-  --font-sans: var(--font-sans, Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
-}
-`;
-
-/**
- * Assemble the self-contained single-file HTML document for `ui://flow/studio.html`
- * with all CSS, logo SVG, `@modelcontextprotocol/ext-apps` SDK bundle, `host-bridge.js`,
- * and `app.js` inlined so it satisfies MCP Apps' default-deny CSP (`default-src 'none'`).
- */
-export function buildStudioMcpAppHtml() {
-  const stylesCss = readWebAsset("styles.css");
-  const sdkBundle = readWebAsset("mcp-ext-apps.bundle.js");
-  const hostBridgeJs = readWebAsset("host-bridge.js");
-  const appJs = readWebAsset("app.js");
-  const logoDataUri = readLogoDataUri();
-
-  return [
-    "<!DOCTYPE html>",
-    '<html lang="en">',
-    "<head>",
-    '  <meta charset="utf-8">',
-    '  <meta name="viewport" content="width=device-width, initial-scale=1">',
-    "  <title>Flow Studio</title>",
-    "  <style>",
-    escapeInlineStyle(stylesCss),
-    escapeInlineStyle(MCP_THEME_BRIDGE_CSS),
-    "  </style>",
-    "</head>",
-    "<body>",
-    '  <div id="studio-root" class="studio-shell"><div class="subtle-meta" style="padding:24px">Loading Flow Studio…</div></div>',
-    '  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>',
-    '  <aside id="new-spec-drawer" class="drawer hidden" aria-label="Create Specification"></aside>',
-    '  <aside id="attention-drawer" class="drawer hidden" aria-label="Attention Queue"></aside>',
-    '  <aside id="comment-modal" class="comment-modal hidden" aria-label="Spec Review Comments"></aside>',
-    '  <div id="media-lightbox" class="media-lightbox hidden" aria-label="Media Lightbox"></div>',
-    '  <div id="toast-region" class="toast-region" aria-live="polite"></div>',
-    `  <script>window.__FLOW_MCP_APP__ = true; window.__FLOW_LOGO_URI__ = ${JSON.stringify(logoDataUri)};</script>`,
-    `  <script>${escapeInlineScript(sdkBundle)}</script>`,
-    `  <script>${escapeInlineScript(hostBridgeJs)}</script>`,
-    `  <script>${escapeInlineScript(appJs)}</script>`,
-    "</body>",
-    "</html>",
-  ].join("\n");
 }
 
 /**
@@ -452,7 +309,7 @@ export function buildStatusCardMcpAppHtml() {
 
 function buildToolsList(clientSupportsUi) {
   if (clientSupportsUi) {
-    return [...BASE_FLOW_MCP_TOOLS, APP_ONLY_API_TOOL];
+    return BASE_FLOW_MCP_TOOLS;
   }
   return BASE_FLOW_MCP_TOOLS.map((tool) => {
     if (!tool._meta) return tool;
@@ -575,13 +432,6 @@ export async function handleMcpRequest(
         result: {
           resources: [
             {
-              uri: STUDIO_UI_URI,
-              name: "Flow Studio",
-              mimeType: MCP_APP_MIME,
-              description: "Interactive Flow Studio view for specs, tasks, review comments, and bundle notes.",
-              _meta: { ui: { prefersBorder: false } },
-            },
-            {
               uri: STATUS_CARD_UI_URI,
               name: "Flow Status Card",
               mimeType: MCP_APP_MIME,
@@ -595,22 +445,6 @@ export async function handleMcpRequest(
 
     if (method === "resources/read") {
       const uri = String(params.uri || "");
-      if (uri === STUDIO_UI_URI || uri === STUDIO_UI_LEGACY_URI) {
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            contents: [
-              {
-                uri,
-                mimeType: MCP_APP_MIME,
-                text: buildStudioMcpAppHtml(),
-                _meta: { ui: { prefersBorder: false } },
-              },
-            ],
-          },
-        };
-      }
       if (uri === STATUS_CARD_UI_URI) {
         return {
           jsonrpc: "2.0",
@@ -635,57 +469,6 @@ export async function handleMcpRequest(
       const args = params.arguments || {};
       const engine = new SpecEngine(ws);
       let payload;
-
-      if (name === "flow_studio") {
-        const ctx = await activeService.handleApi("/api/studio-context", {
-          ...(args.workspace ? { workspacePath: ws } : {}),
-        });
-        const targetWs = ctx.defaultWorkspace || ws;
-        const statusSummary = new SpecEngine(targetWs).status(args.flow_id || null);
-        payload = {
-          workspace: targetWs,
-          studioContext: ctx,
-          statusSummary,
-          initialTab: args.tab || (args.flow_id || args.rel_path ? "review" : "roadmap"),
-          initialFlowId: args.flow_id || null,
-          initialRelPath: args.rel_path || null,
-        };
-        const specCount = Array.isArray(statusSummary.specs) ? statusSummary.specs.length : statusSummary.spec ? 1 : 0;
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [
-              {
-                type: "text",
-                text: `Flow Studio ready for ${targetWs} (${specCount} spec(s)).`,
-              },
-            ],
-            structuredContent: payload,
-          },
-        };
-      }
-
-      if (name === "flow_studio_api") {
-        const route = String(args.route || "").trim();
-        if (!ALLOWED_STUDIO_API_ROUTES.has(route)) {
-          return {
-            jsonrpc: "2.0",
-            id,
-            error: { code: -32602, message: `Disallowed or unknown Studio API route: ${route}` },
-          };
-        }
-        const routePayload = args.payload && typeof args.payload === "object" ? args.payload : {};
-        const apiResult = await activeService.handleApi(route, routePayload);
-        return {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            content: [{ type: "text", text: `ok (${route})` }],
-            structuredContent: apiResult,
-          },
-        };
-      }
 
       if (name === "flow_status") {
         payload = engine.status(args.flow_id || null);
