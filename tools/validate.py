@@ -493,8 +493,13 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
                         f"does not match pyproject.toml {expected_version!r}"
                     )
                 ext_main = str(vscode_pkg.get("main", ""))
-                if not ext_main or not (vscode_dir / ext_main).is_file():
-                    errors.append(f"vscode-extension/package.json: main {ext_main!r} does not exist")
+                if ext_main != "./extension.js":
+                    errors.append(
+                        f"vscode-extension/package.json: main {ext_main!r} must be the bundled './extension.js'"
+                    )
+                for required in ("src/extension.mjs", "build.mjs", "install.mjs"):
+                    if not (vscode_dir / required).is_file():
+                        errors.append(f"Missing vscode-extension/{required}")
                 ext_icon = vscode_pkg.get("icon")
                 if ext_icon is not None and (not isinstance(ext_icon, str) or not (vscode_dir / ext_icon).is_file()):
                     errors.append(f"vscode-extension/package.json: icon {ext_icon!r} does not exist")
@@ -1129,7 +1134,7 @@ def validate_content_hygiene(repo_root: Path = REPO_ROOT) -> list[str]:
         if not sub_dir.is_dir():
             continue
         for fpath in sorted(sub_dir.rglob("*")):
-            if not fpath.is_file():
+            if not fpath.is_file() or {"node_modules", "dist"} & set(fpath.relative_to(sub_dir).parts):
                 continue
             if fpath.suffix not in (".md", ".py", ".mjs", ".js", ".json", ".toml", ".sh", ".ps1", ".css", ".html"):
                 continue

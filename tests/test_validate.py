@@ -90,7 +90,8 @@ def test_validate_manifests_detects_version_mismatch_and_invalid_keys(tmp_path: 
     )
     ext_errors = validate_manifests(tmp_path)
     assert any("vscode-extension/package.json: version" in err for err in ext_errors)
-    assert any("vscode-extension/package.json: main './extension.mjs' does not exist" in err for err in ext_errors)
+    assert any("main './extension.mjs' must be the bundled './extension.js'" in err for err in ext_errors)
+    assert any("Missing vscode-extension/src/extension.mjs" in err for err in ext_errors)
 
 
 @pytest.mark.parametrize(

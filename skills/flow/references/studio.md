@@ -1,18 +1,23 @@
 # Flow Studio & Extensions
 
-Flow Studio is a companion UI and editor integration for managing specs, chapter progress, line-anchored review comments, bundle notes, and cross-harness runs across every supported harness — zero Python or DuckDB setup required by default.
+Flow Studio is a companion UI and editor integration for specs, chapter progress, line-anchored review comments, bundle notes, and cross-harness runs. It needs no Python, DuckDB, or database by default.
+
+## Where Specs Come From
+
+- **Working tree**: `<bundle-root>/specs/` is read straight from disk on every view.
+- **Spec branch**: the one branch named by `spec_branch` in `setup-state.json` (default `flow-specs`) is read when it exists, with one `ls-tree` and one batched `cat-file` per commit, memoized in memory by commit SHA.
+- **Other branches**: loaded only on an explicit request (`flow_spec_branches`, `/api/spec-branches`, `flow status --branches`). Nothing polls them.
+- **No database by default**: Studio keeps no on-disk cache. DuckDB search is opt-in (`FLOW_ENABLE_DUCKDB=1`).
 
 ## Host Surfaces
 
-1. **Google Antigravity Sidecar & MCP App (`sidecars/studio/sidecar.json` + `mcp_config.json`)**:
-   - **Side Panel & Full Page (`sidecar.json` + `main.mjs`)**: Serves Flow Companion (`AUX_PANE`) and Flow Studio (`SIDEBAR`) in both Antigravity App and Antigravity Web (`hub`). Uses `GET` read routes so Hub proxy iframes never hit token `401` errors, with bounded workspace discovery so sidebar views never hang.
-   - **Inline MCP App & Agent Tools (`mcp_config.json` + `mcp-server.mjs`)**: Exposes `flow_status` (`ui://flow/status-card.html`), `flow_studio` (`ui://flow/studio.html`), `flow_preflight`, `flow_tasks`, `flow_sync`, `flow_spec_feedback`, and `flow_spec_pr` over stdio, falling back to plain-text JSON on `agy` CLI.
-2. **Standalone Loopback Server (`npx --yes --package github:cofin/flow flow-studio` / `make studio`)**:
-   - Binds to `127.0.0.1` (`--port 0` dynamic port or `$FLOW_STUDIO_PORT`) with Server-Sent Events (`/api/events`) for **Claude Code**, **Codex CLI**, **OpenCode V2**, or browser tabs alongside any terminal harness.
-3. **VS Code & Cursor Extension (`vscode-extension/`)**:
-   - **Inline Spec Review (`CommentController`)**: Add, reply to, resolve, and reopen review threads directly in the editor gutter of `.agents/bundles/specs/**/*.md` and bundle notes, persisted to `<git-common-dir>/spec-feedback/` and dispatched to `/flow:revise`.
-   - **Active-Flow Status Bar & Specs Explorer**: Displays active spec progress and open review notes in the status bar with a quick-action menu. Also provides a cached `Specs & Tasks` tree, `spec.md` CodeLenses (`Implement`, `Review`, `Sync`, `Revise`, `Open in Flow Studio`), pure-Node bundle search (`flow.searchDocs`), and an optional Studio webview.
-   - **Installation**: Run `npx --yes --package github:cofin/flow flow-studio-vscode [--target vscode|cursor|windsurf|positron|all]` (or `make install-vscode`), then run `Developer: Reload Window`. Existing installs are kept up to date automatically via `--update-only` on `SessionStart`.
+1. **Google Antigravity Sidecar (`sidecars/studio/sidecar.json` + `main.mjs`)**: The Studio UI for Antigravity App and Antigravity Web (`hub`): Flow Companion (`AUX_PANE`) and Flow Studio (`SIDEBAR`). Reads use `GET`; identical concurrent reads share one computation; polls send the last etag and pause while hidden. Writes use the sidecar token; a pane without one reads normally and says so when a write is refused.
+2. **MCP Tools (`mcp_config.json` + `mcp-server.mjs`)**: Agent tools (`flow_status`, `flow_preflight`, `flow_tasks`, `flow_sync`, `flow_spec_branches`, `flow_spec_feedback`, `flow_spec_pr`, `flow_plan_strong`, `flow_verify_strong`) plus the inline `flow_status` card (`ui://flow/status-card.html`). Plain JSON on clients without MCP Apps.
+3. **Standalone Loopback Server (`npx --yes --package github:cofin/flow flow-studio` / `make studio`)**: Binds `127.0.0.1` (`--port 0` or `$FLOW_STUDIO_PORT`) with Server-Sent Events (`/api/events`) for Claude Code, Codex CLI, OpenCode V2, or a browser tab.
+4. **VS Code & Cursor Extension (`vscode-extension/`)**:
+   - **Inline Spec Review (`CommentController`)**: Add, reply to, resolve, and reopen review threads in the gutter of `.agents/bundles/specs/**/*.md` and bundle notes, stored in `<git-common-dir>/spec-feedback/` and sent to `/flow:revise`.
+   - **Status Bar, Specs & Tasks Tree, CodeLenses**: Active spec progress and open notes, a Specs & Tasks tree, and `spec.md` CodeLenses (`Implement`, `Review`, `Sync`, `Revise`, `Open in Flow Studio`). Activation only registers views and commands; spec files refresh on a debounced watcher. The Studio webview and its backing service start the first time you open them.
+   - **Installation**: `npx --yes --package github:cofin/flow flow-studio-vscode [--target vscode|cursor|windsurf|positron]` (or `make install-vscode` from a checkout) installs the `.vsix` with each editor CLI on `PATH` (`code --install-extension`). Run it from a Remote-SSH / WSL terminal to install on the remote host. `SessionStart` updates existing installs in the background.
 
 ## Spec Review & Authoring Loop
 

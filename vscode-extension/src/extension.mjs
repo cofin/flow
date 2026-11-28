@@ -1,38 +1,51 @@
 /**
  * Editor-native Flow extension for VS Code, Cursor, Windsurf, and Positron.
  *
- * Provides native inline spec review threads (`vscode.comments.createCommentController`)
- * synced to `SpecFeedbackStore` and `/flow:revise`, an active-flow Status Bar item,
- * a cached Specs & Tasks Activity Bar tree, actionable `spec.md` CodeLenses,
- * instant pure-Node bundle search, and an optional CSP-hardened Flow Studio webview.
+ * Specs are read from the working tree; activation registers views and commands only. The Studio
+ * service (workspace registry, harness dispatch, search) starts the first time a command needs it.
  */
 
 import crypto from "node:crypto";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildEntrypointCommand, detectWorkspacePython } from "../sidecars/studio/bridges/python.mjs";
-import { toPosixRelative } from "../sidecars/studio/core/fs-io.mjs";
-import { HarnessProfileMaterializer } from "../sidecars/studio/models/profiles.mjs";
-import { StudioApiService } from "../sidecars/studio/router.mjs";
-import { BundleSnapshotBuilder } from "../sidecars/studio/snapshot.mjs";
-import { SpecFeedbackStore } from "../sidecars/studio/spec/feedback.mjs";
+import { buildEntrypointCommand, detectWorkspacePython } from "../../sidecars/studio/bridges/python.mjs";
+import { toPosixRelative } from "../../sidecars/studio/core/fs-io.mjs";
+import { StudioApiService } from "../../sidecars/studio/router.mjs";
+import { BundleSnapshotBuilder } from "../../sidecars/studio/snapshot.mjs";
+import { SpecFeedbackStore } from "../../sidecars/studio/spec/feedback.mjs";
 
 const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
-const PLUGIN_ROOT = path.resolve(EXT_DIR, "..");
-const BUNDLED_STUDIO_DIR = path.join(EXT_DIR, "sidecars", "studio");
-const STUDIO_ASSETS_DIR = fs.existsSync(BUNDLED_STUDIO_DIR)
-  ? BUNDLED_STUDIO_DIR
-  : path.join(PLUGIN_ROOT, "sidecars", "studio");
-const STUDIO_WEB_DIR = fs.existsSync(path.join(STUDIO_ASSETS_DIR, "web"))
-  ? path.join(STUDIO_ASSETS_DIR, "web")
-  : STUDIO_ASSETS_DIR;
+const PLUGIN_ROOT = path.resolve(EXT_DIR, "..", "..");
+/** Bundled builds ship the Studio web assets in `dist/web`; source runs read them from the plugin tree. */
+const STUDIO_WEB_DIR = fs.existsSync(path.join(EXT_DIR, "web", "index.html"))
+  ? path.join(EXT_DIR, "web")
+  : path.join(PLUGIN_ROOT, "sidecars", "studio", "web");
 
 const REVIEWABLE_MD_RE = /\/\.agents\/bundles\/(specs|knowledge|research)\/.*\.md$/i;
+const REFRESH_DEBOUNCE_MS = 300;
 
 /** @type {StudioApiService | null} */
 let activeApiService = null;
+
+/**
+ * Start the Studio service on first use.
+ *
+ * @param {string} workspacePath
+ * @returns {StudioApiService}
+ */
+function getApiService(workspacePath) {
+  if (!activeApiService) {
+    activeApiService = new StudioApiService({
+      pluginRoot: PLUGIN_ROOT,
+      env: { ...process.env, FLOW_STUDIO_DEFAULT_WORKSPACE: workspacePath },
+      onEvent: (event) => postToWebview({ type: "studioEvent", event }),
+    });
+  }
+  return activeApiService;
+}
 /** @type {any} */
 let activePanel = null;
 /** @type {boolean} */
@@ -93,7 +106,7 @@ function resolveWorkspaceRoot(vscode) {
 function getCachedSnapshot(ws) {
   const key = path.resolve(ws);
   if (!snapshotCache.has(key)) {
-    snapshotCache.set(key, BundleSnapshotBuilder.build(key));
+    snapshotCache.set(key, BundleSnapshotBuilder.build(key, { knowledge: false }));
   }
   return snapshotCache.get(key);
 }
@@ -148,7 +161,6 @@ class SpecsTreeProvider {
   }
 
   refresh() {
-    invalidateSnapshots();
     this.emitter.fire(undefined);
   }
 
@@ -540,7 +552,7 @@ body.vscode-high-contrast-light {
     .replace('<script src="/app.js"></script>', `<script nonce="${nonce}" src="${appUri}"></script>`);
 }
 
-async function routePromptToHostHarness(vscode, apiService, workspacePath, prompt, overrideMode) {
+async function routePromptToHostHarness(vscode, workspacePath, prompt, overrideMode) {
   const cfg = vscode.workspace.getConfiguration("flow");
   const defaultHarness = cfg.get("defaultHarness", "copilot");
   const executionMode = overrideMode || cfg.get("executionMode", "direct-workspace");
@@ -550,7 +562,7 @@ async function routePromptToHostHarness(vscode, apiService, workspacePath, promp
     return;
   }
 
-  await apiService.handleApi("/api/harness-dispatch", {
+  await getApiService(workspacePath).handleApi("/api/harness-dispatch", {
     workspacePath,
     harness: defaultHarness,
     executionMode,
@@ -567,54 +579,17 @@ async function routePromptToHostHarness(vscode, apiService, workspacePath, promp
 export async function activateWithVscode(context, vscode) {
   selectedWorkspaceRoot =
     resolveActiveEditorWorkspaceRoot(vscode) || listVscodeWorkspacePaths(vscode)[0] || process.cwd();
-  const wsRoot = resolveWorkspaceRoot(vscode);
 
-  activeApiService = new StudioApiService({
-    pluginRoot: PLUGIN_ROOT,
-    env: {
-      ...process.env,
-      FLOW_STUDIO_DEFAULT_WORKSPACE: wsRoot,
-    },
-    onEvent: (event) => {
-      postToWebview({ type: "studioEvent", event });
-    },
-  });
-
-  const registerOpenWorkspaceFolders = () => {
-    if (!activeApiService) return;
-    const allFolders = listVscodeWorkspacePaths(vscode);
-    for (const folder of allFolders) {
-      if (fs.existsSync(folder)) {
-        activeApiService.workspaceRegistry.addWorkspace(folder, {
-          setActive: folder === selectedWorkspaceRoot,
-        });
-      }
-    }
-    if (selectedWorkspaceRoot && fs.existsSync(selectedWorkspaceRoot)) {
-      activeApiService.workspaceRegistry.addWorkspace(selectedWorkspaceRoot, { setActive: true });
-    }
-  };
-  registerOpenWorkspaceFolders();
-
-  const syncVsCodeModels = async () => {
-    if (!activeApiService || typeof vscode.lm?.selectChatModels !== "function") return;
+  /** Feed live editor chat models to the Studio model view when it asks for them. */
+  const syncVsCodeModels = async (service) => {
+    if (typeof vscode.lm?.selectChatModels !== "function") return;
     try {
       const models = await vscode.lm.selectChatModels({});
-      if (Array.isArray(models) && models.length > 0) {
-        const ingested = await activeApiService.ingestVsCodeChatModels(models);
-        const currentWs = selectedWorkspaceRoot || wsRoot;
-        if (currentWs && fs.existsSync(path.join(currentWs, ".agents"))) {
-          HarnessProfileMaterializer.materialize(currentWs, ingested, { harness: "vscode" });
-        }
-      }
+      if (Array.isArray(models) && models.length > 0) await service.ingestVsCodeChatModels(models);
     } catch {
-      // Ignore unavailable Copilot LM providers in headless or restricted hosts.
+      // Language-model providers are optional.
     }
   };
-  await syncVsCodeModels();
-  if (typeof vscode.lm?.onDidChangeChatModels === "function") {
-    context.subscriptions.push(vscode.lm.onDidChangeChatModels(() => void syncVsCodeModels()));
-  }
 
   const specsTree = new SpecsTreeProvider(vscode);
   const codeLensProvider = new SpecCodeLensProvider(vscode);
@@ -655,6 +630,20 @@ export async function activateWithVscode(context, vscode) {
     refreshStatusBar();
   };
 
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let refreshTimer = null;
+  /** Coalesce bursts of spec file events (an agent writing many worksheets) into one refresh. */
+  const scheduleRefresh = () => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null;
+      refreshAllViews();
+      commentController.refreshOpenDocuments();
+      postToWebview({ type: "studioEvent", event: { type: "bundle.changed" } });
+    }, REFRESH_DEBOUNCE_MS);
+  };
+  context.subscriptions.push({ dispose: () => refreshTimer && clearTimeout(refreshTimer) });
+
   const commentController = new SpecCommentController(vscode, (ws) => {
     refreshAllViews(ws);
     postToWebview({ type: "studioEvent", event: { type: "bundle.changed", workspacePath: ws } });
@@ -667,7 +656,6 @@ export async function activateWithVscode(context, vscode) {
     if (!fs.existsSync(resolved)) return;
     const changed = resolved !== selectedWorkspaceRoot;
     selectedWorkspaceRoot = resolved;
-    registerOpenWorkspaceFolders();
     if (changed) {
       refreshAllViews(resolved);
     }
@@ -718,7 +706,6 @@ export async function activateWithVscode(context, vscode) {
   if (typeof vscode.workspace?.onDidChangeWorkspaceFolders === "function") {
     context.subscriptions.push(
       vscode.workspace.onDidChangeWorkspaceFolders(() => {
-        registerOpenWorkspaceFolders();
         const folders = listVscodeWorkspacePaths(vscode);
         const nextWs =
           (selectedWorkspaceRoot && folders.includes(selectedWorkspaceRoot)
@@ -735,18 +722,18 @@ export async function activateWithVscode(context, vscode) {
     );
   }
 
-  const watcher = vscode.workspace.createFileSystemWatcher("**/.agents/**");
-  const onAgentsFsChange = () => {
-    refreshAllViews();
-    commentController.refreshOpenDocuments();
-  };
-  watcher.onDidChange(onAgentsFsChange);
-  watcher.onDidCreate(onAgentsFsChange);
-  watcher.onDidDelete(onAgentsFsChange);
+  const watcher = vscode.workspace.createFileSystemWatcher("**/.agents/**/{*.md,setup-state.json}");
+  watcher.onDidChange(scheduleRefresh);
+  watcher.onDidCreate(scheduleRefresh);
+  watcher.onDidDelete(scheduleRefresh);
   context.subscriptions.push(watcher);
 
-  refreshStatusBar();
-  commentController.refreshOpenDocuments();
+  // First paint runs after activation returns so the editor never waits on spec parsing.
+  const initialPaint = setTimeout(() => {
+    refreshStatusBar();
+    commentController.refreshOpenDocuments();
+  }, 0);
+  context.subscriptions.push({ dispose: () => clearTimeout(initialPaint) });
 
   const ensureStudioPanel = (targetWs) => {
     if (targetWs) {
@@ -765,7 +752,7 @@ export async function activateWithVscode(context, vscode) {
       {
         enableScripts: true,
         retainContextWhenHidden: true,
-        localResourceRoots: [vscode.Uri.file(STUDIO_ASSETS_DIR)],
+        localResourceRoots: [vscode.Uri.file(STUDIO_WEB_DIR)],
       },
     );
     activePanel = panel;
@@ -774,8 +761,9 @@ export async function activateWithVscode(context, vscode) {
       webviewReady = false;
       pendingWebviewMessages = [];
     });
+    const service = getApiService(resolveWorkspaceRoot(vscode));
     panel.webview.onDidReceiveMessage(async (msg) => {
-      if (!msg || typeof msg !== "object" || !activeApiService) return;
+      if (!msg || typeof msg !== "object") return;
       if (msg.type === "ready") {
         webviewReady = true;
         flushWebviewQueue();
@@ -799,7 +787,8 @@ export async function activateWithVscode(context, vscode) {
           ) {
             syncActiveWorkspace(reqPayload.workspacePath.trim(), false);
           }
-          const result = await activeApiService.handleApi(msg.routePath, reqPayload);
+          if (msg.routePath === "/api/models-and-quota") await syncVsCodeModels(service);
+          const result = await service.handleApi(msg.routePath, reqPayload);
           if (msg.routePath === "/api/review-comments" || msg.routePath === "/api/sync") {
             refreshAllViews();
             commentController.refreshOpenDocuments();
@@ -821,7 +810,6 @@ export async function activateWithVscode(context, vscode) {
         }
         await routePromptToHostHarness(
           vscode,
-          activeApiService,
           targetDispatchWs,
           String(msg.message || ""),
           msg.executionMode,
@@ -869,9 +857,8 @@ export async function activateWithVscode(context, vscode) {
     }),
 
     vscode.commands.registerCommand("flow.syncSpecs", async (arg) => {
-      if (!activeApiService) return;
       const ws = arg?.workspacePath || resolveWorkspaceRoot(vscode);
-      const res = await activeApiService.handleApi("/api/sync", {
+      const res = await getApiService(ws).handleApi("/api/sync", {
         workspacePath: ws,
         flowId: arg?.flowId || arg?.flowSpec?.flowId || null,
       });
@@ -883,7 +870,6 @@ export async function activateWithVscode(context, vscode) {
     }),
 
     vscode.commands.registerCommand("flow.reviseSpec", async (arg) => {
-      if (!activeApiService) return;
       const meta = arg?.flowMeta || arg || {};
       const ws = meta.workspacePath || resolveWorkspaceRoot(vscode);
       const snap = getCachedSnapshot(ws);
@@ -895,16 +881,16 @@ export async function activateWithVscode(context, vscode) {
       const store = new SpecFeedbackStore(ws);
       const relPath = meta.relPath || `.agents/bundles/specs/${flowId}/spec.md`;
       const prompt = store.buildRevisePrompt(relPath, flowId);
-      await routePromptToHostHarness(vscode, activeApiService, ws, prompt);
+      await routePromptToHostHarness(vscode, ws, prompt);
     }),
 
     vscode.commands.registerCommand("flow.searchDocs", async () => {
       const query = await vscode.window.showInputBox({
         prompt: "Search local Flow specs and bundle notes (instant BM25)",
       });
-      if (!query || !activeApiService) return;
+      if (!query) return;
       const ws = resolveWorkspaceRoot(vscode);
-      const res = await activeApiService.handleApi("/api/catalog-search", {
+      const res = await getApiService(ws).handleApi("/api/catalog-search", {
         workspacePath: ws,
         query,
         mode: "bm25",
@@ -930,7 +916,6 @@ export async function activateWithVscode(context, vscode) {
     }),
 
     vscode.commands.registerCommand("flow.dispatchTask", async (arg) => {
-      if (!activeApiService) return;
       let prompt = arg?.prompt || "";
       if (!prompt && arg?.flowChapter && arg?.flowId) {
         prompt = `/flow:implement ${arg.flowId} ${arg.flowChapter.chapterId}`;
@@ -945,7 +930,7 @@ export async function activateWithVscode(context, vscode) {
       if (targetWs) {
         syncActiveWorkspace(targetWs, true);
       }
-      await routePromptToHostHarness(vscode, activeApiService, targetWs, prompt);
+      await routePromptToHostHarness(vscode, targetWs, prompt);
     }),
 
     vscode.commands.registerCommand("flow.quickActions", async () => {
@@ -1033,8 +1018,9 @@ export async function activateWithVscode(context, vscode) {
 }
 
 export async function activate(context) {
-  const vscode = await import("vscode");
-  return activateWithVscode(context, vscode.default ?? vscode);
+  // `require` goes through the extension host's module hook, which serves the `vscode` API.
+  const vscode = createRequire(import.meta.url)("vscode");
+  return activateWithVscode(context, vscode);
 }
 
 export async function deactivate() {

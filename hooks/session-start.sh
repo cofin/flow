@@ -99,16 +99,8 @@ record_recent_workspace() {
     hook_dir="$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || true)"
     plugin_root="$(CDPATH= cd -- "$hook_dir/.." 2>/dev/null && pwd || true)"
     if [ -n "$plugin_root" ] && [ -f "$plugin_root/vscode-extension/install.mjs" ] && command -v node >/dev/null 2>&1; then
-      needs_ext_sync=0
-      for ed_dir in "${HOME:-}/.vscode" "${HOME:-}/.vscode-insiders" "${HOME:-}/.cursor" "${HOME:-}/.windsurf" "${HOME:-}/.positron"; do
-        if [ -f "$ed_dir/extensions/extensions.json" ] && grep -q "cofin.flow-studio" "$ed_dir/extensions/extensions.json" 2>/dev/null; then
-          needs_ext_sync=1
-          break
-        fi
-      done
-      if [ "$needs_ext_sync" -eq 1 ]; then
-        node "$plugin_root/vscode-extension/install.mjs" --if-needed --update-only --quiet >/dev/null 2>&1 || true
-      fi
+      # Updates existing installs through the editor CLI, off the session-start path.
+      ( node "$plugin_root/vscode-extension/install.mjs" --if-needed --update-only --quiet >/dev/null 2>&1 & ) 2>/dev/null || true
     fi
   fi
 }
@@ -316,7 +308,7 @@ else
       BASE_MSG="$BASE_MSG Pending chapter review/Markdown sync: $PENDING_SYNC."
     fi
     if [ "$HARNESS" = "agy" ] || [ "$HARNESS" = "antigravity" ]; then
-      BASE_MSG="$BASE_MSG Flow Studio UI: call flow_studio MCP tool (or open Flow Studio in Plugins)."
+      BASE_MSG="$BASE_MSG Flow Studio UI: open Flow Studio from the conversation + menu (Sidecar); flow_status shows progress inline."
     else
       BASE_MSG="$BASE_MSG Flow Studio UI: npx --yes --package github:cofin/flow flow-studio."
     fi

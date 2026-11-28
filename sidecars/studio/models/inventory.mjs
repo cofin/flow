@@ -414,15 +414,13 @@ export class DynamicModelCatalog {
     ]) {
       if (typeof val === "string" && val.trim()) candidates.add(val.trim());
     }
-    const roleByAlias = new Map();
-    if (candidates.size === 0) {
-      candidates.add("opus");
-      candidates.add("sonnet");
-      candidates.add("haiku");
-      roleByAlias.set("opus", { model_role: "strong", cost_input: 5, cost_output: 25, priority: 30 });
-      roleByAlias.set("sonnet", { model_role: "flash", cost_input: 3, cost_output: 15, priority: 20 });
-      roleByAlias.set("haiku", { model_role: "light", cost_input: 1, cost_output: 5, priority: 10 });
-    }
+    // Configured models come first; the CLI aliases stay available so a quota error can step down.
+    const roleByAlias = new Map([
+      ["opus", { model_role: "strong", cost_input: 5, cost_output: 25, priority: 30 }],
+      ["sonnet", { model_role: "flash", cost_input: 3, cost_output: 15, priority: 20 }],
+      ["haiku", { model_role: "light", cost_input: 1, cost_output: 5, priority: 10 }],
+    ]);
+    for (const alias of roleByAlias.keys()) candidates.add(alias);
     return Array.from(candidates).map((id) => ({
       model: id,
       vendor: "anthropic",

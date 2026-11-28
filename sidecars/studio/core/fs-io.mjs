@@ -601,6 +601,47 @@ export class ParseMemo {
 export const sharedParseMemo = new ParseMemo();
 
 /**
+ * Bounded in-process LRU keyed by immutable identifiers (commit or blob SHA), with an optional TTL.
+ */
+export class KeyedMemo {
+  /**
+   * @param {{ maxEntries?: number, ttlMs?: number }} [options]
+   */
+  constructor({ maxEntries = 256, ttlMs = 0 } = {}) {
+    this.maxEntries = maxEntries;
+    this.ttlMs = ttlMs;
+    /** @type {Map<string, { at: number, value: any }>} */
+    this.cache = new Map();
+  }
+
+  /**
+   * @template T
+   * @param {string} key
+   * @param {() => T} compute
+   * @returns {T}
+   */
+  getOrCompute(key, compute) {
+    const hit = this.cache.get(key);
+    if (hit && (!this.ttlMs || Date.now() - hit.at < this.ttlMs)) {
+      this.cache.delete(key);
+      this.cache.set(key, hit);
+      return hit.value;
+    }
+    const value = compute();
+    this.cache.set(key, { at: Date.now(), value });
+    if (this.cache.size > this.maxEntries) {
+      const oldestKey = this.cache.keys().next().value;
+      if (oldestKey !== undefined) this.cache.delete(oldestKey);
+    }
+    return value;
+  }
+
+  clear() {
+    this.cache.clear();
+  }
+}
+
+/**
  * Atomic single-file JSON store under `~/.config/flow/studio-state.json`
  * persisting pinned workspaces, UI preferences, `models.dev` SWR snapshots, and 429 cooldowns.
  */

@@ -275,6 +275,42 @@ export class GitRunner {
     }
   }
 
+  /**
+   * Read many blobs through one `git cat-file --batch` process.
+   *
+   * @param {string[]} shas
+   * @returns {Map<string, string>}
+   */
+  readBlobs(shas, { timeoutMs = this.defaultTimeoutMs } = {}) {
+    const out = new Map();
+    const unique = [...new Set((shas || []).filter((s) => /^[0-9a-f]{7,64}$/i.test(String(s || ""))))];
+    if (unique.length === 0 || !this.workspace || !fs.existsSync(this.workspace)) return out;
+    const res = spawnSync("git", ["-C", this.workspace, "cat-file", "--batch"], {
+      cwd: this.workspace,
+      env: this.env ? { ...process.env, ...this.env } : process.env,
+      input: `${unique.join("\n")}\n`,
+      shell: false,
+      timeout: timeoutMs,
+      windowsHide: true,
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (res.error || res.status !== 0 || !Buffer.isBuffer(res.stdout)) return out;
+    const buf = res.stdout;
+    let pos = 0;
+    while (pos < buf.length) {
+      const nl = buf.indexOf(0x0a, pos);
+      if (nl < 0) break;
+      const [sha = "", type = "", sizeRaw = ""] = buf.subarray(pos, nl).toString("utf8").split(" ");
+      pos = nl + 1;
+      if (type === "missing" || !sizeRaw) continue;
+      const size = Number.parseInt(sizeRaw, 10);
+      if (!Number.isFinite(size) || size < 0) break;
+      if (type === "blob") out.set(sha, buf.subarray(pos, pos + size).toString("utf8"));
+      pos += size + 1;
+    }
+    return out;
+  }
+
   runGit(args, { allowFailure = false, env = null, input = undefined, timeoutMs = GIT_TIMEOUT_MS, cwd = null } = {}) {
     const mergedEnv = env ? { ...process.env, ...env } : this.env ? { ...process.env, ...this.env } : process.env;
     const res = spawnSync("git", args, {

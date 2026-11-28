@@ -87,8 +87,9 @@ export class SpecScaffoldWriter {
 export class BundleSnapshotBuilder {
   /**
    * @param {string} workspaceRoot
+   * @param {{ knowledge?: boolean }} [options] `knowledge: false` skips the knowledge/decisions/research/wiki walk.
    */
-  static build(workspaceRoot) {
+  static build(workspaceRoot, { knowledge: includeKnowledge = true } = {}) {
     const engine = new SpecEngine(workspaceRoot);
     const root = engine.workspace;
     const worktree = engine.worktree;
@@ -162,7 +163,7 @@ export class BundleSnapshotBuilder {
     });
 
     const knowledge = [];
-    for (const sub of ["knowledge", "decisions", "research", "wiki"]) {
+    for (const sub of includeKnowledge ? ["knowledge", "decisions", "research", "wiki"] : []) {
       const subDir = path.join(bundleRoot, sub);
       for (const mdFile of walkMarkdownFiles(subDir)) {
         if (path.basename(mdFile) === "index.md") continue;

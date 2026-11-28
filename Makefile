@@ -123,8 +123,13 @@ check: lint validate test                           ## Verify sources, manifests
 studio:                                             ## Launch standalone Flow Studio UI on loopback HTTP + SSE
 	@node ./sidecars/studio/server.mjs
 
+.PHONY: vsix
+vsix:                                               ## Bundle and package the Flow Studio extension (.vsix in dist/)
+	@npm ci --prefix vscode-extension --no-audit --no-fund --silent
+	@node ./vscode-extension/build.mjs --package
+
 .PHONY: install-vscode
-install-vscode:                                     ## Install Flow Studio extension into VS Code / Cursor / Windsurf
+install-vscode: vsix                                ## Build the .vsix and install it with each editor CLI on PATH
 	@node ./vscode-extension/install.mjs
 
 .PHONY: build-mcp-sdk

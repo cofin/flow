@@ -229,6 +229,151 @@
     return state.snapshot?.activeFlowId || state.snapshot?.specs?.[0]?.flowId || null;
   }
 
+  const POLL_BASE_MS = 15_000;
+  const POLL_HIDDEN_MS = 60_000;
+  const POLL_MAX_BACKOFF_MS = 120_000;
+  /** A background re-render waits until the user has been idle this long. */
+  const INTERACTION_QUIET_MS = 4000;
+  let pollFailures = 0;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let pollTimer = null;
+  let lastInteractionAt = 0;
+  let pointerIsDown = false;
+  let renderPending = false;
+  /** @type {ReturnType<typeof setTimeout> | null} */
+  let pendingRenderTimer = null;
+
+  for (const type of ["pointermove", "pointerdown", "keydown", "wheel", "input", "scroll"]) {
+    document.addEventListener(type, () => { lastInteractionAt = Date.now(); }, { capture: true, passive: true });
+  }
+  document.addEventListener("pointerdown", () => { pointerIsDown = true; }, { capture: true, passive: true });
+  for (const type of ["pointerup", "pointercancel"]) {
+    document.addEventListener(type, () => { pointerIsDown = false; }, { capture: true, passive: true });
+  }
+
+  /**
+   * True while re-rendering would disturb the user: a held pointer, recent pointer/keyboard/scroll
+   * activity, a focused form control (an open native dropdown keeps its select focused), an open
+   * menu or drawer, or selected text.
+   */
+  function isUserInteracting() {
+    if (pointerIsDown || isOverlayOpen() || hasOpenDetailsIn(rootEl)) return true;
+    const active = document.activeElement;
+    if (active && rootEl?.contains(active) && active.matches("input, textarea, select, [contenteditable]")) return true;
+    if (window.getSelection()?.toString().trim()) return true;
+    return Date.now() - lastInteractionAt < INTERACTION_QUIET_MS;
+  }
+
+  /** Re-render for data that arrived in the background, once the user is idle. */
+  function requestBackgroundRender() {
+    renderPending = true;
+    if (pendingRenderTimer) return;
+    const attempt = () => {
+      pendingRenderTimer = null;
+      if (!renderPending) return;
+      if (document.hidden || isUserInteracting()) {
+        pendingRenderTimer = setTimeout(attempt, 1000);
+        return;
+      }
+      renderPending = false;
+      renderPreservingView();
+    };
+    pendingRenderTimer = setTimeout(attempt, 0);
+  }
+
+  /**
+   * Stable path for an element inside the Studio root, so scroll offsets and open disclosures can be
+   * matched up again after a re-render rebuilds the DOM.
+   *
+   * @param {Element} node
+   */
+  function viewKey(node) {
+    const parts = [];
+    for (let n = node; n && n !== rootEl && n.parentElement; n = n.parentElement) {
+      if (n.id) {
+        parts.unshift(`#${n.id}`);
+        break;
+      }
+      const cls = n.getAttribute("class") || "";
+      const same = Array.from(n.parentElement.children).filter(
+        (c) => c.tagName === n.tagName && (c.getAttribute("class") || "") === cls,
+      );
+      parts.unshift(`${n.tagName}.${cls}:${same.indexOf(n)}`);
+    }
+    return parts.join(">");
+  }
+
+  function renderPreservingView() {
+    if (!rootEl) {
+      render();
+      return;
+    }
+    const pageScroll = document.scrollingElement
+      ? [document.scrollingElement.scrollLeft, document.scrollingElement.scrollTop]
+      : null;
+    /** @type {Map<string, [number, number]>} */
+    const scrolls = new Map();
+    for (const node of rootEl.querySelectorAll("*")) {
+      if (node.scrollTop > 0 || node.scrollLeft > 0) scrolls.set(viewKey(node), [node.scrollLeft, node.scrollTop]);
+    }
+    if (rootEl.scrollTop > 0 || rootEl.scrollLeft > 0) scrolls.set("", [rootEl.scrollLeft, rootEl.scrollTop]);
+    const openDetails = new Set(Array.from(rootEl.querySelectorAll("details[open]"), viewKey));
+
+    render();
+
+    if (openDetails.size > 0) {
+      for (const node of rootEl.querySelectorAll("details")) {
+        if (openDetails.has(viewKey(node))) node.open = true;
+      }
+    }
+    if (scrolls.size > 0) {
+      const rootScroll = scrolls.get("");
+      if (rootScroll) [rootEl.scrollLeft, rootEl.scrollTop] = rootScroll;
+      for (const node of rootEl.querySelectorAll("*")) {
+        const saved = scrolls.get(viewKey(node));
+        if (saved) [node.scrollLeft, node.scrollTop] = saved;
+      }
+    }
+    if (pageScroll && document.scrollingElement) {
+      [document.scrollingElement.scrollLeft, document.scrollingElement.scrollTop] = pageScroll;
+    }
+  }
+
+  /**
+   * Delay before the next background snapshot poll. Unchanged polls cost one small etag response.
+   *
+   * @param {{ ok: boolean, consecutiveFailures: number, hidden: boolean }} status
+   * @returns {number} milliseconds
+   */
+  function nextPollDelay({ ok, consecutiveFailures, hidden }) {
+    if (!ok) return Math.min(POLL_BASE_MS * 2 ** consecutiveFailures, POLL_MAX_BACKOFF_MS);
+    return hidden ? POLL_HIDDEN_MS : POLL_BASE_MS;
+  }
+
+  function schedulePoll(delayMs) {
+    if (pollTimer) clearTimeout(pollTimer);
+    pollTimer = setTimeout(runPoll, delayMs);
+  }
+
+  async function runPoll() {
+    pollTimer = null;
+    let ok = true;
+    if (!document.hidden) {
+      try {
+        await refreshSnapshot({ force: false, background: true });
+        pollFailures = 0;
+      } catch {
+        ok = false;
+        pollFailures += 1;
+      }
+    }
+    schedulePoll(nextPollDelay({ ok, consecutiveFailures: pollFailures, hidden: document.hidden }));
+  }
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !host.capabilities?.pushesSnapshots) schedulePoll(0);
+  });
+
   async function bootstrap() {
     state.bootstrapError = null;
     try {
@@ -253,13 +398,31 @@
     }
   }
 
-  async function refreshSnapshot(options = {}) {
+  /** @type {Promise<void> | null} */
+  let snapshotInFlight = null;
+
+  /**
+   * Fetch the bundle snapshot. Concurrent callers share one request; background polls send the last
+   * etag so an unchanged bundle costs one small response and no re-render.
+   */
+  function refreshSnapshot(options = {}) {
+    if (snapshotInFlight && !options.force) return snapshotInFlight;
+    const run = fetchSnapshot(options).finally(() => {
+      if (snapshotInFlight === run) snapshotInFlight = null;
+    });
+    snapshotInFlight = run;
+    return run;
+  }
+
+  async function fetchSnapshot(options = {}) {
     if (!state.workspacePath && !state.remoteRepo) return;
     const snap = await host.api("/api/bundle-snapshot", {
       ...(state.workspacePath ? { workspacePath: state.workspacePath } : {}),
       ...(state.remoteRepo ? { remoteRepo: state.remoteRepo } : {}),
-      registerWorkspace: Boolean(state.workspacePath && !state.remoteRepo),
+      ...(options.force ? {} : { etag: state.lastSnapshotEtag || undefined }),
+      registerWorkspace: Boolean(options.force && state.workspacePath && !state.remoteRepo),
     });
+    if (snap?.unchanged) return;
     const etagChanged = snap.contentEtag && snap.contentEtag !== state.lastSnapshotEtag;
     const liveChanged = snap.liveEtag !== undefined && snap.liveEtag !== state.lastLiveEtag;
     state.snapshot = snap;
@@ -285,9 +448,8 @@
       } catch {
         // Non-fatal background activity check.
       }
-      if (!isOverlayOpen() && !hasOpenDetailsIn(rootEl)) {
-        render();
-      }
+      if (options.background) requestBackgroundRender();
+      else render();
     }
   }
 
@@ -3181,7 +3343,7 @@
       if (evt.workspacePath && evt.workspacePath !== state.workspacePath && !state.workspaces.includes(evt.workspacePath)) {
         state.workspaces = [evt.workspacePath, ...state.workspaces];
       }
-      await refreshSnapshot();
+      await refreshSnapshot({ background: true });
     } else if (evt?.type === "harness.completed") {
       if (state.tab === "activity") {
         await refreshActivity();
@@ -3190,41 +3352,6 @@
     }
   });
 
-  if (typeof host.onToolResult === "function") {
-    host.onToolResult(async (payload) => {
-      if (!payload || typeof payload !== "object") return;
-      if (payload.workspace && payload.workspace !== state.workspacePath) {
-        state.workspacePath = String(payload.workspace);
-      }
-      if (payload.studioContext?.workspaces) {
-        state.workspaces = payload.studioContext.workspaces;
-        state.pinnedWorkspaces = payload.studioContext.pinnedWorkspaces || state.pinnedWorkspaces;
-        state.harnesses = payload.studioContext.harnesses || state.harnesses;
-      }
-      if (payload.initialTab) {
-        state.tab = String(payload.initialTab);
-      }
-      await refreshSnapshot({ force: true });
-      const targetRel =
-        payload.initialRelPath ||
-        (payload.initialFlowId ? `.agents/bundles/specs/${payload.initialFlowId}/spec.md` : null);
-      if (targetRel) {
-        state.tab = payload.initialTab || "review";
-        try {
-          await loadDocument(targetRel);
-        } catch {
-          // Ignore unavailable initial spec document.
-        }
-        render();
-      }
-    });
-  }
-
   bootstrap();
-  setInterval(() => {
-    if (document.hidden || isOverlayOpen() || hasOpenDetailsIn(rootEl)) return;
-    const sel = window.getSelection();
-    if (sel && sel.toString().trim()) return;
-    refreshSnapshot({ force: false }).catch(() => {});
-  }, 5000);
+  if (!host.capabilities?.pushesSnapshots) schedulePoll(POLL_BASE_MS);
 })();

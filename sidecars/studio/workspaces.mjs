@@ -21,6 +21,9 @@ import {
   writeTextAtomic,
 } from "./core/fs-io.mjs";
 
+/** Newest unique entries read from `recent-workspaces.tsv`; older lines are compacted away. */
+const MAX_RECENT_WORKSPACES = 200;
+
 const DANGEROUS_COMMAND_TARGETS = new Set([
   "*",
   "bash",
@@ -114,6 +117,8 @@ export class WorkspaceRegistry {
     this.lastActiveWorkspace = null;
     /** @type {string | null} */
     this.lastActiveUpdatedAt = null;
+    /** @type {string | null} */
+    this.lastPersistKey = null;
   }
 
   getLastActiveWorkspace() {
@@ -229,6 +234,19 @@ export class WorkspaceRegistry {
     return valid;
   }
 
+  /**
+   * Rewrite `recent-workspaces.tsv` with one line per workspace (newest last).
+   *
+   * @param {string[]} lines
+   */
+  #compactRecent(lines) {
+    try {
+      writeTextAtomic(this.recentWorkspacesPath, `${lines.join("\n")}\n`);
+    } catch {
+      // Leave the file as-is when it cannot be rewritten.
+    }
+  }
+
   #persist(list) {
     try {
       const persistable = list.filter((ws) => !isTransientTestPathForConfig(ws, this.configPath));
@@ -237,6 +255,9 @@ export class WorkspaceRegistry {
         this.lastActiveWorkspace && !isTransientTestPathForConfig(this.lastActiveWorkspace, this.configPath)
           ? this.lastActiveWorkspace
           : persistable[0] || null;
+      const persistKey = JSON.stringify([activeToPersist, persistable]);
+      if (persistKey === this.lastPersistKey) return;
+      this.lastPersistKey = persistKey;
       writeJsonAtomic(this.configPath, {
         lastActiveWorkspace: activeToPersist,
         updatedAt: this.lastActiveUpdatedAt || new Date().toISOString(),
@@ -259,11 +280,18 @@ export class WorkspaceRegistry {
           .split(/\r?\n/)
           .map((l) => l.trim())
           .filter(Boolean);
-        for (let idx = lines.length - 1; idx >= 0; idx -= 1) {
+        /** @type {Set<string>} */
+        const seenRaw = new Set();
+        /** @type {string[]} */
+        const keptLines = [];
+        for (let idx = lines.length - 1; idx >= 0 && seenRaw.size < MAX_RECENT_WORKSPACES; idx -= 1) {
           const line = lines[idx];
           const tabIdx = line.indexOf("\t");
           const ts = tabIdx > 0 ? line.slice(0, tabIdx).trim() : "";
           const rawPath = tabIdx > 0 ? line.slice(tabIdx + 1).trim() : line;
+          if (seenRaw.has(rawPath)) continue;
+          seenRaw.add(rawPath);
+          keptLines.push(line);
           const resolved = uriToWorkspacePath(rawPath);
           if (
             resolved &&
@@ -277,6 +305,9 @@ export class WorkspaceRegistry {
             }
             if (!diskWorkspaces.includes(resolved)) diskWorkspaces.push(resolved);
           }
+        }
+        if (lines.length > keptLines.length * 2 && lines.length > MAX_RECENT_WORKSPACES) {
+          this.#compactRecent(keptLines.reverse());
         }
       } catch {
         // Ignore unreadable recent-workspaces.tsv.
