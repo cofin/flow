@@ -912,7 +912,10 @@ def test_opencode_v2_plugin_registers_flow_skill(opencode_probe: dict[str, Any],
     assert skill["name"] == name
     assert skill["path"] == str(skill_file)
     assert Path(skill["path"]).is_absolute()
-    assert skill["content"] == skill_file.read_text(encoding="utf-8").replace("\r\n", "\n")
+    raw = skill_file.read_text(encoding="utf-8").replace("\r\n", "\n")
+    expected_body = raw.split("---\n", 2)[2].lstrip() if raw.startswith("---\n") else raw
+    assert skill["content"] == expected_body
+    assert not skill["content"].startswith("---\n")
     assert skill["description"] == _frontmatter_value(skill_file, "description")
 
 
@@ -1033,7 +1036,7 @@ def test_opencode_v2_plugin_handles_windows_crlf_line_endings(tmp_path: Path) ->
     skill = payload["skills"][0]
     assert skill["id"] == "sample"
     assert "\r" not in skill["content"]
-    assert skill["content"] == "---\nname: sample\ndescription: CRLF skill.\n---\n\n# Sample\n\nCRLF content.\n"
+    assert skill["content"] == "# Sample\n\nCRLF content.\n"
 
 
 def test_session_start_worktree_symlinking_subagent_fastpath_and_degraded_warning(tmp_path: Path) -> None:

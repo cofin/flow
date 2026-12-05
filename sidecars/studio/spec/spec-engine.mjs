@@ -217,7 +217,7 @@ function readTaskWorksheet(taskFile, agentsBaseRoot, { flowId, chapterId = null 
         }
       }
     }
-    for (const m of line.matchAll(/`([^`\s]+::[A-Za-z_][\w.]*)`/g)) {
+    for (const m of line.matchAll(/`([A-Za-z0-9_./-]*[/.][A-Za-z0-9_.-]+::[A-Za-z_][\w.]*)`/g)) {
       symbolRefs.push(m[1]);
     }
   }
@@ -413,7 +413,7 @@ export class SpecEngine {
     this.worktree = resolveWorktreeContext(this.workspace);
     this.effectiveRoot = this.worktree.effectiveAgentsRoot;
     this.bundleRel = this.worktree.bundleRel;
-    this.bundleDir = path.join(this.effectiveRoot, this.bundleRel);
+    this.bundleDir = resolveConfinedPath(this.effectiveRoot, this.bundleRel);
     this.specsDir = path.join(this.bundleDir, "specs");
     this.feedback = new SpecFeedbackStore(this.workspace);
   }
@@ -567,12 +567,28 @@ export class SpecEngine {
       );
       if (movedMatch) {
         const [, movedFlow, subPath] = movedMatch;
-        for (const rootInfo of discoverSpecRoots(this.effectiveRoot)) {
-          const candidate = path.join(rootInfo.root, movedFlow, ...subPath.split("/"));
-          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-            target = candidate;
-            baseRoot = this.effectiveRoot;
-            break;
+        if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(movedFlow) && movedFlow !== "." && movedFlow !== "..") {
+          for (const rootInfo of discoverSpecRoots(this.effectiveRoot)) {
+            let candidate = null;
+            try {
+              candidate = resolveConfinedPath(rootInfo.root, `${movedFlow}/${subPath}`);
+            } catch {
+              continue;
+            }
+            if (!fs.existsSync(candidate)) continue;
+            try {
+              const realRoot = fs.realpathSync(rootInfo.root);
+              const realCand = fs.realpathSync(candidate);
+              const rel = path.relative(realRoot, realCand);
+              if (rel.startsWith("..") || path.isAbsolute(rel)) continue;
+              if (fs.statSync(realCand).isFile()) {
+                target = realCand;
+                baseRoot = this.effectiveRoot;
+                break;
+              }
+            } catch {
+              continue;
+            }
           }
         }
       }

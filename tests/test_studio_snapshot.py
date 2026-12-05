@@ -1671,7 +1671,14 @@ def _git(ws: Path, *args: str) -> str:
         "GIT_COMMITTER_NAME": "t",
         "GIT_COMMITTER_EMAIL": "t@example.com",
     }
-    return subprocess.run(["git", "-C", str(ws), *args], env=env, capture_output=True, text=True, check=True).stdout
+    return subprocess.run(
+        ["git", "-c", "commit.gpgsign=false", "-C", str(ws), *args],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    ).stdout
 
 
 _SPAWN_COUNTING_SNAPSHOT_JS = """
@@ -1712,7 +1719,7 @@ def test_bundle_snapshot_reads_working_tree_and_configured_spec_branch_only(tmp_
     """Feature branches are never scanned; the configured spec branch is read with one batched blob read."""
     assert NODE_BIN is not None
     ws = _seed_studio_workspace(tmp_path)
-    _git(ws, "init", "-q", "-b", "main")
+    _git(ws, "-c", "init.defaultRefFormat=files", "init", "-q", "-b", "main")
     _git(ws, "add", "-A")
     _git(ws, "commit", "-q", "-m", "init")
     for idx in range(5):

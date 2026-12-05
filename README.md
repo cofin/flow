@@ -60,6 +60,7 @@ Flow includes **Flow Studio** ([`studio.md`](skills/flow/references/studio.md)) 
 - **Antigravity Sidecar & Standalone Studio**: Runs Flow Studio in Antigravity App and Antigravity Web via `sidecars/studio/sidecar.json`, alongside `mcp_config.json` agent tools and an inline `flow_status` card. Also ships a standalone loopback server (`npx --yes --package github:cofin/flow flow-studio`). Specs are read from the working tree and the configured spec branch; nothing is indexed into a database by default.
 - **Editor-Native VS Code / Cursor Extension**: Adds inline spec review comments (`CommentController`) in `spec.md` gutters synced to `<git-common-dir>/spec-feedback/` and `/flow:revise`. Includes an active-flow status bar, Specs & Tasks explorer, CodeLenses, and an optional Studio webview.
 - **Instant Pure-Node Bundle Search (Opt-In DuckDB)**: Searches local and sibling `.agents/bundles/` workspaces with zero-Python BM25 and graph lint (`flow catalog search|lint|drift`). Optional DuckDB + `EmbeddingGemma` semantic indexing (`tools/catalog/`) stays strictly opt-in (`FLOW_ENABLE_DUCKDB=1` or `uv sync --group catalog && uv run flow-catalog`).
+- **Multi-Language Code Health & Zuban Type Inspection**: Runs uniform `required` contract checks and `0-100` smoothed hotspot dimension scores across Python, JS/TS, Rust, Mojo, SQL, and Markdown (`flow health scan --changed-only --show-findings`, `flow health doctor`, `flow inspect api <path>`). Uses optional Zuban LSP for Python narrowing checks and resolves native tools from local environments, `PATH`, or `uvx`/`npx`/`bunx` fallbacks.
 
 ## Install
 
@@ -85,6 +86,8 @@ claude plugin marketplace update flow-marketplace
 claude plugin update flow@flow-marketplace
 ```
 
+On Windows, Claude Code hooks require Git for Windows (`bash` on `PATH`), while Codex and VS Code Copilot execute the PowerShell hook scripts via `commandWindows` / `powershell`.
+
 ### Codex CLI
 
 ```bash
@@ -93,7 +96,9 @@ codex plugin marketplace add cofin/flow
 
 Then run `/plugins` inside a Codex session to enable `flow`, or update with `codex plugin marketplace upgrade flow-marketplace`. Invoke Flow through natural-language skill requests such as `Use Flow to set up this project` or `Use Flow to plan user authentication`.
 
-### Cursor
+### Cursor (Grok Build)
+
+> Cursor is rebranding to Grok Build (`docs.grok.com`). On Windows, ensure `sh` is available on `PATH` for hooks. In the Agents Window (`v3.32.x`), verify plugin hooks activate after reloading.
 
 1. **Agent Plugin (`.cursor-plugin/plugin.json`)**: Install Flow as a Cursor plugin (`https://github.com/cofin/flow`) so skills, subagents, and lifecycle hooks (`hooks/hooks-cursor.json`) load automatically.
 2. **Flow Studio Extension (`vscode-extension/`)**: Install from GitHub without cloning. The installer uses each editor's CLI (`cursor --install-extension`), and `SessionStart` updates existing installs in the background:

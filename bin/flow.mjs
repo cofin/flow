@@ -3,6 +3,7 @@
  * First-class `flow` CLI for Flow workflows, specs, Git sync, knowledge hygiene, and agent control.
  */
 
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,6 +56,8 @@ Usage:
   flow agent <list|inspect|send|start> [...]
   flow git <validate-pr-body|stack-check|stack-plan|coauthors> [...]
   flow harness <detect|dispatch|delegate> [...]
+  flow health <scan|doctor|self-test|render-rules> [...]
+  flow inspect <api|type|members|fn|def|typedef|decl|sig|symbols|narrow|check|batch|fakes|daemon> [...]
   flow worktree <inspect|bootstrap|sync-from-main|sync-to-main> [...]
   flow install-cli [--status] [--json]
 `;
@@ -785,8 +788,43 @@ const isEntrypoint = (() => {
   }
 })();
 
+function resolveHealthPython(cwd) {
+  const isWin = process.platform === "win32";
+  const sub = isWin ? ["Scripts", "python.exe"] : ["bin", "python"];
+  for (const base of [cwd, PLUGIN_ROOT]) {
+    for (const venv of [".venv", "venv"]) {
+      const candidate = path.join(base, venv, ...sub);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return isWin ? "python" : "python3";
+}
+
+function dispatchHealthCli(rawArgs) {
+  const group = rawArgs[0];
+  const rest = rawArgs.slice(1);
+  const subArgs = rest.length > 0 ? rest : group === "health" ? ["scan"] : ["--help"];
+  const pyExe = resolveHealthPython(process.cwd());
+  const existingPyPath = process.env.PYTHONPATH || "";
+  const pyPath = existingPyPath ? `${PLUGIN_ROOT}${path.delimiter}${existingPyPath}` : PLUGIN_ROOT;
+  const res = spawnSync(pyExe, ["-m", "tools.health.cli", ...subArgs], {
+    cwd: process.cwd(),
+    env: { ...process.env, PYTHONPATH: pyPath },
+    stdio: "inherit",
+  });
+  if (res.error) {
+    process.stderr.write(`flow ${group} error: failed to launch Python (${pyExe}): ${res.error.message}\n`);
+    return 2;
+  }
+  return typeof res.status === "number" ? res.status : 1;
+}
+
 if (isEntrypoint) {
-  executeFlowCommand(process.argv.slice(2))
+  const rawArgv = process.argv.slice(2);
+  if (rawArgv[0] === "health" || rawArgv[0] === "inspect") {
+    process.exit(dispatchHealthCli(rawArgv));
+  }
+  executeFlowCommand(rawArgv)
     .then(({ commandKey, data, json }) => {
       if (json) {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);

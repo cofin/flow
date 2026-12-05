@@ -35,6 +35,11 @@ from tools.validate import (
     validate_skills,
     validate_workflows,
 )
+from workflows.flow_common import (
+    _strip_read_file_framing,
+    compose_worker_prompt,
+    resolve_workspace_commands,
+)
 
 
 def test_validate_repository_passes_on_live_checkout() -> None:
@@ -156,7 +161,8 @@ def test_validate_hooks_enforces_stop_hook_schemas_and_dynamic_opencode_context(
                                 {
                                     "type": "command",
                                     "command": "sh ./hooks/session-start.sh",
-                                    "commandWindows": "powershell -File session-start.ps1",
+                                    "commandWindows": "powershell -File ${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1",
+                                    "powershell": "powershell -File ${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1",
                                 }
                             ],
                         }
@@ -251,9 +257,10 @@ def test_validate_agents_enforces_sandbox_policy_h1_headings_and_yaml_lists(tmp_
     for name in EXPECTED_AGENTS:
         is_ro = name in READONLY_AGENTS
         ro_yaml = (
-            "readonly: true\ndisallowedTools:\n  - Edit\n  - MultiEdit\n  - NotebookEdit\n  - Write\n" if is_ro else ""
+            "readonly: true\ndisallowedTools:\n  - Agent\n  - Edit\n  - MultiEdit\n  - NotebookEdit\n  - Write\n"
+            if is_ro
+            else ""
         )
-        codex_sb = "read-only" if is_ro else "workspace-write"
         (agents_dir / f"{name}.md").write_text(
             f"---\nname: {name}\ndescription: Desc\nmodel: inherit\nmainAgent: false\nsubagent: true\n"
             f"commandExecutionPolicy: sandbox\n{ro_yaml}skills:\n  - flow\n---\n\n"
@@ -262,7 +269,7 @@ def test_validate_agents_enforces_sandbox_policy_h1_headings_and_yaml_lists(tmp_
             encoding="utf-8",
         )
         (codex_dir / f"{name}.toml").write_text(
-            f'name = "{name}"\ndescription = "Desc"\nsandbox_mode = "{codex_sb}"\ndeveloper_instructions = "Follow."\n',
+            f'name = "{name}"\ndescription = "Desc"\ndeveloper_instructions = "Follow."\n',
             encoding="utf-8",
         )
 
@@ -1087,3 +1094,68 @@ def test_shipped_skills_include_negative_trigger_and_example_fence(skill_name: s
     frontmatter = skill_text.split("---\n", 2)[1]
     assert "Don't use for" in frontmatter, f"{skill_name}: description missing explicit negative trigger clause"
     assert "```" in skill_text, f"{skill_name}: missing fenced runnable example block"
+
+
+def test_session_start_claude_omits_top_level_system_message(tmp_path: Path) -> None:
+    """Verify hooks/session-start.sh emits additionalContext without top-level systemMessage for Claude."""
+    proc = subprocess.run(
+        ["sh", str(REPO_ROOT / "hooks" / "session-start.sh"), "--harness", "claude"],
+        cwd=str(tmp_path),
+        input="{}",
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    payload = json.loads(proc.stdout)
+    assert "systemMessage" not in payload
+    assert "hookSpecificOutput" in payload
+
+
+def test_spec_engine_symbol_refs_and_routing_defaults(tmp_path: Path) -> None:
+    """Verify bare Rust namespaces do not fail preflight and routing_mode defaults to hands_off."""
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        pytest.skip("node binary required")
+    inv_url = (REPO_ROOT / "sidecars" / "studio" / "models" / "inventory.mjs").as_uri()
+    eng_url = (REPO_ROOT / "sidecars" / "studio" / "spec" / "spec-engine.mjs").as_uri()
+    script = (
+        "import fs from 'node:fs';"
+        f"import {{ loadModelCalibrationConfig }} from {json.dumps(inv_url)};"
+        f"import {{ SpecEngine }} from {json.dumps(eng_url)};"
+        f"const cfg = loadModelCalibrationConfig({json.dumps(str(tmp_path))});"
+        f"const eng = new SpecEngine({{ workspacePath: {json.dumps(str(tmp_path))} }});"
+        "eng.ensureInitialized({ ignorePolicy: 'local-only' });"
+        "eng.scaffold({ flowId: 'demo', title: 'Demo' });"
+        "const specPath = `${eng.bundleDir}/specs/demo/spec.md`;"
+        "fs.appendFileSync(specPath, '\\nUses `AccessLogger::new` for logging.\\n');"
+        "const pre = eng.preflight('demo');"
+        "process.stdout.write(JSON.stringify({ cfg, pre }));"
+    )
+    proc = subprocess.run(
+        [node_bin, "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    data = json.loads(proc.stdout)
+    assert data["cfg"]["routing_mode"] == "hands_off"
+    assert data["cfg"]["confirm_model_switch"] is True
+    missing = [issue for issue in (data["pre"].get("issues") or []) if "AccessLogger" in str(issue)]
+    assert missing == []
+
+
+def test_flow_common_parity_helpers(tmp_path: Path) -> None:
+    """Verify compose_worker_prompt, _strip_read_file_framing, and health command discovery."""
+    framed = "Showing lines 1-2 of 2\n1: def ok():\n2:     return 1\n"
+    assert _strip_read_file_framing(framed) == "def ok():\n    return 1\n"
+    prompt = compose_worker_prompt(
+        static_prefix="Card text",
+        shared_context="Shared context",
+        dynamic_payload="Goal text",
+    )
+    assert prompt.index("Card text") < prompt.index("Shared context") < prompt.index("Goal text")
+    (tmp_path / ".flow-health.toml").write_text("min_score = 80\n", encoding="utf-8")
+    cmds = resolve_workspace_commands(str(tmp_path))
+    assert isinstance(cmds, dict)

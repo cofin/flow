@@ -1,6 +1,6 @@
 {
   "name": "flow",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Unified toolkit for Context-Driven Development",
   "type": "module",
   "main": ".opencode/plugins/flow.js",
@@ -23,8 +23,10 @@
     "skills/",
     "templates/",
     "tools/__init__.py",
+    "tools/prose.py",
     "tools/validate.py",
     "tools/catalog/",
+    "tools/health/",
     "vscode-extension/",
     "workflows/",
     "pyproject.toml",

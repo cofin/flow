@@ -95,6 +95,10 @@ Verify call sites across the whole repository before proposing a deletion or rep
 ```bash
 git grep -n -F "LegacyHelper"
 flow review plan --range main..HEAD --mode simplify --json
+flow health scan --changed-only --show-findings
+flow inspect api src/package/module.py
 ```
+
+See [health rules reference](references/health-rules.md) for the catalog of `required`, `scored`, and `advisory` checks run by `flow health scan`. Run `flow health doctor` to inspect native tool resolution (`zuban`, `ruff`, `oxlint`, `biome`, `clippy`, `mojo`).
 
 When replacing a pytest source scanner with a configured linter rule, first prove the linter rejects the same representative violation in an isolated fixture. Only then remove the superseded scanner and run the focused plus aggregate checks.

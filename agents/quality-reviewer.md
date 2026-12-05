@@ -5,10 +5,12 @@ model: inherit
 mainAgent: false
 subagent: true
 readonly: true
+inheritMcp: false
 commandExecutionPolicy: sandbox
 skills:
   - debloat
 disallowedTools:
+  - Agent
   - Write
   - Edit
   - MultiEdit

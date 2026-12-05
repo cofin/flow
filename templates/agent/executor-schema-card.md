@@ -14,7 +14,7 @@ Never browse plugin reference docs or unrelated chapters.
 
 ## 2. Fast Checks and Sandbox Commands
 
-- **Validate Once (`< 60s` Chapter Check)**: Run the commands in `## Verification` plus workspace-resolved lint and targeted unit test commands from `.agents/setup-state.json` or project config (`Makefile`, `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`).
+- **Validate Once (`< 60s` Chapter Check)**: Run the commands in `## Verification` plus workspace-resolved lint and targeted unit test commands using quiet flags (`-q --tb=short`, or redirect verbose logs to `/tmp` and read trailing lines). Resolve defaults from `.agents/setup-state.json` or project config (`Makefile`, `pyproject.toml`, `package.json`, `Cargo.toml`, `go.mod`).
 - **Skip Slow Suites Mid-Flow**: Never run slow (`> 60s` or container-backed) full test suites between tasks or intermediate chapters; reserve full suites for `/flow:finish` or CI.
 - **Existing Environments**: When a project `.venv` exists with `uv`, prefer offline `uv run --no-sync ...` or direct `.venv/bin/...` executables unless lockfiles changed.
 - **Sandbox-Safe Commands**: Inside background workflows, never pass `BypassSandbox: true`, never run network-fetching wrappers (`npx --yes`), and avoid `$(...)` or `env` prefixes so permissions stay prefix-matchable.

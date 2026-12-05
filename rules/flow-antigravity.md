@@ -24,7 +24,7 @@ Route work through [the Flow router](../skills/flow/SKILL.md) and the matching l
 - **`flow-dispatch`** (`/flow:dispatch`, aliases `delegate`, `coordinate`): Choose inline work vs. subagents, workflows, or bounded worker swarms, route model roles, run cross-harness CLI delegation (`flow harness`), and coordinate active peer workspace conversations (`flow agent`).
 - **`flow-learn`** (`/flow:learn`, aliases `refresh`, `sync`): Anytime drift audit, worktree catch-up, OKF v0.2 knowledge update, and `.agents/skills/` + `.agents/agents/` sync.
 - **`flow-docs`** (`/flow:docs`): User guides, module/API docs, READMEs, changelogs, signed commits, and clean pull requests (`## Summary` + `## Key Changes` only).
-- **`flow-completion`** (`/flow:review`, `/flow:review simplify`, `/flow:finish`, `/flow:archive`, `/flow:cleanup`, `/flow:revert`, `/flow:validate`): Independent review, subtraction-only simplify checks, one-pass finish-and-sync closeout, Git verification, OKF capture, and archival.
+- **`flow-completion`** (`/flow:review`, `/flow:review simplify`, `/flow:finish`, `/flow:archive`, `/flow:cleanup`, `/flow:revert`, `/flow:validate`): Independent PR, pull request, code, diff, self, and spec reviews (use `skills/flow/references/peer-change-review.md` for teammate PRs), subtraction-only simplify checks, one-pass finish-and-sync closeout, Git verification, OKF capture, and archival.
 
 ## Model Routing & Workflows
 

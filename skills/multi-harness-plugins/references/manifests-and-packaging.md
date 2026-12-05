@@ -39,11 +39,11 @@ Package multi-harness agent plugins from a single repository root without duplic
 
 ### 1. Google Antigravity (`plugin.json` at Root)
 
-Antigravity's plugin validator checks `plugin.json` against a strict key allowlist (`$schema`, `name`, `displayName`, `version`, `description`, `contextFileName`, `excludeTools`, `keywords`, `license`, `logo`, `skills`, `agents`, `rules`, `mcpServers`, `apps`, `suggestedPrompts`). Do not add non-standard keys (`author`, `hooks`, `commands`) to root `plugin.json`.
+Antigravity validates `plugin.json` against `https://antigravity.google/schemas/v1/plugin.json` (`$schema`, `author`, `description`, `disabled`, `displayName`, `extensions`, `homepage`, `keywords`, `license`, `logo`, `name`, `repository`, `skills`, `source`, `sourcePath`, `suggestedPrompts`, `version`). Omit unschema'd keys such as `agents`, `apps`, `contextFileName`, `excludeTools`, `mcpServers`, `rules`, `hooks`, or `commands`.
 
 ```json
 {
-  "$schema": "https://raw.githubusercontent.com/google/antigravity/main/schemas/plugin.schema.json",
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "my-plugin",
   "displayName": "My Plugin",
   "version": "0.1.0",
@@ -53,7 +53,7 @@ Antigravity's plugin validator checks `plugin.json` against a strict key allowli
 
 ### 2. Claude Code & VS Code (`.claude-plugin/plugin.json` & `.claude-plugin/marketplace.json`)
 
-Claude Code and VS Code Agent Plugins (`chat.plugins.enabled`) read `.claude-plugin/plugin.json`:
+Claude Code and VS Code Agent Plugins (`chat.plugins.enabled`) read `.claude-plugin/plugin.json`. When both root `plugin.json` and `.claude-plugin/plugin.json` exist, VS Code Copilot prioritizes `.claude-plugin/plugin.json` for Claude-compatible plugins and reads hook `powershell` entries on Windows:
 
 ```json
 {
@@ -92,9 +92,9 @@ Point `.agents/plugins/marketplace.json` directly at `"path": "./"` so no `plugi
 }
 ```
 
-### 4. Cursor (`.cursor-plugin/plugin.json`)
+### 4. Cursor / Grok Build (`.cursor-plugin/plugin.json`)
 
-Cursor natively discovers `.cursor-plugin/plugin.json`, `skills/`, `agents/`, and `rules/`:
+Cursor (renamed to Grok Build; documentation redirects to `docs.grok.com`) natively discovers `.cursor-plugin/plugin.json`, `skills/`, `agents/`, and `rules/`:
 
 ```json
 {

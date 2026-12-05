@@ -1,6 +1,6 @@
 ---
 name: flow-completion
-description: "Use when running independent code, spec, or subtraction-only simplify reviews, finishing and syncing completed specs, archiving into knowledge bundles, cleaning up, reverting, or validating Flow bundles. Don't use for planning new specs (use flow-planning) or implementing open tasks (use flow-execution)."
+description: "Use when running PR reviews, pull request reviews, code reviews, diff reviews, self-reviews, spec reviews, or subtraction-only simplify reviews, finishing and syncing completed specs, archiving, cleaning up, reverting, or validating Flow bundles. Don't use for planning new specs (use flow-planning) or implementing open tasks (use flow-execution)."
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 ## Trigger
 
-Use for `review` ([`../flow/references/review.md`](../flow/references/review.md)), `simplify` ([`../../templates/agent/simplify-card.md`](../../templates/agent/simplify-card.md)), `finish` ([`../flow/references/finish.md`](../flow/references/finish.md)), `archive` ([`../flow/references/archive.md`](../flow/references/archive.md)), `cleanup` ([`../flow/references/cleanup.md`](../flow/references/cleanup.md)), `revert` ([`../flow/references/revert.md`](../flow/references/revert.md)), and `validate` ([`../flow/references/validate.md`](../flow/references/validate.md)).
+Use for `review` ([`../flow/references/review.md`](../flow/references/review.md)), teammate PR review ([`../flow/references/peer-change-review.md`](../flow/references/peer-change-review.md)), `simplify` ([`../../templates/agent/simplify-card.md`](../../templates/agent/simplify-card.md)), `finish` ([`../flow/references/finish.md`](../flow/references/finish.md)), `archive` ([`../flow/references/archive.md`](../flow/references/archive.md)), `cleanup` ([`../flow/references/cleanup.md`](../flow/references/cleanup.md)), `revert` ([`../flow/references/revert.md`](../flow/references/revert.md)), and `validate` ([`../flow/references/validate.md`](../flow/references/validate.md)).
 
 ## Workflow
 

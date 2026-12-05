@@ -4,6 +4,7 @@ description: "Author Flow specs (spec.md), nested chapter specs (chapters/chNN-<
 model: inherit
 mainAgent: false
 subagent: true
+inheritMcp: false
 commandExecutionPolicy: sandbox
 ---
 
