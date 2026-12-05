@@ -239,6 +239,7 @@ REQUIRED_AGENT_H1_HEADINGS: tuple[str, ...] = (
 
 REQUIRED_READONLY_DISALLOWED_TOOLS: frozenset[str] = frozenset(
     {
+        "Agent",
         "Edit",
         "MultiEdit",
         "NotebookEdit",
@@ -249,21 +250,40 @@ REQUIRED_READONLY_DISALLOWED_TOOLS: frozenset[str] = frozenset(
 ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
     {
         "$schema",
-        "agents",
-        "apps",
-        "contextFileName",
+        "author",
         "description",
+        "disabled",
         "displayName",
-        "excludeTools",
+        "extensions",
+        "homepage",
         "keywords",
         "license",
         "logo",
-        "mcpServers",
         "name",
-        "rules",
+        "repository",
         "skills",
+        "source",
+        "sourcePath",
         "suggestedPrompts",
         "version",
+    }
+)
+
+ALLOWED_SIDECAR_SANDBOX_BOOL_KEYS: frozenset[str] = frozenset(
+    {
+        "disable_sandbox",
+        "allow_full_network",
+        "allow_unrestricted_network",
+        "allow_unrestricted_rpcs",
+    }
+)
+
+ALLOWED_SIDECAR_SANDBOX_LIST_KEYS: frozenset[str] = frozenset(
+    {
+        "read_only_paths",
+        "read_write_paths",
+        "allowed_http_hosts",
+        "allowed_rpcs",
     }
 )
 
@@ -550,6 +570,18 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
                 sc_data = json.loads(sidecar_manifest.read_text(encoding="utf-8"))
                 if not isinstance(sc_data, dict) or not sc_data.get("command"):
                     errors.append("sidecars/studio/sidecar.json: missing required 'command'")
+                elif isinstance(sc_data.get("sandbox"), dict):
+                    sandbox_cfg = sc_data["sandbox"]
+                    allowed_sb = ALLOWED_SIDECAR_SANDBOX_BOOL_KEYS | ALLOWED_SIDECAR_SANDBOX_LIST_KEYS
+                    unknown_sb = sorted(set(sandbox_cfg.keys()) - allowed_sb)
+                    if unknown_sb:
+                        errors.append(f"sidecars/studio/sidecar.json: unknown sandbox keys: {unknown_sb}")
+                    for sb_key in ALLOWED_SIDECAR_SANDBOX_BOOL_KEYS:
+                        if sb_key in sandbox_cfg and not isinstance(sandbox_cfg[sb_key], bool):
+                            errors.append(f"sidecars/studio/sidecar.json: sandbox.{sb_key} must be boolean")
+                    for sb_key in ALLOWED_SIDECAR_SANDBOX_LIST_KEYS:
+                        if sb_key in sandbox_cfg and not isinstance(sandbox_cfg[sb_key], list):
+                            errors.append(f"sidecars/studio/sidecar.json: sandbox.{sb_key} must be a list")
             except json.JSONDecodeError as exc:
                 errors.append(f"sidecars/studio/sidecar.json: invalid JSON ({exc})")
             if not (sidecar_dir / "main.mjs").is_file():
@@ -698,6 +730,27 @@ def validate_hooks(repo_root: Path = REPO_ROOT) -> list[str]:
                 stop_win = str(stop_handlers[0].get("commandWindows", ""))
                 if "stop-check.ps1" not in stop_win:
                     errors.append("hooks/hooks-claude.json: Stop handler must include commandWindows")
+        for ev_name, ev_entries in claude_hooks.get("hooks", {}).items():
+            if not isinstance(ev_entries, list):
+                continue
+            for entry_item in ev_entries:
+                if not isinstance(entry_item, dict):
+                    continue
+                for handler in entry_item.get("hooks", []):
+                    if not isinstance(handler, dict):
+                        continue
+                    win_cmd = str(handler.get("commandWindows", ""))
+                    if "${CLAUDE_PLUGIN_ROOT:-" in win_cmd or "${PLUGIN_ROOT:-" in win_cmd:
+                        errors.append(
+                            f"hooks/hooks-claude.json: {ev_name} commandWindows must use exact"
+                            " '${CLAUDE_PLUGIN_ROOT}' token without shell fallback syntax"
+                        )
+                    ps_cmd = str(handler.get("powershell", ""))
+                    if win_cmd and not ps_cmd:
+                        errors.append(
+                            f"hooks/hooks-claude.json: {ev_name} handler with commandWindows must declare"
+                            " sibling 'powershell' key for VS Code compatibility"
+                        )
         post_tool_entries = claude_hooks.get("hooks", {}).get("PostToolUse", [])
         if isinstance(post_tool_entries, list) and any(item.get("matcher") == "*" for item in post_tool_entries):
             errors.append("hooks/hooks-claude.json: wildcard PostToolUse matcher '*' is forbidden due to tool latency")
@@ -836,9 +889,10 @@ def validate_agents(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.append(f".codex/agents/{name}.toml: name must be {name!r}")
         if not str(toml_data.get("developer_instructions", "")).strip():
             errors.append(f".codex/agents/{name}.toml: missing developer_instructions")
-        expected_sandbox = "read-only" if name in READONLY_AGENTS else "workspace-write"
-        if toml_data.get("sandbox_mode") != expected_sandbox:
-            errors.append(f".codex/agents/{name}.toml: sandbox_mode must be {expected_sandbox!r}")
+        if "sandbox_mode" in toml_data:
+            errors.append(
+                f".codex/agents/{name}.toml: remove no-op sandbox_mode key; Codex CLI inherits parent session sandbox"
+            )
 
     return errors
 

@@ -95,7 +95,7 @@ export class HarnessProfileMaterializer {
       if (cleanHarness === "claude") {
         const dir = outDir ? path.resolve(outDir) : path.join(root, ".claude", "agents");
         const file = path.join(dir, `flow-model-${spec.role}.md`);
-        const roBlock = spec.readonly ? "disallowedTools:\n  - Write\n  - Edit\n  - NotebookEdit\n  - Bash\n" : "";
+        const roBlock = spec.readonly ? "disallowedTools:\n  - Agent\n  - Write\n  - Edit\n  - NotebookEdit\n  - Bash\n" : "";
         const effortLine = effortName !== "default" ? `effort: ${effortName}\n` : "";
         writeTextAtomic(
           file,
@@ -105,11 +105,10 @@ export class HarnessProfileMaterializer {
       } else if (cleanHarness === "codex") {
         const dir = outDir ? path.resolve(outDir) : path.join(root, ".codex", "agents");
         const file = path.join(dir, `flow-model-${spec.role}.toml`);
-        const sb = spec.readonly ? "read-only" : "workspace-write";
         const effortLine = effortName !== "default" ? `model_reasoning_effort = ${JSON.stringify(effortName)}\n` : "";
         writeTextAtomic(
           file,
-          `name = ${JSON.stringify(`flow-model-${spec.role}`)}\ndescription = ${JSON.stringify(spec.description)}\nmodel = ${JSON.stringify(modelName)}\n${effortLine}sandbox_mode = ${JSON.stringify(sb)}\ndeveloper_instructions = ${JSON.stringify(spec.instructions)}\n`,
+          `name = ${JSON.stringify(`flow-model-${spec.role}`)}\ndescription = ${JSON.stringify(spec.description)}\nmodel = ${JSON.stringify(modelName)}\n${effortLine}developer_instructions = ${JSON.stringify(spec.instructions)}\n`,
         );
         written[spec.role] = file;
       } else if (cleanHarness === "cursor" || cleanHarness === "cursor-agent") {

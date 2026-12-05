@@ -736,6 +736,7 @@ def test_state_contract_and_lifecycle_references_stay_lean() -> None:
         "interaction.md",
         "learn.md",
         "orchestration.md",
+        "peer-change-review.md",
         "prd.md",
         "research.md",
         "revert.md",

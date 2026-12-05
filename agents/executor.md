@@ -4,6 +4,7 @@ description: "Implement approved Flow chapter or task worksheets within their re
 model: inherit
 mainAgent: false
 subagent: true
+inheritMcp: false
 commandExecutionPolicy: sandbox
 ---
 

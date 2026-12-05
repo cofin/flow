@@ -24,22 +24,22 @@ Never browse plugin reference docs.
 ## 3. Specification Schema (`spec.md`)
 
 - **Required Frontmatter Keys**: `type: Spec`, `title`, `description`, `status`, `state`, `planning_quality`, `planning_degraded_reason`, `plan_revision`, `plan_commit`, `current_task`, `last_verified_checkpoint`, `last_reviewed_commit`, `generated`, `verified`, `sources`, `tags`.
-- **Root Multi-Chapter Keys**: `flow_id`, `has_chapters: true`, `chapters: [ch01-<slug>, ...]`, `current_chapter`, `last_reviewed_chapter`.
+- **Root Multi-Chapter Keys**: `flow_id`, `has_chapters: true`, `chapters: [ch01-<slug>, ...]`, `current_chapter`, `last_reviewed_chapter`, optional `parent_prd`.
 - **Nested Chapter Keys**: `parent_flow`, `chapter_id`, `planning_status: complete | empirical_dependent`, `depends_on_chapters: [...]`, `replan_trigger` (required when `empirical_dependent`).
 - **Chapter Sizing**: Use `1..N` tasks per chapter with no task-count cap. Split chapters only for real review checkpoints, independent parallel subsystems, or `empirical_dependent` checks.
 - **Required Body Headings**:
   - `## 1. Specification, Context & Provenance`
-  - `## 2. Requirements, Concrete Contracts & Architecture`
+  - `## 2. Requirements, Concrete Contracts & Architecture` (include **Non-Goals / Out-of-Scope** and **Failure Modes / Invariants** subsections)
   - `## 3. Documentation & OKF Knowledge Plan`
   - `## 4. Requirement-to-Task Traceability Matrix`
-  - `## 5. Implementation Plan` (checklist plus fast `< 60s` chapter check: lint and targeted unit test files, never a slow full suite)
+  - `## 5. Implementation Plan` (checklist plus fast `< 60s` chapter check with quiet commands like `pytest ... -q --tb=short` and `ruff check`, never a slow full suite)
   - `## 6. Current State & Remaining Plan Snapshot`
 
 ## 4. Task Worksheet Schema (`tasks/<id>-<slug>.md`)
 
 - **Sizing**: Keep each task cohesive around one feature increment (`read_set`, `files`, `tests`, and `estimated_loc` have no arbitrary hard caps).
 - **Deduplication**: Reference types and signatures defined in owning `spec.md` by name instead of repeating multi-line definitions across tasks.
-- **Required Frontmatter Keys**: `type: Task`, `id`, `chapter_id`, `title`, `description`, `status`, `state`, `priority`, `verification_strategy`, `worksheet_format: full | compact`, `depends_on`, `read_set`, `files`, `tests`, `estimated_loc`, `plan_revision`, `plan_commit`, `commit`, `sources`, `tags`.
+- **Required Frontmatter Keys**: `type: Task`, `id`, `chapter_id`, `title`, `description`, `status`, `state`, `priority`, `verification_strategy`, `worksheet_format: full | compact`, `depends_on`, `read_set`, `files`, `tests`, `estimated_loc`, `plan_revision`, `plan_commit`, `commit`, `sources`, `tags`. Quote chapter-scoped IDs containing `:` in YAML lists (for example `"ch02:t01"`).
 
 ### Full Worksheet Headings (`worksheet_format: full`)
 

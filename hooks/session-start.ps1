@@ -381,6 +381,6 @@ switch -Regex ($Harness) {
         [Console]::Out.WriteLine("{`"bundle_root`":`"$EscapedBundle`",`"active_specs`":`"$EscapedSpecs`",`"message`":`"$EscapedMsg`"}")
     }
     default {
-        [Console]::Out.WriteLine("{`"continue`":true,`"systemMessage`":`"$EscapedMsg`",`"hookSpecificOutput`":{`"hookEventName`":`"SessionStart`",`"additionalContext`":`"$EscapedMsg`"}}")
+        [Console]::Out.WriteLine("{`"continue`":true,`"hookSpecificOutput`":{`"hookEventName`":`"SessionStart`",`"additionalContext`":`"$EscapedMsg`"}}")
     }
 }

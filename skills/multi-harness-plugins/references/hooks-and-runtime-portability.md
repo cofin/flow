@@ -82,6 +82,8 @@ Claude Code and Codex CLI require the **nested** `matcher` structure for all eve
 
 - In **Claude Code**, `hooks/hooks.json` auto-loads and merges with any file declared in `.claude-plugin/plugin.json` `hooks`. Point `.claude-plugin/plugin.json` at a dedicated file and keep root `hooks.json` for Antigravity so neither harness collides.
 - In **Claude Code** and **Codex CLI**, `Stop` runs on the main agent loop (subagents fire `SubagentStop`). In **Codex CLI**, project-local `.codex/hooks.json` (or inline `[hooks]` in `.codex/config.toml`) only runs for trusted projects, and plugin hooks require user trust approval on install/upgrade.
+- On **Windows**, Claude Code requires Git for Windows (Git Bash) for shell-form `command` hooks because it drops `commandWindows`. Codex CLI reads `commandWindows` with exact `${CLAUDE_PLUGIN_ROOT}` token substitution (no `${...:-...}` shell fallback). VS Code reads the sibling `powershell` key.
+- In **Cursor**, `hooks/hooks-cursor.json` uses `sh` with no per-OS field, so Windows hosts need `sh` on `PATH`. In Cursor's rewritten Agents Window (`v3.32.x`), plugin `sessionStart` hooks do not fire yet; editor-window chats continue loading them.
 
 ### 3. Cursor (Project `.cursor/hooks.json` or Plugin Hook Config)
 
@@ -125,8 +127,10 @@ A single POSIX `sh` script can adapt its stdout payload to each harness:
    When `CURSOR_VERSION` is present in the environment, Cursor is executing the compatibility `.claude-plugin/plugin.json` hook alongside `.cursor-plugin/plugin.json`; emit `{"continue":true}` and exit early to avoid duplicate context injection. Otherwise emit:
 
    ```json
-   {"continue":true,"systemMessage":"...","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"..."}}
+   {"continue":true,"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"..."}}
    ```
+
+   Omit top-level `systemMessage` on this branch so Claude Code, Codex, and VS Code do not print a warning line on every session start.
 
 3. **Cursor (`--harness cursor`)**:
 

@@ -84,12 +84,20 @@ skills:
   - api
   - review-api
 disallowedTools:
+  - Agent
   - Edit
   - Write
   - MultiEdit
   - NotebookEdit
 ---
 ```
+
+- **Read-Only Enforcement by Harness**:
+  - **Claude Code**: Enforces `disallowedTools`; include `Agent` so read-only subagents cannot spawn write-enabled child subagents.
+  - **Google Antigravity**: Does not enforce `readonly` or `disallowedTools` in custom agent frontmatter; omitting `tools` keeps the default set, so read-only rules are prompt-enforced unless paired with an explicit `tools` allowlist.
+  - **VS Code**: Ignores `disallowedTools`; requires an explicit `tools` allowlist for hard write blocking.
+  - **Cursor**: Plugin subagents ignore `readonly: true` (`permissionMode: readonly` blocks MCP tools where enforced).
+  - **Codex CLI**: Parses `sandbox_mode` in `.codex/agents/*.toml` without overriding the parent session sandbox; omit `sandbox_mode` and rely on `developer_instructions` plus parent session settings.
 
 - **Top-Level H1 (`# `) Headings**: Antigravity splits subagent bodies only on H1 (`# Header`) lines, while `##` headings collapse into one fallback block. Use `# Role & Identity`, `# Responsibilities`, `# Verification & Constraints`, and `# Output Contract`, with `###` subsections.
 - **`mainAgent: false` + `subagent: true`**: Keeps specialized reviewers and executors out of the primary top-level agent dropdown while keeping them invokable via `invoke_subagent` and `run_workflow`.

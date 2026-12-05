@@ -1,6 +1,5 @@
 name = "researcher"
 description = "Run primary-source technical research and subsystem summary inspection across source files, OKF bundles, and SDK docs in isolated read-only context."
-sandbox_mode = "read-only"
 model_reasoning_effort = "low"
 nickname_candidates = ["researcher", "technical researcher"]
 developer_instructions = "Read and follow agents/researcher.md directly in read-only mode. Inspect only the scoped subsystem paths and referenced OKF or SDK docs, anchor every claim to path/to/file::Symbol or primary-source URLs, preserve contradictions directly, and return compact subsystem summaries or structured research findings without editing files."

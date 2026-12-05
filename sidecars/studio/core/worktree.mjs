@@ -113,7 +113,9 @@ export function findCommonGitDir(startDir) {
 }
 
 /**
- * Current branch name from `HEAD`, or null when detached or outside Git. Reads files only.
+ * Current branch name from `HEAD`, or null when detached or outside Git.
+ * Reads files only for the standard `files` ref backend and falls back to `git symbolic-ref`
+ * only when `HEAD` holds the reftable placeholder `refs/heads/.invalid`.
  *
  * @param {string} startDir
  * @returns {string | null}
@@ -124,7 +126,16 @@ export function readCurrentBranch(startDir) {
   try {
     const head = fs.readFileSync(path.join(dirs.gitDir, "HEAD"), "utf8").trim();
     const match = head.match(/^ref:\s*refs\/heads\/(.+)$/);
-    return match ? match[1] : null;
+    if (!match) return null;
+    if (match[1] === ".invalid") {
+      const res = spawnSync("git", ["-C", startDir, "symbolic-ref", "--short", "-q", "HEAD"], {
+        encoding: "utf8",
+        timeout: 3000,
+      });
+      const branch = res.status === 0 ? String(res.stdout || "").trim() : "";
+      return branch && branch !== ".invalid" ? branch : null;
+    }
+    return match[1];
   } catch {
     return null;
   }
@@ -192,9 +203,18 @@ export function resolveWorktreeContext(workspaceRoot) {
       ? mainWorktree
       : root;
 
-  const bundleRel = String(
-    localSetup?.bundle_root || mainSetup?.bundle_root || ".agents/bundles",
-  ).trim() || ".agents/bundles";
+  const defaultBundleRel =
+    !fs.existsSync(path.join(effectiveAgentsRoot, ".agents", "bundles")) &&
+    fs.existsSync(path.join(effectiveAgentsRoot, "_agents", "bundles"))
+      ? "_agents/bundles"
+      : ".agents/bundles";
+  const rawBundleRel = String(
+    localSetup?.bundle_root || mainSetup?.bundle_root || defaultBundleRel,
+  ).trim().replace(/^\/+|\/+$/g, "");
+  const bundleRel =
+    rawBundleRel && !path.isAbsolute(rawBundleRel) && !rawBundleRel.split(/[/\\]/).includes("..")
+      ? rawBundleRel
+      : defaultBundleRel;
 
   const prefs = {
     ...(mainSetup?.workflow_preferences && typeof mainSetup.workflow_preferences === "object"

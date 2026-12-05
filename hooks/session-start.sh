@@ -339,6 +339,6 @@ case "$HARNESS" in
     printf '{"bundle_root":"%s","active_specs":"%s","message":"%s"}\n' "$BUNDLE_REL" "$ACTIVE_SPECS" "$ESCAPED_MSG"
     ;;
   claude|vscode|*)
-    printf '{"continue":true,"systemMessage":"%s","hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ESCAPED_MSG" "$ESCAPED_MSG"
+    printf '{"continue":true,"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"%s"}}\n' "$ESCAPED_MSG"
     ;;
 esac

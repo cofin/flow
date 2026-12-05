@@ -46,7 +46,7 @@ Every delegated brief (`invoke_subagent`, workflow task, swarm worker, or `flow 
 ### 4. Dispatch Cross-Harness or Coordinate Peer Workspaces
 
 1. **Cross-harness runs (`flow harness`):** Detect installed CLIs via `flow harness detect --json`. Use `worktree-isolated` when another conversation may edit the same repository root, or `direct-workspace` for sequential handoffs.
-2. **Cross-workspace sessions (`flow agent`):** Inspect existing sessions (`flow agent list --json` and `flow agent inspect <id> --steps 10 --json`) before writing to a sibling workspace or starting a duplicate conversation.
+2. **Cross-workspace sessions (`flow agent` — explicit requests only):** Only list, inspect, message, or start peer workspace conversations when the user explicitly asks. Inspect existing sessions (`flow agent list --json` and `flow agent inspect <id> --steps 10 --json`) and confirm with the user before calling `flow agent send` or `flow agent start`.
 3. If the target repository already has a `running` conversation, hand work off with `flow agent send <id> --prompt "<brief>" --json` instead of editing its files directly. Re-run `flow agent inspect <id>` after a pause to confirm delivery instead of polling in a tight loop.
 
 ## Guardrails
@@ -54,7 +54,7 @@ Every delegated brief (`invoke_subagent`, workflow task, swarm worker, or `flow 
 - **Bounded concurrency (`<= 4` workers):** Never spawn large uncoordinated swarms without user confirmation because parallel worker startup drains quota and increases merge conflicts.
 - **No overlapping writes:** Never assign two concurrent workers to the same file path in `files:` or `tests:`; concurrent writes overwrite sibling edits.
 - **On-disk briefs over chat history:** Pass repository-relative paths and schema cards rather than pasting long transcripts so workers stay fast and unbiased.
-- **No concurrent edits in busy peer repos:** Never edit files in a sibling workspace that already has an active running conversation; send a self-contained message via `flow agent send` instead.
+- **Explicit confirmation for peer workspace writes:** Only call `flow agent send` or `flow agent start` when the user explicitly asked to coordinate another workspace and confirmed the target session.
 - **Verify worker output before trusting it:** Check modified files, `git status --porcelain`, and verification exit codes before stamping checklists or closing a step.
 - **No hardcoded model names:** Keep model pins out of tracked repository skills, specs, and workflows so teams can swap models in `~/.config/flow/models.json`.
 

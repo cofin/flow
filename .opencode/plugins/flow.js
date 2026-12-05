@@ -84,15 +84,15 @@ function loadSkills(pluginRoot = PLUGIN_ROOT) {
     if (!entry.isDirectory()) continue;
     const skillPath = path.join(skillsDir, entry.name, "SKILL.md");
     if (!fs.existsSync(skillPath)) continue;
-    const content = fs.readFileSync(skillPath, "utf8").replace(/\r\n/g, "\n");
-    const { data } = parseFrontmatter(content);
+    const raw = fs.readFileSync(skillPath, "utf8").replace(/\r\n/g, "\n");
+    const { data, body } = parseFrontmatter(raw);
     const name = data.name || entry.name;
     skills.push({
       id: name,
       name,
       ...(data.description ? { description: data.description } : {}),
       path: skillPath,
-      content,
+      content: body.trimStart(),
     });
   }
   return skills;

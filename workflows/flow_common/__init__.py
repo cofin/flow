@@ -229,22 +229,184 @@ def resolve_dynamic_route(
     }
 
 
+def load_schema_card(plugin_root: Path, filename: str) -> str:
+    """Load an agent schema card verbatim from ``templates/agent/``."""
+    card_path = plugin_root / "templates" / "agent" / filename
+    try:
+        return card_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def compose_worker_prompt(
+    *,
+    static_prefix: str,
+    shared_context: str = "",
+    dynamic_payload: str,
+) -> str:
+    """Order prompt sections with static instructions first and job payload last for prefix caching."""
+    parts = [part.strip() for part in (static_prefix, shared_context, dynamic_payload) if part and part.strip()]
+    return "\n\n".join(parts)
+
+
+async def extract_recent_trajectory_context(
+    trajectory_fn: Any,
+    *,
+    max_chars: int = 2000,
+) -> str:
+    """Extract compact failing shell command hints from recent workflow trajectory steps."""
+    if not callable(trajectory_fn):
+        return ""
+    try:
+        raw_steps = trajectory_fn(tools=["run_command"], last=15)
+        steps = await raw_steps if inspect.isawaitable(raw_steps) else raw_steps
+    except Exception:
+        return ""
+    if not isinstance(steps, list):
+        return ""
+    entries: list[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        status = str(step.get("status") or "").upper()
+        output = str(step.get("output") or step.get("result") or "").strip()
+        raw_step_args = step.get("args")
+        step_args: dict[str, Any] = raw_step_args if isinstance(raw_step_args, dict) else {}
+        cmd = str(
+            step_args.get("CommandLine")
+            or step_args.get("commandLine")
+            or step.get("command")
+            or step.get("input")
+            or ""
+        ).strip()
+        failed = (
+            "ERROR" in status
+            or "FAIL" in status
+            or "traceback" in output.lower()
+            or "command exited with code" in output.lower()
+        )
+        if not failed:
+            continue
+        snippet_lines = [line for line in output.splitlines() if line.strip()][-6:]
+        snippet = "\n".join(snippet_lines)[:360]
+        if cmd or snippet:
+            entries.append(f"- Command: {cmd[:140] or 'unknown'}\n  {snippet}")
+    if not entries:
+        return ""
+    joined = "Recent failing command context:\n" + "\n".join(entries)
+    return joined[: max(200, int(max_chars))]
+
+
+def run_workspace_check(
+    workspace: Path | str,
+    command: str,
+    *,
+    timeout: float = 180.0,
+    tail_lines: int = 120,
+    max_chars: int = 4000,
+) -> dict[str, Any]:
+    """Run an executable workspace lint or test command and return a capped output tail."""
+    cmd_text = str(command or "").strip()
+    lowered = cmd_text.lower()
+    if not cmd_text or lowered.startswith("run the ") or lowered.startswith("only targeted "):
+        return {
+            "ok": True,
+            "skipped": True,
+            "command": cmd_text,
+            "returncode": 0,
+            "output_tail": "",
+        }
+    shell_argv = ["cmd", "/c", cmd_text] if os.name == "nt" else ["/bin/sh", "-c", cmd_text]
+    try:
+        proc = subprocess.run(
+            shell_argv,
+            cwd=str(workspace),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {
+            "ok": False,
+            "skipped": False,
+            "command": cmd_text,
+            "returncode": -1,
+            "output_tail": str(exc)[: max(200, int(max_chars))],
+        }
+    combined = "\n".join(part for part in (proc.stdout.strip(), proc.stderr.strip()) if part)
+    lines = combined.splitlines()
+    if tail_lines > 0 and len(lines) > tail_lines:
+        lines = lines[-tail_lines:]
+    tail_text = "\n".join(lines)
+    char_limit = max(200, int(max_chars))
+    if len(tail_text) > char_limit:
+        tail_text = tail_text[-char_limit:]
+    return {
+        "ok": proc.returncode == 0,
+        "skipped": False,
+        "command": cmd_text,
+        "returncode": proc.returncode,
+        "output_tail": tail_text,
+    }
+
+
+def _is_valid_slug(value: str) -> bool:
+    """Return whether ``value`` is a safe single-segment path slug."""
+    clean = value.strip()
+    return bool(
+        clean and clean not in (".", "..") and ".." not in clean and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", clean)
+    )
+
+
+def _strip_read_file_framing(raw_text: str) -> str:
+    """Strip optional ``read_file`` header and line-number prefixes."""
+    lines = raw_text.splitlines()
+    stripped = False
+    if lines and re.fullmatch(r"Showing lines \d+-\d+ of \d+", lines[0].strip()):
+        lines = lines[1:]
+        stripped = True
+    if lines and all(re.search(r"^\s*\d+:\s?", line) for line in lines):
+        lines = [re.sub(r"^\s*\d+:\s?", "", line, count=1) for line in lines]
+        stripped = True
+    if not stripped:
+        return raw_text
+    joined = "\n".join(lines)
+    return f"{joined}\n" if raw_text.endswith("\n") and joined else joined
+
+
 def prefetch_seeds(
     paths: list[str],
     call_tool_fn: Callable[[str, dict[str, Any]], Any],
     *,
     max_files: int = 8,
     end_line: int = 120,
+    workspace: Path | str | None = None,
 ) -> list[dict[str, str]]:
     """Prefetch bounded line windows from existing seed files using ``call_tool('read_file', ...)``."""
+    ws_root = Path(workspace).resolve() if workspace is not None else None
     digests: list[dict[str, str]] = []
     for raw_path in paths[:max_files]:
-        target = Path(str(raw_path))
-        if not target.is_file():
+        raw_str = str(raw_path).strip()
+        if not raw_str:
+            continue
+        target = Path(raw_str)
+        if ws_root is not None:
+            cand = target if target.is_absolute() else ws_root / target
+            try:
+                resolved = cand.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(ws_root) or not resolved.is_file():
+                continue
+            target = resolved
+        elif not target.is_file():
             continue
         try:
             content = call_tool_fn("read_file", {"Path": str(target), "StartLine": 1, "EndLine": end_line})
-            digests.append({"path": str(raw_path), "snippet": str(content)[:4000]})
+            cleaned = _strip_read_file_framing(str(content))
+            digests.append({"path": raw_str, "snippet": cleaned[:4000]})
         except Exception:
             continue
     return digests
@@ -269,10 +431,10 @@ def _extract_markdown_verification_commands(text: str) -> list[str]:
     in_fence = False
     for raw_line in text.splitlines():
         stripped = raw_line.strip()
-        if not in_fence and re.match(r"^#{1,6}\s+verification\b", stripped, re.IGNORECASE):
+        if not in_fence and re.search(r"^#{1,6}\s+verification\b", stripped, re.IGNORECASE):
             in_section = True
             continue
-        if in_section and not in_fence and re.match(r"^#{1,6}\s+\S", stripped):
+        if in_section and not in_fence and re.search(r"^#{1,6}\s+\S", stripped):
             break
         if not in_section:
             continue
@@ -384,6 +546,11 @@ def resolve_workspace_commands(
             if "test" in scripts:
                 test_cmds.append(f"{pm} test")
 
+    if (root / ".flow-health.toml").is_file() or (
+        pyproject_path.is_file() and "[tool.flow.health]" in pyproject_path.read_text(encoding="utf-8", errors="ignore")
+    ):
+        lint_cmds.append("flow health scan --changed-only --fail-on-required")
+
     if (root / "Cargo.toml").is_file():
         lint_cmds.append("cargo clippy --all-targets")
         test_cmds.append("cargo test")
@@ -455,14 +622,37 @@ class WorkerPool:
         cli_runner: Callable[[Path, list[str]], tuple[int, Any, str, str]] | None = None,
     ) -> None:
         self.plugin_root = Path(plugin_root)
-        self.flow_id = str(flow_id)
+        clean_flow = str(flow_id).strip()
+        if not _is_valid_slug(clean_flow):
+            msg = f"Invalid flow_id slug: {flow_id!r}"
+            raise ValueError(msg)
+        self.flow_id = clean_flow
         self.workspace = Path(workspace)
         self.workers = max(1, min(12, int(workers)))
-        self.chapter_id = str(chapter_id) if chapter_id else None
+        self.chapter_id = str(chapter_id).strip() if chapter_id else None
         self.all_ready_chapters = bool(all_ready_chapters)
         self.max_loc = max(50, int(max_loc))
         self.max_files = max(1, int(max_files))
+        self._latched_chapter: str | None = self.chapter_id
+        self._warm_handles: dict[str, tuple[Any, str]] = {}
         self._cli_runner = cli_runner or (lambda root, argv: run_node_cli(root, argv, cwd=self.workspace))
+
+    def get_warm_handle(self, job_key: str, chosen_model: str) -> Any | None:
+        """Pop and return a warm worker handle only when its model matches ``chosen_model``."""
+        entry = self._warm_handles.pop(job_key, None)
+        if entry is None:
+            return None
+        handle, handle_model = entry
+        return handle if handle_model == chosen_model else None
+
+    def store_warm_handle(self, job_key: str, handle: Any, chosen_model: str) -> None:
+        """Store a warm worker handle keyed by job and paired with its active model."""
+        self._warm_handles[job_key] = (handle, chosen_model)
+
+    def prune_warm_handle(self, job_key: str, status: str) -> None:
+        """Drop a warm handle once its job finishes cleanly."""
+        if str(status or "").upper() in ("DONE", "DONE_WITH_CONCERNS", "COMPLETED"):
+            self._warm_handles.pop(job_key, None)
 
     def _plan_tasks(self, exclude_task_ids: set[str], exclude_paths: set[str]) -> dict[str, Any]:
         """Plan ready task groups while excluding active or failed tasks and paths."""
@@ -481,10 +671,11 @@ class WorkerPool:
             "--root",
             str(self.workspace),
         ]
+        active_chapter = self._latched_chapter or self.chapter_id
         if self.all_ready_chapters:
             argv.append("--all-ready-chapters")
-        elif self.chapter_id:
-            argv.extend(["--chapter", self.chapter_id])
+        elif active_chapter:
+            argv.extend(["--chapter", active_chapter])
         if exclude_task_ids:
             argv.extend(["--exclude-tasks", ",".join(sorted(exclude_task_ids))])
         if exclude_paths:
@@ -602,19 +793,24 @@ class WorkerPool:
         receipts: list[dict[str, Any]] = []
         last_plan_summary: dict[str, Any] = {}
         plan_error: str | None = None
+        stopped_reason: str | None = None
 
         async def _worker(worker_id: int) -> None:
             """Claim, run, and record ready task groups until none remain."""
-            nonlocal last_plan_summary, plan_error
+            nonlocal last_plan_summary, plan_error, stopped_reason
             while True:
                 chosen: dict[str, Any] | None = None
                 async with cond:
                     while True:
                         inflight_tasks: set[str] = set(failed_task_ids)
                         inflight_paths: set[str] = set()
+                        has_active_unscoped = False
                         for active in active_tasks.values():
                             inflight_tasks.update(self._group_task_ids(active))
-                            inflight_paths.update(self._group_paths(active))
+                            active_owned = self._group_paths(active)
+                            if not active_owned:
+                                has_active_unscoped = True
+                            inflight_paths.update(active_owned)
                         try:
                             async with io_lock:
                                 planned = self._plan_tasks(inflight_tasks, inflight_paths)
@@ -623,6 +819,23 @@ class WorkerPool:
                             cond.notify_all()
                             return
                         last_plan_summary = planned
+                        raw_preflight = planned.get("preflight")
+                        preflight: dict[str, Any] = raw_preflight if isinstance(raw_preflight, dict) else {}
+                        if preflight.get("ok") is False:
+                            if (
+                                preflight.get("deferred_empirical_chapters")
+                                or preflight.get("reason") == "EMPIRICAL_REPLAN_REQUIRED"
+                            ):
+                                if active_tasks:
+                                    await cond.wait()
+                                    continue
+                                stopped_reason = "empirical_dependent_chapters_remaining"
+                                cond.notify_all()
+                                return
+                            stopped_reason = "preflight_failed"
+                            plan_error = str(preflight.get("reason") or "preflight_failed")
+                            cond.notify_all()
+                            return
                         candidates = list(planned.get("ready_tasks") or [])
                         if not candidates:
                             candidates = [
@@ -630,8 +843,27 @@ class WorkerPool:
                                 for item in list(planned.get("tasks") or [])
                                 if isinstance(item, dict) and not item.get("waits_for_inflight")
                             ]
-                        if candidates:
-                            chosen = candidates[0]
+                        if not has_active_unscoped:
+                            for cand in candidates:
+                                if not isinstance(cand, dict):
+                                    continue
+                                cand_ids = self._group_task_ids(cand)
+                                if not cand_ids or any(tid in inflight_tasks for tid in cand_ids):
+                                    continue
+                                cand_owned = self._group_paths(cand)
+                                if not cand_owned and active_tasks:
+                                    continue
+                                if not cand_owned.isdisjoint(inflight_paths):
+                                    continue
+                                chosen = cand
+                                break
+                        if chosen is not None:
+                            if not self.all_ready_chapters and not self._latched_chapter:
+                                chosen_chapters = [
+                                    str(ch).strip() for ch in (chosen.get("chapter_ids") or []) if str(ch).strip()
+                                ]
+                                if chosen_chapters:
+                                    self._latched_chapter = chosen_chapters[0]
                             active_tasks[worker_id] = chosen
                             dispatched_task_ids.update(self._group_task_ids(chosen))
                             async with io_lock:
@@ -692,4 +924,6 @@ class WorkerPool:
             "blocked": list(last_plan_summary.get("blocked") or []),
             "deferred": list(last_plan_summary.get("deferred") or []),
             "plan_error": plan_error,
+            "stopped_reason": stopped_reason,
+            "latched_chapter": self._latched_chapter,
         }

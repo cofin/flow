@@ -39,7 +39,16 @@ export function loadModelCalibrationConfig({ projectRoot = null, configPath = nu
   const projectSetup = projectRoot ? readJsonSafe(path.join(path.resolve(projectRoot), ".agents", "setup-state.json")) : {};
   const projectRouting = projectSetup?.model_routing && typeof projectSetup.model_routing === "object" ? projectSetup.model_routing : {};
 
+  const rawMode = String(projectRouting.routing_mode ?? userCfg.routing_mode ?? env.FLOW_ROUTING_MODE ?? "hands_off")
+    .trim()
+    .toLowerCase();
+  const routingMode = rawMode === "auto" ? "auto" : "hands_off";
+  const confirmSwitch =
+    projectRouting.confirm_model_switch ?? userCfg.confirm_model_switch ?? true;
+
   return {
+    routing_mode: routingMode,
+    confirm_model_switch: Boolean(confirmSwitch),
     pro_quota_floor: Number(projectRouting.pro_quota_floor ?? userCfg.pro_quota_floor ?? 25),
     swarm_quota_floor: Number(projectRouting.swarm_quota_floor ?? userCfg.swarm_quota_floor ?? 25),
     adversarial_quota_floor: Number(projectRouting.adversarial_quota_floor ?? userCfg.adversarial_quota_floor ?? 20),
