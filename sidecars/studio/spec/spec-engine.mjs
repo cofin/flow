@@ -40,6 +40,9 @@ import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedbac
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const CHECKLIST_LINE_RE = /^(\s*-\s*)\[([ xX~!>-])\](\s*)(?:\[([0-9a-fA-F]{6,40})\]\s*)?(.+)$/;
+const DEFAULT_SLOW_CHECK_TARGETS = Object.freeze(["check", "lint-all", "*-wheel-check", "db-conformance"]);
+const TARGET_RUNNERS = new Set(["make", "just", "task"]);
+const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 
 export const FULL_TASK_HEADINGS = Object.freeze([
   "Objective & Scope Boundary",
@@ -160,6 +163,139 @@ function matchesTaskRef(task, targetRef) {
     task.rel_path === ref ||
     (task.filename && (ref === `tasks/${task.filename}` || ref.endsWith(`/${task.filename}`)))
   );
+}
+
+/**
+ * Normalize a `files` / `tests` / `read_set` entry to a workspace-relative path by dropping
+ * `::Symbol`, `#anchor`, a trailing `:start-end` line range, and a leading `./`.
+ *
+ * @param {unknown} ref
+ * @returns {string}
+ */
+export function taskRefPath(ref) {
+  return String(ref ?? "")
+    .split("::")[0]
+    .split("#")[0]
+    .trim()
+    .replace(/:\d+(?:-\d+)?$/, "")
+    .replace(/^\.\//, "");
+}
+
+/**
+ * Write `updates` to the file that owns `task`. Worksheet tasks get frontmatter keys; inline
+ * checklist tasks (no worksheet) get their checklist marker and `[sha]` rewritten in place, and
+ * claim keys are dropped because a checklist line cannot hold them.
+ *
+ * @param {{ abs_path: string, worksheet_format?: string, checklist_index?: number, state?: string, commit?: string | null }} task
+ * @param {Record<string, any>} updates
+ * @returns {boolean} `true` when the file changed
+ */
+export function writeTaskUpdates(task, updates) {
+  if (!task?.abs_path || !fs.existsSync(task.abs_path)) return false;
+  const raw = readTextSafe(task.abs_path) || "";
+  let next;
+  if (task.worksheet_format === "checklist" && Number.isInteger(task.checklist_index)) {
+    const state = updates.state ?? task.state;
+    const commit = "commit" in updates ? updates.commit : task.commit;
+    next = rewriteChecklistLine(raw, task.checklist_index, (prefix, spacing, rest) => {
+      const mark = expectedMarkerForState(state);
+      const sha = mark === "x" && commit && HEX_SHA_RE.test(commit) ? `[${String(commit).slice(0, 7)}] ` : "";
+      return `${prefix}[${mark}]${spacing}${sha}${rest}`;
+    });
+  } else {
+    next = FrontmatterCodec.updateKeys(raw, updates);
+  }
+  if (next === raw) return false;
+  writeTextAtomic(task.abs_path, next);
+  return true;
+}
+
+/**
+ * Replace the `index`-th body checklist line (outside frontmatter and code fences).
+ *
+ * @param {string} raw
+ * @param {number} index
+ * @param {(prefix: string, spacing: string, rest: string) => string} render
+ * @returns {string}
+ */
+function rewriteChecklistLine(raw, index, render) {
+  const doc = FrontmatterDocument.parse(raw);
+  const lines = raw.split("\n");
+  const start = doc.hasFrontmatter ? doc.frontmatterEndLine : 0;
+  let inFence = false;
+  let seen = 0;
+  for (let i = start; i < lines.length; i += 1) {
+    if (/^\s*(```|~~~)/.test(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = lines[i].replace(/\r$/, "").match(CHECKLIST_LINE_RE);
+    if (!m) continue;
+    if (seen === index) {
+      const cr = lines[i].endsWith("\r") ? "\r" : "";
+      lines[i] = `${render(m[1], m[3], m[5])}${cr}`;
+      return lines.join("\n");
+    }
+    seen += 1;
+  }
+  return raw;
+}
+
+/**
+ * Build-tool targets a shell command runs: `make a b`, `just a`, `task a`, `npm run a`, `pnpm a`.
+ *
+ * @param {string} command
+ * @returns {string[]}
+ */
+function commandTargets(command) {
+  const out = [];
+  for (const segment of String(command || "").split(/&&|\|\||;|\|/)) {
+    const words = segment.trim().split(/\s+/).filter(Boolean);
+    for (let i = 0; i < words.length; i += 1) {
+      const runner = words[i];
+      if (TARGET_RUNNERS.has(runner)) {
+        out.push(...words.slice(i + 1).filter((w) => !w.startsWith("-") && !w.includes("=")));
+        break;
+      }
+      if (SCRIPT_RUNNERS.has(runner)) {
+        const rest = words.slice(i + 1).filter((w) => !w.startsWith("-"));
+        const script = rest[0] === "run" ? rest[1] : rest[0];
+        if (script && !["install", "ci", "exec", "x", "dlx"].includes(script)) out.push(script);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Commands in an owner spec's `Implementation Plan` section: fenced lines and inline code spans with a space.
+ *
+ * @param {string} rawSpec
+ * @returns {string[]}
+ */
+function implementationPlanCommands(rawSpec) {
+  const out = [];
+  let inSection = false;
+  let inFence = false;
+  for (const line of FrontmatterDocument.parse(rawSpec).body.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (!inFence && /^##\s/.test(line)) {
+      inSection = /implementation plan/i.test(line);
+      continue;
+    }
+    if (!inSection) continue;
+    if (inFence) {
+      if (line.trim() && !line.trim().startsWith("#")) out.push(line.trim());
+      continue;
+    }
+    for (const m of line.matchAll(/`([^`\n]+)`/g)) if (/\s/.test(m[1].trim())) out.push(m[1].trim());
+  }
+  return out;
 }
 
 /**
@@ -304,6 +440,7 @@ function reconcileChecklistWithTasks(body, tasks, { flowId, chapterId = null, sp
         claimed_at: null,
         headings: [],
         symbol_refs: [],
+        checklist_index: idx,
         abs_path: specAbsPath,
         rel_path: specRelPath,
       };
@@ -486,6 +623,24 @@ export class SpecEngine {
   }
 
   /**
+   * Directories under `specs/` that `listSpecs` skips because they hold no `spec.md`.
+   *
+   * @returns {Array<{ flow_id: string, rel_path: string, reason: "prd_only" | "no_spec" }>}
+   */
+  skippedSpecDirs() {
+    if (!isExistingDir(this.specsDir)) return [];
+    return fs
+      .readdirSync(this.specsDir, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory() && !fs.existsSync(path.join(this.specsDir, ent.name, "spec.md")))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((ent) => ({
+        flow_id: ent.name,
+        rel_path: toPosixRelative(this.effectiveRoot, path.join(this.specsDir, ent.name)),
+        reason: fs.existsSync(path.join(this.specsDir, ent.name, "prd.md")) ? "prd_only" : "no_spec",
+      }));
+  }
+
+  /**
    * Return single-spec or workspace-wide status summary + next runnable tasks.
    *
    * @param {string | null} [flowId]
@@ -517,6 +672,7 @@ export class SpecEngine {
       effective_root: this.effectiveRoot,
       bundle_root: this.bundleRel,
       specs,
+      skipped_spec_dirs: this.skippedSpecDirs(),
       next_runnable: nextRunnable,
     };
   }
@@ -1272,9 +1428,7 @@ export class SpecEngine {
         const depTask = resolveTaskDependency(startTask, rawDep, allTasks, spec.flow_id);
         if (!depTask || seen.has(depTask.id)) continue;
         seen.add(depTask.id);
-        for (const f of depTask.files) {
-          created.add(String(f).split("::")[0].trim().replace(/^\.\//, ""));
-        }
+        for (const f of depTask.files) created.add(taskRefPath(f));
         for (const nextDep of depTask.depends_on) queue.push(nextDep);
       }
       return created;
@@ -1284,6 +1438,9 @@ export class SpecEngine {
     for (const scope of scopedScopes) {
       readyTasks.push(...this.#evaluatePreflightTasks(spec, scope.tasks, scope.ownerPlanRevision, allTasks, add, upstreamCreatedPaths));
     }
+    const scopedOpenTasks = scopedScopes.flatMap((scope) => scope.tasks).filter((t) => !isClosedState(t.state));
+    this.#checkPlanAnchors(spec, targetChapter, scopedOpenTasks, add);
+    this.#checkSlowChapterChecks(spec, targetChapter, scopedOpenTasks, add);
 
     const sourceOwners = new Map();
     const overlappingPaths = [];
@@ -1291,14 +1448,14 @@ export class SpecEngine {
     const sharedTestFiles = [];
     for (const t of readyTasks) {
       for (const rawFile of t.files) {
-        const clean = String(rawFile).split("::")[0].trim().replace(/^\.\//, "");
+        const clean = taskRefPath(rawFile);
         if (!clean) continue;
         const prev = sourceOwners.get(clean);
         if (prev && prev !== t.id && !overlappingPaths.includes(clean)) overlappingPaths.push(clean);
         else sourceOwners.set(clean, t.id);
       }
       for (const rawTest of t.tests) {
-        const clean = String(rawTest).split("::")[0].trim().replace(/^\.\//, "");
+        const clean = taskRefPath(rawTest);
         if (!clean) continue;
         const prev = testOwners.get(clean);
         if (prev && prev !== t.id && !sharedTestFiles.includes(clean)) sharedTestFiles.push(clean);
@@ -1345,11 +1502,11 @@ export class SpecEngine {
         add("PLAN_REVISION_DRIFT", "error", task.rel_path, `Task plan_revision (${task.plan_revision}) != spec plan_revision (${ownerPlanRevision}).`);
       }
 
-      const selfCreated = new Set(task.files.map((f) => String(f).split("::")[0].trim().replace(/^\.\//, "")));
+      const selfCreated = new Set(task.files.map((f) => taskRefPath(f)));
       const depCreated = upstreamCreatedPaths(task);
       for (const ref of [...task.read_set, ...task.symbol_refs]) {
-        const [rawPath, rawSym] = String(ref).split("::");
-        const cleanPath = rawPath.split("#")[0].trim().replace(/^\.\//, "");
+        const rawSym = String(ref).split("::")[1];
+        const cleanPath = taskRefPath(ref);
         if (!cleanPath || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(cleanPath)) continue;
         let absRef = null;
         for (const base of [this.workspace, this.effectiveRoot]) {
@@ -1394,6 +1551,72 @@ export class SpecEngine {
   }
 
   /**
+   * Warn when `plan_commit` / `last_reviewed_commit` are not in the repository, or when
+   * `plan_commit..HEAD` changed files the open tasks read (their line anchors may be stale).
+   */
+  #checkPlanAnchors(spec, targetChapter, openTasks, add) {
+    if (!this.#git(["rev-parse", "--is-inside-work-tree"])) return;
+    const stamps = [
+      ["plan_commit", spec.plan_commit, spec.rel_path],
+      ["last_reviewed_commit", spec.last_reviewed_commit, spec.rel_path],
+      ["last_reviewed_commit", targetChapter?.last_reviewed_commit, targetChapter?.rel_path],
+    ];
+    for (const [key, sha, relPath] of stamps) {
+      if (!sha || !HEX_SHA_RE.test(sha) || /^0+$/.test(sha) || this.#git(["cat-file", "-e", `${sha}^{commit}`]) !== null) continue;
+      add("PLAN_COMMIT_MISSING", "warning", relPath, `${key} ${sha} is not in this repository; re-verify the plan's anchors and stamp a current commit.`);
+    }
+    if (!spec.plan_commit || !HEX_SHA_RE.test(spec.plan_commit)) return;
+    const changed = this.#git(["diff", "--name-only", `${spec.plan_commit}..HEAD`]);
+    if (!changed) return;
+    const changedSet = new Set(changed.split("\n").map((l) => l.trim()).filter(Boolean));
+    const stale = [...new Set(openTasks.flatMap((t) => t.read_set.map(taskRefPath)))].filter((p) => changedSet.has(p)).sort();
+    if (stale.length > 0) {
+      const shown = stale.slice(0, 5).join(", ");
+      const more = stale.length > 5 ? ` (+${stale.length - 5} more)` : "";
+      add("PLAN_ANCHORS_STALE", "warning", spec.rel_path, `Files in read_set changed since plan_commit ${spec.plan_commit}: ${shown}${more}.`);
+    }
+  }
+
+  /**
+   * Warn when a chapter check (task `## Verification` or the owner spec's Implementation Plan)
+   * runs a target from `workflow_preferences.slow_check_targets`.
+   */
+  #checkSlowChapterChecks(spec, targetChapter, openTasks, add) {
+    const prefs = readJsonSafe(path.join(this.effectiveRoot, ".agents", "setup-state.json"))?.workflow_preferences;
+    const targets = Array.isArray(prefs?.slow_check_targets) ? prefs.slow_check_targets.map(String) : DEFAULT_SLOW_CHECK_TARGETS;
+    if (targets.length === 0) return;
+    const patterns = targets.map((t) => new RegExp(`^${t.split("*").map(escapeRegExp).join(".*")}$`));
+    const ownerPath = targetChapter ? path.join(spec.spec_dir, "chapters", targetChapter.chapter_id, "spec.md") : spec.spec_path;
+    const sources = [
+      ...openTasks.map((t) => [t.rel_path, t.verification_commands]),
+      [toPosixRelative(this.effectiveRoot, ownerPath), implementationPlanCommands(readTextSafe(ownerPath) || "")],
+    ];
+    const reported = new Set();
+    for (const [relPath, commands] of sources) {
+      for (const cmd of commands) {
+        for (const target of commandTargets(cmd)) {
+          const key = `${relPath}\0${target}`;
+          if (reported.has(key) || !patterns.some((re) => re.test(target))) continue;
+          reported.add(key);
+          add("SLOW_CHAPTER_CHECK", "warning", relPath, `Chapter check runs slow target '${target}' (${cmd}); keep chapter checks under 60s and run it at finish.`);
+        }
+      }
+    }
+  }
+
+  #git(args) {
+    try {
+      return execFileSync("git", ["-C", this.workspace, ...args], {
+        encoding: "utf8",
+        timeout: 5000,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  /**
    * Synchronize checklist markers, SHAs, and `current_task` / `current_chapter` / `state` in code (`0` LLM tokens).
    *
    * @param {{ flowId: string, chapterId?: string | null, dryRun?: boolean, releaseStaleClaims?: boolean, staleAfterSeconds?: number }} params
@@ -1417,11 +1640,7 @@ export class SpecEngine {
         if (!Number.isFinite(parsedMs) || nowMs - parsedMs < staleMs) continue;
         releasedClaims.push(task.id);
         if (!dryRun) {
-          const raw = readTextSafe(task.abs_path) || "";
-          writeTextAtomic(
-            task.abs_path,
-            FrontmatterCodec.updateKeys(raw, { state: "pending", claimed_by: null, claimed_at: null }),
-          );
+          writeTaskUpdates(task, { state: "pending", claimed_by: null, claimed_at: null });
           updatedFiles.push(task.rel_path);
         }
       }
@@ -1502,15 +1721,7 @@ export class SpecEngine {
         skipped.push({ ref: task.id, reason: `already_${task.state}` });
         continue;
       }
-      const raw = readTextSafe(task.abs_path) || "";
-      writeTextAtomic(
-        task.abs_path,
-        FrontmatterCodec.updateKeys(raw, {
-          state: "in_progress",
-          claimed_by: claimedBy,
-          claimed_at: timestamp,
-        }),
-      );
+      writeTaskUpdates(task, { state: "in_progress", claimed_by: claimedBy, claimed_at: timestamp });
       claimed.push(task.id);
     }
 
@@ -1546,16 +1757,12 @@ export class SpecEngine {
       if (nextStatus === "blocked") {
         blocked.push(task.id);
         if (!dryRun) {
-          const raw = readTextSafe(task.abs_path) || "";
-          writeTextAtomic(
-            task.abs_path,
-            FrontmatterCodec.updateKeys(raw, {
-              state: "blocked",
-              claimed_by: null,
-              claimed_at: null,
-              ...(item.blocked_reason ? { blocked_reason: String(item.blocked_reason) } : {}),
-            }),
-          );
+          writeTaskUpdates(task, {
+            state: "blocked",
+            claimed_by: null,
+            claimed_at: null,
+            ...(item.blocked_reason ? { blocked_reason: String(item.blocked_reason) } : {}),
+          });
         }
         continue;
       }
@@ -1567,7 +1774,6 @@ export class SpecEngine {
 
       completed.push(task.id);
       if (!dryRun) {
-        const raw = readTextSafe(task.abs_path) || "";
         const updates = {
           state: "completed",
           claimed_by: null,
@@ -1577,7 +1783,7 @@ export class SpecEngine {
         };
         if (validSha) updates.last_verified_commit = validSha;
         if (item.verification_evidence) updates.verification_evidence = String(item.verification_evidence);
-        writeTextAtomic(task.abs_path, FrontmatterCodec.updateKeys(raw, updates));
+        writeTaskUpdates(task, updates);
       }
     }
 
@@ -1609,13 +1815,11 @@ export class SpecEngine {
       : spec.tasks;
     const match = pool.find((t) => t.id === taskId || t.short_id === taskId || t.stem === taskId);
     if (!match) throw new Error(`Task '${taskId}' not found in spec '${flowId}'.`);
-    const raw = readTextSafe(match.abs_path) || "";
-    const updates = {
+    writeTaskUpdates(match, {
       claimed_by: null,
       claimed_at: null,
       ...(match.state === "in_progress" && !match.commit ? { state: "pending" } : {}),
-    };
-    writeTextAtomic(match.abs_path, FrontmatterCodec.updateKeys(raw, updates));
+    });
     this.syncChecklists({ flowId: spec.flow_id, chapterId: match.chapter_id || null });
     return { released: true, flow_id: spec.flow_id, task_id: match.id, path: match.rel_path };
   }
@@ -1799,6 +2003,7 @@ export class SpecEngine {
       plan_revision: doc.integer("plan_revision"),
       current_chapter: doc.text("current_chapter") || chapters.find((c) => !isClosedState(c.state))?.chapter_id || null,
       current_task: doc.text("current_task") || null,
+      plan_commit: doc.text("plan_commit") || null,
       last_reviewed_commit: doc.text("last_reviewed_commit") || null,
       spec_dir: specDir,
       spec_path: rootSpecPath,

@@ -8,6 +8,7 @@ const TRUTH_RE = /<!--\s*truth:\s*start\s*-->([\s\S]*?)<!--\s*truth:\s*end\s*-->
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
 const WIKILINK_RE = /\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/g;
 const YAML_KEY_LINE_RE = /^([A-Za-z_][\w-]*):(.*)$/;
+const MD_LINK_RE = /!?\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'(][^)]*)?\)/g;
 
 /**
  * Parse scalar or inline `[a, b]` YAML value.
@@ -379,7 +380,8 @@ export function hasBodyHorizontalRule(body) {
 }
 
 /**
- * Strip standalone horizontal rules (`---`) outside code fences from bundle Markdown bodies.
+ * Strip standalone horizontal rules (`---`) outside code fences from a Markdown body,
+ * collapsing the blank-line runs they leave behind (fenced code stays byte-identical).
  *
  * @param {string} body
  * @returns {string}
@@ -393,12 +395,31 @@ export function stripBodyHorizontalRules(body) {
       out.push(rawLine);
       continue;
     }
-    if (!inFence && /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(rawLine)) {
+    if (inFence) {
+      out.push(rawLine);
       continue;
     }
+    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(rawLine)) continue;
+    if (!rawLine.trim() && out.length > 0 && !out[out.length - 1].trim()) continue;
     out.push(rawLine);
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n");
+  return out.join("\n");
+}
+
+/**
+ * Strip body horizontal rules from a whole Markdown document, keeping its frontmatter block intact.
+ * Returns the input unchanged when the body has no rule.
+ *
+ * @param {string} rawText
+ * @returns {string}
+ */
+export function stripDocumentHorizontalRules(rawText) {
+  const text = String(rawText || "");
+  const match = text.match(FRONTMATTER_RE);
+  const body = match ? match[2] : text;
+  if (!hasBodyHorizontalRule(body)) return text;
+  const head = match ? text.slice(0, text.length - body.length) : "";
+  return `${head}${stripBodyHorizontalRules(body)}`;
 }
 
 /**
@@ -447,6 +468,34 @@ export function hasOrderedRequiredHeadings(presentHeadings, requiredHeadings) {
     cursor = foundIdx + 1;
   }
   return true;
+}
+
+/**
+ * Extract relative Markdown link targets (`[text](path#anchor)`) outside code fences and inline code spans.
+ * Skips URLs, absolute paths, and same-page `#anchor` links; the returned target has its anchor removed.
+ *
+ * @param {string} body
+ * @returns {Array<{ target: string, line: number }>}
+ */
+export function scanRelativeLinks(body) {
+  const out = [];
+  let inFence = false;
+  const lines = String(body || "").replace(/\r\n/g, "\n").split("\n");
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^\s*(```|~~~)/.test(lines[i])) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const strippedCode = lines[i].replace(/`[^`]*`/g, "");
+    for (const m of strippedCode.matchAll(MD_LINK_RE)) {
+      const raw = String(m[1] || m[2] || "").trim();
+      if (!raw || raw.startsWith("#") || raw.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(raw)) continue;
+      const target = raw.split("#")[0].split("?")[0];
+      if (target) out.push({ target, line: i + 1 });
+    }
+  }
+  return out;
 }
 
 /**

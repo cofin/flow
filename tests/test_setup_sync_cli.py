@@ -1,0 +1,360 @@
+"""Tests for `flow setup`, `flow sync`, `flow spec preflight`, and per-command `--help` through the CLI."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tools.validate import REPO_ROOT
+
+NODE_BIN = shutil.which("node")
+FLOW_BIN = REPO_ROOT / "bin" / "flow.mjs"
+
+pytestmark = pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+
+
+def _flow_raw(root: Path, *args: str) -> str:
+    assert NODE_BIN is not None
+    proc = subprocess.run(
+        [NODE_BIN, str(FLOW_BIN), *args, "--root", str(root)],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout
+
+
+def _flow(root: Path, *args: str) -> Any:
+    return json.loads(_flow_raw(root, *args, "--json"))
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True, text=True, encoding="utf-8"
+    ).stdout.strip()
+
+
+def _init_repo(root: Path) -> None:
+    _git(root, "init", "-q")
+    _git(root, "config", "user.email", "dev@example.com")
+    _git(root, "config", "user.name", "Dev User")
+    _git(root, "config", "commit.gpgsign", "false")
+
+
+def _commit_all(root: Path, message: str) -> str:
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", message)
+    return _git(root, "rev-parse", "--short=7", "HEAD")
+
+
+def _bundle(root: Path, setup: dict[str, Any] | None = None) -> Path:
+    bundle = root / ".agents" / "bundles"
+    (bundle / "specs").mkdir(parents=True)
+    state = setup or {
+        "setup_status": "complete",
+        "bundle_root": ".agents/bundles",
+        "okf_version": "0.2",
+        "stop_check": "enforce",
+        "workflow_preferences": {
+            "ignore_policy": "shared",
+            "model_routing": "auto",
+            "sha_tracking": "strict",
+            "spec_branch": "flow-specs",
+        },
+    }
+    (root / ".agents" / "setup-state.json").write_text(json.dumps(state), encoding="utf-8")
+    (bundle / "index.md").write_text('---\nokf_version: "0.2"\n---\n\n# Root\n', encoding="utf-8")
+    return bundle
+
+
+def _codes(audit: dict[str, Any]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for issue in audit["issues"]:
+        out.setdefault(issue["code"], []).append(issue["path"])
+    return out
+
+
+def test_setup_apply_keeps_frontmatter_and_fenced_blank_lines(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "knowledge").mkdir()
+    clean = "---\ntype: Guide\ntitle: Workflow\nstatus: stable\n---\n\n# Project Workflow\n"
+    (bundle / "knowledge" / "workflow.md").write_text(clean, encoding="utf-8")
+    ruled = "---\ntype: Guide\ntitle: Ruled\n---\n\n# Ruled\n\nA\n\n---\n\nB\n\n```text\nx\n\n\n\ny\n---\n```\n"
+    (bundle / "knowledge" / "ruled.md").write_text(ruled, encoding="utf-8")
+    root_index = (bundle / "index.md").read_text(encoding="utf-8")
+
+    dry = _flow(tmp_path, "setup", "apply", "--dry-run")
+    assert ".agents/bundles/knowledge/ruled.md" in dry["updated_files"]
+    assert ".agents/bundles/knowledge/workflow.md" not in dry["updated_files"]
+    assert (bundle / "knowledge" / "ruled.md").read_text(encoding="utf-8") == ruled
+
+    _flow(tmp_path, "setup", "apply")
+
+    assert (bundle / "knowledge" / "workflow.md").read_text(encoding="utf-8") == clean
+    assert (bundle / "index.md").read_text(encoding="utf-8") == root_index
+    assert (bundle / "knowledge" / "ruled.md").read_text(encoding="utf-8") == (
+        "---\ntype: Guide\ntitle: Ruled\n---\n\n# Ruled\n\nA\n\nB\n\n```text\nx\n\n\n\ny\n---\n```\n"
+    )
+
+
+def test_setup_apply_drops_legacy_setup_keys_and_fills_defaults(tmp_path: Path) -> None:
+    _bundle(
+        tmp_path,
+        {
+            "setup_status": "complete",
+            "bundles_directory": ".agents/bundles",
+            "beads_enabled": True,
+            "beads_backend": "sqlite",
+            "knowledge_catalog": {"enabled": False},
+            "workflow_preferences": {"ignore_policy": "shared", "task_summary_storage": "git_notes"},
+        },
+    )
+    codes = _codes(_flow(tmp_path, "setup", "audit"))
+    assert "legacy_setup_keys" in codes
+    assert "missing_setup_defaults" in codes
+
+    _flow(tmp_path, "setup", "apply")
+    state = json.loads((tmp_path / ".agents" / "setup-state.json").read_text(encoding="utf-8"))
+    assert not {"bundles_directory", "beads_enabled", "beads_backend"} & state.keys()
+    assert state["knowledge_catalog"] == {"enabled": False}
+    assert state["stop_check"] == "enforce"
+    prefs = state["workflow_preferences"]
+    assert "task_summary_storage" not in prefs
+    assert (prefs["model_routing"], prefs["sha_tracking"], prefs["spec_branch"]) == ("auto", "strict", "flow-specs")
+    after = _codes(_flow(tmp_path, "setup", "audit"))
+    assert "legacy_setup_keys" not in after
+    assert "missing_setup_defaults" not in after
+
+
+def test_setup_audit_reports_legacy_layout_files(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    agents = tmp_path / ".agents"
+    for rel in ("index.md", "workflow.md", "config.json", "migration-inventory.json"):
+        (agents / rel).write_text("{}\n", encoding="utf-8")
+    (bundle / "flows.md").write_text("# Flows\n", encoding="utf-8")
+    (bundle / "plans").mkdir()
+    (bundle / "archive").mkdir()
+
+    audit = _flow(tmp_path, "setup", "audit")
+    codes = _codes(audit)
+    assert sorted(codes["deprecated_artifact"]) == [
+        ".agents/bundles/flows.md",
+        ".agents/config.json",
+        ".agents/index.md",
+        ".agents/migration-inventory.json",
+        ".agents/workflow.md",
+    ]
+    assert sorted(codes["nonstandard_layout"]) == [".agents/bundles/archive", ".agents/bundles/plans"]
+    assert all(
+        i.get("suggestion") for i in audit["issues"] if i["code"] in ("deprecated_artifact", "nonstandard_layout")
+    )
+
+
+def test_setup_audit_reports_broken_index_links(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    styles = bundle / "knowledge" / "code-styleguides"
+    styles.mkdir(parents=True)
+    (styles / "python.md").write_text("---\ntype: Guide\ntitle: Python\n---\n\n# Python\n", encoding="utf-8")
+    (styles / "index.md").write_text(
+        "# Styleguides\n\n- [Python](python.md)\n- [TypeScript](languages/typescript.md#rules)\n"
+        "- [Site](https://example.com/x.md)\n- `[Inline](inline.md)`\n\n```md\n[Fenced](fenced.md)\n```\n",
+        encoding="utf-8",
+    )
+    skills = tmp_path / ".agents" / "skills"
+    skills.mkdir()
+    (skills / "index.md").write_text("# Skills\n\n[API](api/SKILL.md)\n", encoding="utf-8")
+
+    audit = _flow(tmp_path, "setup", "audit")
+    assert sorted((b["path"], b["target"]) for b in audit["broken_links"]) == [
+        (".agents/bundles/knowledge/code-styleguides/index.md", "languages/typescript.md"),
+        (".agents/skills/index.md", "api/SKILL.md"),
+    ]
+    assert len(_codes(audit)["broken_link"]) == 2
+
+
+def test_prd_only_specs_are_reported_and_migrated(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    bundle = _bundle(tmp_path)
+    prd_dir = bundle / "specs" / "billing"
+    prd_dir.mkdir()
+    (prd_dir / "prd.md").write_text(
+        "---\ntype: PRD\ntitle: Billing\nstate: planned\n---\n\n# Billing\n\n- [ ] Ship invoices\n", encoding="utf-8"
+    )
+    (bundle / "specs" / "empty-dir").mkdir()
+    (tmp_path / "README.md").write_text("x\n", encoding="utf-8")
+    _commit_all(tmp_path, "chore: seed")
+
+    codes = _codes(_flow(tmp_path, "setup", "audit"))
+    assert codes["prd_only_spec"] == [".agents/bundles/specs/billing"]
+    assert codes["unrecognized_spec_dir"] == [".agents/bundles/specs/empty-dir"]
+    status = _flow(tmp_path, "status")
+    assert {d["flow_id"]: d["reason"] for d in status["skipped_spec_dirs"]} == {
+        "billing": "prd_only",
+        "empty-dir": "no_spec",
+    }
+    sync = _flow(tmp_path, "sync", "--local", "--dry-run")
+    assert sorted(p["path"] for p in sync["problems"] if p["code"] == "SPEC_DIR_SKIPPED") == [
+        ".agents/bundles/specs/billing",
+        ".agents/bundles/specs/empty-dir",
+    ]
+
+    applied = _flow(tmp_path, "setup", "apply", "--migrate-specs")
+    assert "billing" in applied["migrated_specs"]
+    assert (prd_dir / "spec.md").is_file()
+    assert not (prd_dir / "prd.md").exists()
+    assert "billing" in [s["flow_id"] for s in _flow(tmp_path, "status")["specs"]]
+    assert "(billing/spec.md)" in (bundle / "specs" / "index.md").read_text(encoding="utf-8")
+
+
+def test_sync_never_stamps_unrelated_head_and_keeps_checklist_keys_inline(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    bundle = _bundle(tmp_path)
+    checklist_dir = bundle / "specs" / "old-work"
+    checklist_dir.mkdir()
+    checklist_spec = (
+        "---\ntype: Spec\nflow_id: old-work\ntitle: Old Work\nstate: completed\nhas_chapters: false\n---\n\n"
+        "# Old Work\n\n- [x] 1.1 Parse config\n- [x] 1.2 Write report\n"
+    )
+    (checklist_dir / "spec.md").write_text(checklist_spec, encoding="utf-8")
+    ws_dir = bundle / "specs" / "worksheet-flow"
+    (ws_dir / "tasks").mkdir(parents=True)
+    (ws_dir / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: worksheet-flow\ntitle: Worksheet Flow\n"
+        "state: completed\nhas_chapters: false\n---\n\n"
+        "- [x] t01 — Done long ago (tasks/t01-done.md)\n",
+        encoding="utf-8",
+    )
+    task_text = (
+        "---\ntype: Task\nid: worksheet-flow:t01\ntitle: Done long ago\n"
+        "state: completed\nfiles: [legacy.py]\n---\n\n# Done\n"
+    )
+    (ws_dir / "tasks" / "t01-done.md").write_text(task_text, encoding="utf-8")
+    (tmp_path / "unrelated.py").write_text("x = 1\n", encoding="utf-8")
+    _commit_all(tmp_path, "feat: unrelated feature")
+
+    report = _flow(tmp_path, "sync", "--local")
+    assert report["stamped_commits"] == []
+    assert sorted(m["task_id"] for m in report["missing_commits"] if m["commit"] is None) == [
+        "old-work:t01",
+        "old-work:t02",
+        "worksheet-flow:t01",
+    ]
+    assert "commit:" not in (ws_dir / "tasks" / "t01-done.md").read_text(encoding="utf-8")
+    spec_after = (checklist_dir / "spec.md").read_text(encoding="utf-8")
+    assert not re.search(r"^(commit|claimed_by|claimed_at):", spec_after, re.M)
+
+    head = _git(tmp_path, "rev-parse", "--short=7", "HEAD")
+    stamped = _flow(tmp_path, "sync", "--local", "--flow", "old-work", "--stamp-head")
+    assert sorted(s["task_id"] for s in stamped["stamped_commits"]) == ["old-work:t01", "old-work:t02"]
+    spec_stamped = (checklist_dir / "spec.md").read_text(encoding="utf-8")
+    assert f"- [x] [{head}] 1.1 Parse config" in spec_stamped
+    assert f"- [x] [{head}] 1.2 Write report" in spec_stamped
+    assert not re.search(r"^(commit|claimed_by|claimed_at):", spec_stamped, re.M)
+
+
+def _preflight_spec(bundle: Path, read_set: list[str], verification: str, plan_commit: str) -> Path:
+    spec_dir = bundle / "specs" / "anchors"
+    (spec_dir / "tasks").mkdir(parents=True)
+    (spec_dir / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: anchors\ntitle: Anchors\nstate: planned\nhas_chapters: false\n"
+        f"plan_commit: {plan_commit}\n---\n\n# Anchors\n\n## 5. Implementation Plan\n\n"
+        "- [ ] t01 — Build (tasks/t01-build.md)\n\nChapter check: `make lint-all`\n",
+        encoding="utf-8",
+    )
+    reads = "".join(f'  - "{r}"\n' for r in read_set)
+    (spec_dir / "tasks" / "t01-build.md").write_text(
+        "---\ntype: Task\nid: anchors:t01\ntitle: Build\nstate: pending\nworksheet_format: compact\n"
+        f"verification_strategy: unit\nread_set:\n{reads}files: [src/new_mod.py]\ntests: []\n---\n\n"
+        "## Objective & Scope Boundary\nBuild.\n## Bounded Read Manifest\nSee read_set.\n"
+        "## Contracts & Edge Cases\nNone.\n"
+        f"## Test Matrix\nNone.\n## Verification\n`{verification}`\n## Acceptance Criteria\nPasses.\n",
+        encoding="utf-8",
+    )
+    return spec_dir
+
+
+def test_preflight_line_anchors_plan_commit_and_slow_checks(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    bundle = _bundle(tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "core.py").write_text("def run():\n    return 1\n", encoding="utf-8")
+    plan = _commit_all(tmp_path, "feat: core")
+    _preflight_spec(bundle, ["src/core.py:1-2", "src/new_mod.py:3"], "make check", plan)
+
+    findings = _flow(tmp_path, "spec", "preflight", "anchors")["findings"]
+    codes = {f["code"] for f in findings}
+    assert "TARGET_PATH_MISSING" not in codes
+    assert "PLAN_COMMIT_MISSING" not in codes
+    assert "PLAN_ANCHORS_STALE" not in codes
+    slow = sorted(f["message"].split("'")[1] for f in findings if f["code"] == "SLOW_CHAPTER_CHECK")
+    assert slow == ["check", "lint-all"]
+
+    (tmp_path / "src" / "core.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+    _commit_all(tmp_path, "fix: core")
+    stale = _flow(tmp_path, "spec", "preflight", "anchors")["findings"]
+    assert any(f["code"] == "PLAN_ANCHORS_STALE" and "src/core.py" in f["message"] for f in stale)
+
+    spec_md = bundle / "specs" / "anchors" / "spec.md"
+    spec_md.write_text(
+        spec_md.read_text(encoding="utf-8").replace(f"plan_commit: {plan}", "plan_commit: 1e737c47"), encoding="utf-8"
+    )
+    state_path = tmp_path / ".agents" / "setup-state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["workflow_preferences"]["slow_check_targets"] = []
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    missing = _flow(tmp_path, "spec", "preflight", "anchors")
+    assert any(f["code"] == "PLAN_COMMIT_MISSING" and f["severity"] == "warning" for f in missing["findings"])
+    assert not any(f["code"] == "SLOW_CHAPTER_CHECK" for f in missing["findings"])
+    sync = _flow(tmp_path, "sync", "--local", "--dry-run")
+    assert any(p["code"] == "PLAN_COMMIT_MISSING" for p in sync["problems"])
+
+
+def test_setup_audit_flags_research_cited_by_open_spec(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "research").mkdir()
+    (bundle / "research" / "cache-study.md").write_text(
+        "---\ntype: Research\ntitle: Cache\n---\n\n# Cache\n", encoding="utf-8"
+    )
+    (bundle / "research" / "unused.md").write_text(
+        "---\ntype: Research\ntitle: Unused\n---\n\n# Unused\n", encoding="utf-8"
+    )
+    spec_dir = bundle / "specs" / "cache"
+    spec_dir.mkdir()
+    (spec_dir / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: cache\ntitle: Cache\nstate: active\n---\n\n"
+        "# Cache\n\nSee ../../research/cache-study.md.\n",
+        encoding="utf-8",
+    )
+    assert _codes(_flow(tmp_path, "setup", "audit"))["research_needs_promotion"] == [
+        ".agents/bundles/research/cache-study.md"
+    ]
+
+
+def test_subcommand_help_describes_flags_and_writes(tmp_path: Path) -> None:
+    apply_help = _flow_raw(tmp_path, "setup", "apply", "--help")
+    assert apply_help.startswith("flow setup apply")
+    assert "--dry-run" in apply_help
+    assert "Writes:" in apply_help
+    group_help = _flow_raw(tmp_path, "setup", "--help")
+    assert "setup audit" in group_help
+    assert "setup apply" in group_help
+    assert "--stamp-head" in _flow_raw(tmp_path, "help", "sync")
+    assert _flow_raw(tmp_path, "--help").startswith("flow — ")
+
+
+def test_router_lifecycle_skills_allow_model_invocation() -> None:
+    router = (REPO_ROOT / "skills" / "flow" / "SKILL.md").read_text(encoding="utf-8")
+    targets = sorted(set(re.findall(r"\]\(\.\./(flow-[a-z-]+)/SKILL\.md\)", router)))
+    assert targets
+    for name in targets:
+        text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        frontmatter = text.split("---", 2)[1]
+        assert "disable-model-invocation" not in frontmatter, name

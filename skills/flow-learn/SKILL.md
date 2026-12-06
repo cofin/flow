@@ -1,7 +1,6 @@
 ---
 name: flow-learn
 description: "Use when catching up across machines or harnesses, syncing spec checklists against Git, auditing drift, sharpening domain glossaries and ADRs, or updating OKF v0.2 knowledge and .agents/skills/. Don't use for planning new specs (use flow-planning) or public README/PR drafting (use flow-docs)."
-disable-model-invocation: true
 ---
 
 # Flow Learn

@@ -20,7 +20,8 @@ Use this before execution (`/flow:refine`), when promoting an `empirical_depende
 3. If a `completed` chapter is reopened, reset `state: planned | active` and clear `last_reviewed_commit: null`.
 4. Rewrite root `specs/<flow_id>/spec.md` and `specs/<flow_id>/chapters/index.md` in place in present tense (`chapters:`, `current_chapter`, shared contracts, `[k/N files documented]`, checklist, and `## 6. Current State & Remaining Plan Snapshot`).
 5. Sync any impacted downstream chapters `chK..chNN` without leaving `Revision History` sections or struck-through `~~` items.
-6. Never mark any chapter or task `deferred` or `skipped` without `deferred_by: "user"` and `deferred_reason`.
+6. Each planner that revises a chapter rewrites that chapter's `planner-notes.md` before returning.
+7. Never mark any chapter or task `deferred` or `skipped` without `deferred_by: "user"` and `deferred_reason`.
 
 ### Phase 3: Validation, Independent Review & Anchor
 

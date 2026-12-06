@@ -38,6 +38,7 @@ import { SpecCloseout } from "../sidecars/studio/spec/spec-closeout.mjs";
 import { SpecEngine } from "../sidecars/studio/spec/spec-engine.mjs";
 import { TaskPlanner } from "../sidecars/studio/spec/task-planner.mjs";
 import { WorkspaceSync } from "../sidecars/studio/spec/workspace-sync.mjs";
+import { renderCommandHelp } from "./flow-help.mjs";
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(BIN_DIR, "..");
@@ -45,7 +46,7 @@ const PLUGIN_ROOT = path.resolve(BIN_DIR, "..");
 const HELP_TEXT = `flow — Context-Driven Development CLI
 
 Usage:
-  flow sync [--flow <id>] [--dry-run] [--local] [--sync-branch] [--push] [--json]
+  flow sync [--flow <id>] [--dry-run] [--local] [--sync-branch] [--push] [--stamp-head] [--json]
   flow status [--flow <id>] [--branches] [--json]
   flow spec <list|status|sync|dag|init|import|preflight|claim|complete|phase|pull|pr|share|feedback|closeout|release-claim> [...]
   flow tasks plan --flow <id> [--chapter <ch>] [--briefs] [--workers <n>] [--json]
@@ -60,6 +61,8 @@ Usage:
   flow inspect <api|type|members|fn|def|typedef|decl|sig|symbols|narrow|check|batch|fakes|daemon> [...]
   flow worktree <inspect|bootstrap|sync-from-main|sync-to-main> [...]
   flow install-cli [--status] [--json]
+
+Run 'flow <command> [action] --help' for flags and what a command writes.
 `;
 
 const BOOLEAN_FLAGS = new Set([
@@ -188,7 +191,8 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
   const group = positionals[0];
 
   if (!group || globalOpts.help || group === "help") {
-    return { commandKey: "help", data: HELP_TEXT, json: wantJson };
+    const [helpGroup, helpAction] = group === "help" ? positionals.slice(1) : positionals;
+    return { commandKey: "help", data: renderCommandHelp(helpGroup, helpAction) || HELP_TEXT, json: wantJson };
   }
 
   const ws = path.resolve(String(globalOpts.ws || globalOpts.workspace || globalOpts.root || ctx.cwd || process.cwd()));
@@ -210,7 +214,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       syncBranch: Boolean(globalOpts["sync-branch"] || globalOpts.push),
       pushBranch: Boolean(globalOpts.push),
       releaseStale: !globalOpts["no-release-stale"],
-      stampHead: !globalOpts["no-stamp-head"],
+      stampHead: Boolean(globalOpts["stamp-head"]),
       acknowledge: splitCsv(globalOpts.ack),
     });
     return { commandKey: "sync", data, json: wantJson };
@@ -295,7 +299,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
         syncBranch: Boolean(globalOpts["sync-branch"] || globalOpts.push),
         pushBranch: Boolean(globalOpts.push),
         releaseStale: !globalOpts["no-release-stale"],
-        stampHead: !globalOpts["no-stamp-head"],
+        stampHead: Boolean(globalOpts["stamp-head"]),
         acknowledge: splitCsv(globalOpts.ack),
       });
       return { commandKey: "sync", data, json: wantJson };

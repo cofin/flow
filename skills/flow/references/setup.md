@@ -13,8 +13,8 @@ Initialize or align a repository for Spec-Driven Development with Flow's core co
      - `exit` — **Exit**: Keep current setup unchanged.
 2. **Brownfield Alignment & Legacy Migration (`align`)**:
    - Inventory existing `.agents/` files in one read-only pass before proposing writes:
-     - **Legacy Spec Migration**: Detect legacy `.agents/specs/`, `.agents/tracks/`, `tracks.md`, `metadata.json`, or older sibling PRD child specs (`parent_prd: <prd_id>`). Run `flow setup audit` and `flow setup apply --migrate-specs` to migrate active specs into `.agents/bundles/specs/<flow_id>/spec.md`, inspect steps via `flow tasks plan --flow <flow_id> --briefs --json`, and sync task states, `depends_on` edges, user deferrals, and commit SHAs.
-     - **Legacy Trackers & Journals**: Detect obsolete `.beads/`, `.agents/beads.json`, `.agents/transactions/`, or `.git/hooks/pre-commit` tracker hooks. Present exact paths and confirm before removing them.
+     - **Legacy Spec Migration**: Detect legacy `.agents/specs/`, `.agents/tracks/`, `tracks.md`, `metadata.json`, `prd.md`-only spec directories, or older sibling PRD child specs (`parent_prd: <prd_id>`). Run `flow setup audit` and `flow setup apply --migrate-specs` to migrate active specs into `.agents/bundles/specs/<flow_id>/spec.md`, inspect steps via `flow tasks plan --flow <flow_id> --briefs --json`, and sync task states, `depends_on` edges, user deferrals, and commit SHAs.
+     - **Legacy Trackers & Layout Files**: Detect obsolete `.beads/`, `.agents/beads.json`, `.agents/transactions/`, `.agents/{index,workflow,config,migration-inventory}.*`, `bundles/flows.md`, `bundles/{plans,archive}/`, or `.git/hooks/pre-commit` tracker hooks. `flow setup audit` names each with a destination; fold live content into `knowledge/` or `research/`, then confirm before removing.
      - **OKF v0.2 Hygiene & Knowledge Tree**: Strip YAML frontmatter from subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `chapters/index.md`) and `log.md`. Remove standalone `---` body rules and split flat `knowledge/patterns.md` into `knowledge/patterns/<topic>.md` while keeping nested directories and relative links.
      - **Research Reorganization**: Sync `.agents/bundles/research/` (un-promoted research only) per [`research.md`](research.md):
        1. Promote research used by an existing flow into `.agents/bundles/specs/<flow_id>/research/` (`state: promoted`, `promoted_to: <flow_id>`).
@@ -126,5 +126,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
 
    - `spec_branch` names the one shared spec branch Flow Studio reads besides the working tree; it is skipped when the branch does not exist.
 
+   - Optional `workflow_preferences.slow_check_targets` (default `["check", "lint-all", "*-wheel-check", "db-conformance"]`) lists build targets `flow spec preflight` warns about in chapter checks; `[]` turns the warning off.
+
    - Keep any existing optional `knowledge_catalog` block (`enabled`, `project_id`, `location`, `entry_group`, `entry_groups`, `content_layout`, `last_synced_sha256`) when updating `.agents/setup-state.json`.
-4. Verify all relative links in `.agents/bundles/index.md`, `knowledge/index.md`, and `.agents/skills/index.md` resolve on disk, and ask whether to start the first flow (`/flow:spec` or `/flow:prd`).
+4. Run `flow setup audit` and fix every `broken_link` (relative links in bundle `index.md` files and `.agents/skills/index.md`), then ask whether to start the first flow (`/flow:spec` or `/flow:prd`).

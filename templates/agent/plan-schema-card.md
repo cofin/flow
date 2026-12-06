@@ -40,6 +40,7 @@ Never browse plugin reference docs.
 - **Sizing**: Keep each task cohesive around one feature increment (`read_set`, `files`, `tests`, and `estimated_loc` have no arbitrary hard caps).
 - **Deduplication**: Reference types and signatures defined in owning `spec.md` by name instead of repeating multi-line definitions across tasks.
 - **Required Frontmatter Keys**: `type: Task`, `id`, `chapter_id`, `title`, `description`, `status`, `state`, `priority`, `verification_strategy`, `worksheet_format: full | compact`, `depends_on`, `read_set`, `files`, `tests`, `estimated_loc`, `plan_revision`, `plan_commit`, `commit`, `sources`, `tags`. Quote chapter-scoped IDs containing `:` in YAML lists (for example `"ch02:t01"`).
+- **Source Footnotes**: End every worksheet with one `[^id]: <resource>` footnote per `sources:` id; the `Stop` hook rejects worksheets without them.
 
 ### Full Worksheet Headings (`worksheet_format: full`)
 

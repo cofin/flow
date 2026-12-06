@@ -1,0 +1,195 @@
+/**
+ * Per-command help text for the `flow` CLI (`flow <group> [action] --help`).
+ */
+
+const READ_ONLY = "Nothing (read-only).";
+
+/**
+ * @param {string} usage
+ * @param {string} summary
+ * @param {Array<[string, string]>} [flags]
+ * @param {string} [writes]
+ */
+const cmd = (usage, summary, flags = [], writes = READ_ONLY) => ({ usage, summary, flags, writes });
+
+const SYNC_FLAGS = [
+  ["--flow <id>", "Sync one spec (default: every non-archived spec)."],
+  ["--chapter <ch>", "Limit task updates to one chapter."],
+  ["--dry-run", "Report what would change without writing."],
+  ["--local", "Skip the remote spec branch; reconcile the working tree only."],
+  ["--no-local", "Skip Git entirely; only resync checklists from task files."],
+  ["--sync-branch", "Also commit the bundle to the shared spec branch."],
+  ["--push", "With --sync-branch, push the spec branch."],
+  ["--stamp-head", "Record HEAD on completed tasks that no commit names or touches (off by default)."],
+  ["--no-release-stale", "Keep stale task claims instead of freeing them."],
+  ["--ack <ids>", "Comma-separated task ids to acknowledge in live activity."],
+];
+const SYNC_WRITES =
+  "Task worksheet state/commit/claim keys (inline checklist tasks: their checklist line), spec checklists and state, specs/index.md, and log.md. --sync-branch also writes the spec branch.";
+
+/** @type {Record<string, ReturnType<typeof cmd>>} */
+export const COMMAND_HELP = {
+  sync: cmd("flow sync [--flow <id>] [flags]", "Reconcile spec and task state with Git history and the working tree.", SYNC_FLAGS, SYNC_WRITES),
+  status: cmd("flow status [--flow <id>] [--branches]", "Show specs, task counts, live activity, and the next runnable task.", [
+    ["--flow <id>", "Show one spec."],
+    ["--branches", "Include specs found on other local and remote branches."],
+  ]),
+  "install-cli": cmd("flow install-cli [--status]", "Install a `flow` shim on PATH (~/.local/bin).", [["--status", "Report the shim without installing."]], "The shim file."),
+
+  "spec list": cmd("flow spec list [--branches] [--include-archived] [--repo <owner/name>]", "List specs in this workspace, across branches, or in a remote repo.", [
+    ["--branches", "Merge specs found on other branches."],
+    ["--include-archived", "Include archived specs."],
+    ["--repo <owner/name>", "List specs from a GitHub repository instead."],
+  ]),
+  "spec status": cmd("flow spec status [<flow>]", "Show one spec's chapters, tasks, and next runnable task."),
+  "spec init": cmd("flow spec init [<title>] [--flow <id>] [--kind Spec|PRD] [--chapters] [--policy shared|local-only]", "Initialize .agents/ and optionally scaffold a new spec.", [
+    ["--flow <id>", "Spec slug (default: derived from the title)."],
+    ["--kind Spec|PRD", "Document type (PRD implies chapters)."],
+    ["--chapters", "Scaffold a multi-chapter layout."],
+    ["--policy shared|local-only", "Git tracking policy for .agents/."],
+  ], ".agents/setup-state.json, bundle index.md, and the new spec directory."),
+  "spec preflight": cmd("flow spec preflight <flow> [--chapter <ch>] [--all-ready-chapters]", "Check worksheets, paths, dependencies, plan anchors, and chapter check cost before execution.", [
+    ["--chapter <ch>", "Check one chapter (default: current open chapter)."],
+    ["--all-ready-chapters", "Check every chapter whose dependencies are closed."],
+  ]),
+  "spec sync": cmd("flow spec sync [<flow>] [flags]", "Same as `flow sync`.", SYNC_FLAGS, SYNC_WRITES),
+  "spec claim": cmd("flow spec claim <flow> <task,...> [--chapter <ch>] [--by <who>]", "Mark tasks in_progress and record the claim.", [
+    ["--tasks <ids>", "Comma-separated task ids (or second positional)."],
+    ["--chapter <ch>", "Resolve tasks within one chapter."],
+    ["--by <who>", "Claim owner (default: coordinator:scheduler)."],
+    ["--no-release-stale", "Keep stale claims on other tasks."],
+  ], "Task worksheets and spec checklists."),
+  "spec complete": cmd("flow spec complete <flow> --tasks <ids> [--commit <sha>] [--payload <json>] [--dry-run]", "Mark tasks completed (or blocked) with commit provenance.", [
+    ["--tasks <ids>", "Comma-separated task ids."],
+    ["--commit <sha>", "Commit to record on each task."],
+    ["--payload <json>", "Receipt object or array ({ taskId, commit, status, verification_evidence })."],
+    ["--dry-run", "Report without writing."],
+  ], "Task worksheets and spec checklists."),
+  "spec release-claim": cmd("flow spec release-claim <flow> <task> [--chapter <ch>]", "Clear a task's claim (in_progress without a commit returns to pending).", [], "The task worksheet and spec checklists."),
+  "spec phase": cmd("flow spec phase <flow> <phase> [--detail <text>]", "Set the live phase shown in status and Studio.", [["--detail <text>", "Short phase detail."]], "Runtime live-state file (outside the bundle)."),
+  "spec activity": cmd("flow spec activity --conv <id> --file <path> [--tool <name>] [--worker] [--finish|--clear]", "Record editor activity for live status (used by hooks).", [], "Runtime live-state file (outside the bundle)."),
+  "spec import": cmd("flow spec import <file> [--flow <id>] [--title <text>]", "Convert a Markdown plan into a spec with task worksheets.", [], "The new spec directory."),
+  "spec dag": cmd("flow spec dag <flow> [--git-ref <ref>] [--repo <owner/name>]", "Print the task dependency graph."),
+  "spec pull": cmd("flow spec pull <flow> --from <ref> [--force] [--dry-run]", "Copy a spec from another branch into this workspace.", [
+    ["--from <ref>", "Source branch or ref."],
+    ["--force", "Overwrite an existing local spec."],
+    ["--dry-run", "Report without writing."],
+  ], "The spec directory."),
+  "spec share": cmd("flow spec share [<flow>] [--push] [--local]", "Commit the bundle to the shared spec branch.", [
+    ["--push", "Push the spec branch."],
+    ["--local", "Never touch the remote."],
+  ], "The spec branch."),
+  "spec pr": cmd("flow spec pr <flow> [publish|comments|review] [flags]", "Publish a spec as a pull request, sync its comments, or post a review.", [
+    ["--branch <name>", "PR branch."],
+    ["--base <name>", "PR base branch."],
+    ["--draft", "Open as draft."],
+    ["--push", "Push before opening."],
+    ["--pr <n>", "Existing PR number."],
+    ["--approve | --request-changes", "Review verdict (review)."],
+    ["--confirm-foreign-pr", "Allow reviewing a PR you did not open."],
+  ], "A Git branch and the remote pull request."),
+  "spec feedback": cmd("flow spec feedback [list|add|reply|resolve|edit] [--flow <id>] [--rel-path <path>] [--body <text>]", "List or edit review comments on spec documents.", [
+    ["--rel-path <path>", "Target document."],
+    ["--start-line <n> / --end-line <n>", "Anchor lines (add)."],
+    ["--comment-id <id>", "Target comment (reply, resolve, edit)."],
+    ["--body <text>", "Comment text."],
+  ], "The feedback store for add, reply, resolve, and edit."),
+  "spec closeout": cmd("flow spec closeout <flow> [--apply] [--keep] [--verified-by <who>]", "Check closeout readiness and stamp verification provenance.", [
+    ["--apply", "Write the closeout (default: report only)."],
+    ["--keep", "Keep the spec directory after closeout."],
+  ], "With --apply: spec frontmatter, log.md, and (without --keep) removes the spec directory."),
+
+  "tasks plan": cmd("flow tasks plan --flow <id> [--chapter <ch>] [--briefs] [--workers <n>]", "Group ready tasks into worker batches with disjoint write sets.", [
+    ["--chapter <ch>", "Plan one chapter."],
+    ["--all-ready-chapters", "Plan across every ready chapter."],
+    ["--briefs", "Include worker briefs."],
+    ["--workers <n>", "Worker count."],
+    ["--max-loc <n> / --max-files <n>", "Brief size limits."],
+    ["--exclude-tasks <ids> / --exclude-paths <paths>", "Skip tasks or paths."],
+  ]),
+
+  "setup audit": cmd("flow setup audit", "Report setup-state drift, legacy layouts, frontmatter and --- rule problems, broken index links, skipped spec directories, and research to promote."),
+  "setup apply": cmd("flow setup apply [--migrate-specs] [--compact-specs] [--policy shared|local-only] [--dry-run]", "Align .agents/ with the current Flow layout.", [
+    ["--dry-run", "List every file that would change without writing."],
+    ["--migrate-specs", "Move legacy spec roots into .agents/bundles/specs/ and rename prd.md-only specs to spec.md."],
+    ["--compact-specs", "Merge over-split chapters with little open work."],
+    ["--policy shared|local-only", "Set workflow_preferences.ignore_policy."],
+  ], "Normalizes .agents/setup-state.json (drops legacy keys, fills documented defaults); strips frontmatter from nested index.md and log.md; removes standalone --- rules from every bundle Markdown body (frontmatter is kept); creates index.md if missing; rebuilds specs/index.md."),
+  "setup migrate": cmd("flow setup migrate [--compact-specs] [--policy shared|local-only] [--dry-run]", "Same as `flow setup apply --migrate-specs`.", [["--dry-run", "List every file that would change without writing."]], "Everything `setup apply` writes, plus migrated spec directories."),
+  "setup compact": cmd("flow setup compact <flow> [--dry-run]", "Merge one spec's open chapters into its first open chapter.", [["--dry-run", "Report without writing."]], "Task worksheets, removed chapter directories, and the root spec."),
+
+  "catalog lint": cmd("flow catalog lint", "Report wanted concepts, ambiguous wikilinks, unlinked mentions, stale syntheses, and duplicates."),
+  "catalog scan": cmd("flow catalog scan", "Same report as `catalog lint`."),
+  "catalog correct": cmd("flow catalog correct --claim <text> --replace <text> [--canonical <path>] [--dry-run]", "Replace a stale claim with its correction and link restatements to the canonical note.", [], "Bundle notes containing the claim."),
+  "catalog search": cmd("flow catalog search <query> [--planes local,siblings] [--limit <n>]", "Search the local knowledge catalog."),
+  "catalog index": cmd("flow catalog index", "Index this workspace into the local DuckDB catalog.", [], "The local catalog database."),
+  "catalog drift": cmd("flow catalog drift", "Report catalog entries that drifted from disk."),
+  "catalog status": cmd("flow catalog status", "Show catalog status."),
+
+  "review plan": cmd("flow review plan [--range <r>] [--spec <path>] [--mode auto|single|dual|committee|simplify] [--harness <h>]", "Choose reviewer seats and models for a change.", [
+    ["--range <r>", "Git range (default HEAD~1..HEAD)."],
+    ["--mode <m>", "Review mode."],
+    ["--author-vendor <v>", "Prefer reviewers from a different vendor."],
+  ]),
+
+  "models inspect": cmd("flow models inspect [--harness <h>] [--network]", "List model candidates for a harness."),
+  "models route": cmd("flow models route [--kind <task-kind>] [--files <n>] [--loc <n>] [--risk <r>] [--cross-vendor]", "Pick a model for a task."),
+  "models materialize": cmd("flow models materialize [--harness <h>] [--out-dir <dir>] [--target ide|copilot-cli]", "Write harness model profiles.", [], "Profile files under --out-dir."),
+
+  "agent list": cmd("flow agent list [--status <s>] [--include-subagents] [--limit <n>]", "List Antigravity conversations."),
+  "agent inspect": cmd("flow agent inspect <conv> [--steps <n>]", "Show a conversation's recent steps."),
+  "agent send": cmd("flow agent send <conv> <prompt> [--blocking]", "Send a message to a conversation.", [], "A message in the target conversation."),
+  "agent start": cmd("flow agent start <prompt> [--title <t>] [--model <m>]", "Start a conversation in this workspace.", [], "A new conversation."),
+
+  "git validate-pr-body": cmd("flow git validate-pr-body --title <t> (--body <text> | --from <file>)", "Check a PR title and body against Flow conventions."),
+  "git stack-check": cmd("flow git stack-check [--base <b>] [--branches a,b]", "Inspect a stacked-branch chain."),
+  "git stack-plan": cmd("flow git stack-plan [--base <b>] [--branches a,b]", "Plan a restack of stacked branches."),
+  "git coauthors": cmd("flow git coauthors [--base <b>] [--head <h>]", "Audit Co-authored-by trailers in a range."),
+
+  "harness detect": cmd("flow harness detect", "List installed agent harness CLIs."),
+  "harness dispatch": cmd("flow harness dispatch <harness> <prompt> [--mode <m>] [--model <m>] [--effort <e>]", "Run a prompt in another harness and wait for it.", [], "Whatever the dispatched harness writes."),
+  "harness delegate": cmd("flow harness delegate <prompt> [--harness <h>] [--kind <task-kind>] [--app-server]", "Delegate a task to the best available harness.", [], "Whatever the delegated harness writes."),
+
+  "worktree inspect": cmd("flow worktree inspect", "Show linked-worktree bundle routing."),
+  "worktree bootstrap": cmd("flow worktree bootstrap", "Symlink .agents and env artifacts into a linked worktree.", [], "Symlinks in the linked worktree."),
+  "worktree sync-from-main": cmd("flow worktree sync-from-main", "Copy the main checkout's bundle into this worktree.", [], "This worktree's .agents/."),
+  "worktree sync-to-main": cmd("flow worktree sync-to-main", "Copy this worktree's bundle back to the main checkout.", [], "The main checkout's .agents/."),
+};
+
+const GLOBAL_FLAGS = [
+  ["--root <path>", "Workspace root (default: current directory)."],
+  ["--json", "Print JSON."],
+];
+
+/**
+ * @param {string} key
+ * @param {ReturnType<typeof cmd>} entry
+ */
+function renderEntry(key, entry) {
+  const lines = [`flow ${key} — ${entry.summary}`, "", "Usage:", `  ${entry.usage}`];
+  const flags = [...entry.flags, ...GLOBAL_FLAGS];
+  const width = Math.max(...flags.map(([f]) => f.length));
+  lines.push("", "Flags:", ...flags.map(([f, d]) => `  ${f.padEnd(width)}  ${d}`));
+  lines.push("", "Writes:", `  ${entry.writes}`);
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Help for `flow <group> [action]`, or `null` when no command matches.
+ *
+ * @param {string | undefined} group
+ * @param {string | undefined} action
+ * @returns {string | null}
+ */
+export function renderCommandHelp(group, action) {
+  if (!group) return null;
+  const exact = action ? COMMAND_HELP[`${group} ${action}`] : null;
+  if (exact) return renderEntry(`${group} ${action}`, exact);
+  if (COMMAND_HELP[group]) return renderEntry(group, COMMAND_HELP[group]);
+  const actions = Object.entries(COMMAND_HELP).filter(([key]) => key.startsWith(`${group} `));
+  if (actions.length === 0) return null;
+  const width = Math.max(...actions.map(([key]) => key.length));
+  const lines = [`flow ${group} — actions:`, "", ...actions.map(([key, e]) => `  ${key.padEnd(width)}  ${e.summary}`)];
+  lines.push("", `Run 'flow ${group} <action> --help' for flags and what it writes.`);
+  return `${lines.join("\n")}\n`;
+}
