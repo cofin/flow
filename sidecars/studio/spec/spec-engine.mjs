@@ -40,6 +40,7 @@ import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedbac
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const CHECKLIST_LINE_RE = /^(\s*-\s*)\[([ xX~!>-])\](\s*)(?:\[([0-9a-fA-F]{6,40})\]\s*)?(.+)$/;
+const TRAILING_SHA_RE = /\s+\[([0-9a-fA-F]{7,40})\]\s*$/;
 const DEFAULT_SLOW_CHECK_TARGETS = Object.freeze(["check", "lint-all", "*-wheel-check", "db-conformance"]);
 const TARGET_RUNNERS = new Set(["make", "just", "task"]);
 const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
@@ -142,7 +143,14 @@ export function detectWorkspaceVerificationCommands(workspaceRoot) {
   if (fs.existsSync(path.join(root, "Cargo.toml"))) pushCmd("cargo test");
   if (fs.existsSync(path.join(root, "go.mod"))) pushCmd("go test ./...");
 
-  const primary = commands[0] || "Run the repository's targeted tests and linter for modified files.";
+  const slowTargets = Array.isArray(setupState?.workflow_preferences?.slow_check_targets)
+    ? setupState.workflow_preferences.slow_check_targets.map(String)
+    : DEFAULT_SLOW_CHECK_TARGETS;
+  const slow = slowTargetMatcher(slowTargets);
+  const primary =
+    commands.find((c) => !commandTargets(c).some(slow)) ||
+    commands[0] ||
+    "Run the repository's targeted tests and linter for modified files.";
   return { primary, commands };
 }
 
@@ -200,7 +208,7 @@ export function writeTaskUpdates(task, updates) {
     next = rewriteChecklistLine(raw, task.checklist_index, (prefix, spacing, rest) => {
       const mark = expectedMarkerForState(state);
       const sha = mark === "x" && commit && HEX_SHA_RE.test(commit) ? `[${String(commit).slice(0, 7)}] ` : "";
-      return `${prefix}[${mark}]${spacing}${sha}${rest}`;
+      return `${prefix}[${mark}]${spacing}${sha}${rest.replace(TRAILING_SHA_RE, "")}`;
     });
   } else {
     next = FrontmatterCodec.updateKeys(raw, updates);
@@ -240,6 +248,17 @@ function rewriteChecklistLine(raw, index, render) {
     seen += 1;
   }
   return raw;
+}
+
+/**
+ * Predicate matching a build target against `slow_check_targets` globs (`*` wildcard).
+ *
+ * @param {string[]} targets
+ * @returns {(target: string) => boolean}
+ */
+function slowTargetMatcher(targets) {
+  const patterns = targets.map((t) => new RegExp(`^${t.split("*").map(escapeRegExp).join(".*")}$`));
+  return (target) => patterns.some((re) => re.test(target));
 }
 
 /**
@@ -405,10 +424,11 @@ function reconcileChecklistWithTasks(body, tasks, { flowId, chapterId = null, sp
     if (inFence) continue;
     const m = line.match(CHECKLIST_LINE_RE);
     if (!m) continue;
+    const trailing = m[5].match(TRAILING_SHA_RE);
     checklistItems.push({
       state: stateFromChecklistMarker(m[2]),
-      commit: m[4] || null,
-      label: m[5].trim(),
+      commit: m[4] || trailing?.[1] || null,
+      label: (trailing ? m[5].slice(0, trailing.index) : m[5]).trim(),
     });
   }
 
@@ -1039,7 +1059,7 @@ export class SpecEngine {
     const specDir = path.join(this.specsDir, cleanId);
     const written = [];
     const nowIso = new Date().toISOString();
-    const headSha = this.#headSha() || "0000000";
+    const headSha = this.#headSha() || "null";
     const detectedVerify = detectWorkspaceVerificationCommands(this.workspace).primary;
     const sourceRel = sourcePath && !path.isAbsolute(sourcePath) ? sourcePath : "implementation_plan.md";
     const checklist = parsedTasks.map((t) => `- [ ] ${t.short} — ${t.title} (tasks/${t.slug}.md)`).join("\n");
@@ -1585,7 +1605,7 @@ export class SpecEngine {
     const prefs = readJsonSafe(path.join(this.effectiveRoot, ".agents", "setup-state.json"))?.workflow_preferences;
     const targets = Array.isArray(prefs?.slow_check_targets) ? prefs.slow_check_targets.map(String) : DEFAULT_SLOW_CHECK_TARGETS;
     if (targets.length === 0) return;
-    const patterns = targets.map((t) => new RegExp(`^${t.split("*").map(escapeRegExp).join(".*")}$`));
+    const isSlow = slowTargetMatcher(targets);
     const ownerPath = targetChapter ? path.join(spec.spec_dir, "chapters", targetChapter.chapter_id, "spec.md") : spec.spec_path;
     const sources = [
       ...openTasks.map((t) => [t.rel_path, t.verification_commands]),
@@ -1596,7 +1616,7 @@ export class SpecEngine {
       for (const cmd of commands) {
         for (const target of commandTargets(cmd)) {
           const key = `${relPath}\0${target}`;
-          if (reported.has(key) || !patterns.some((re) => re.test(target))) continue;
+          if (reported.has(key) || !isSlow(target)) continue;
           reported.add(key);
           add("SLOW_CHAPTER_CHECK", "warning", relPath, `Chapter check runs slow target '${target}' (${cmd}); keep chapter checks under 60s and run it at finish.`);
         }
@@ -1833,7 +1853,7 @@ export class SpecEngine {
     const { spec } = this.status(flowId);
     const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
     const openTasks = allTasks.filter((t) => !isClosedState(t.state));
-    const headSha = this.#headSha() || spec.last_reviewed_commit || "0000000";
+    const headSha = this.#headSha() || spec.last_reviewed_commit || null;
     const identity = resolveAuthorIdentity(this.workspace);
     const by = verifiedBy || `human:${identity.email}`;
     const at = new Date().toISOString();
@@ -2150,7 +2170,7 @@ export class SpecEngine {
       matched.add(task.filename || task.id);
       const mark = expectedMarkerForState(task.state);
       const sha = mark === "x" && task.commit && HEX_SHA_RE.test(task.commit) ? `[${task.commit.slice(0, 7)}] ` : "";
-      return `${prefix}[${mark}]${spacing}${sha}${rest}`;
+      return `${prefix}[${mark}]${spacing}${sha}${sha ? rest.replace(TRAILING_SHA_RE, "") : rest}`;
     });
 
     const missing = tasks.filter((t) => t.filename && !matched.has(t.filename));
@@ -2225,7 +2245,7 @@ export class SpecEngine {
       if (!ch) return line;
       const mark = expectedMarkerForState(ch.state);
       const sha = mark === "x" && ch.last_reviewed_commit && HEX_SHA_RE.test(ch.last_reviewed_commit) ? `[${ch.last_reviewed_commit.slice(0, 7)}] ` : "";
-      return `${prefix}[${mark}]${spacing}${sha}${rest}`;
+      return `${prefix}[${mark}]${spacing}${sha}${sha ? rest.replace(TRAILING_SHA_RE, "") : rest}`;
     });
 
     const openCh = chStatuses.find((c) => !isClosedState(c.state)) || null;

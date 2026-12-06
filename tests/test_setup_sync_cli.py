@@ -358,3 +358,59 @@ def test_router_lifecycle_skills_allow_model_invocation() -> None:
         text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
         frontmatter = text.split("---", 2)[1]
         assert "disable-model-invocation" not in frontmatter, name
+
+
+def test_checklist_trailing_sha_is_read_and_setext_headings_survive_apply(tmp_path: Path) -> None:
+    _init_repo(tmp_path)
+    bundle = _bundle(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    sha = _commit_all(tmp_path, "feat: a")
+    spec_dir = bundle / "specs" / "trail"
+    spec_dir.mkdir()
+    (spec_dir / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: trail\ntitle: Trail\nstate: completed\nhas_chapters: false\n---\n\n"
+        f"# Trail\n\n- [x] 1.1 Parse config [{sha}]\n",
+        encoding="utf-8",
+    )
+    (bundle / "knowledge").mkdir()
+    (bundle / "knowledge" / "setext.md").write_text(
+        "---\ntype: Guide\ntitle: Setext\n---\n\nIntro\n\nUsage\n---\n\nRun it.\n", encoding="utf-8"
+    )
+
+    task = _flow(tmp_path, "spec", "status", "trail")["spec"]["tasks"][0]
+    assert (task["title"], task["commit"]) == ("1.1 Parse config", sha)
+    report = _flow(tmp_path, "sync", "--local", "--flow", "trail")
+    assert report["missing_commits"] == []
+    assert report["stamped_commits"] == []
+
+    _flow(tmp_path, "setup", "apply")
+    assert (bundle / "knowledge" / "setext.md").read_text(encoding="utf-8") == (
+        "---\ntype: Guide\ntitle: Setext\n---\n\nIntro\n\n## Usage\n\nRun it.\n"
+    )
+
+
+def test_default_verification_skips_slow_targets_and_closeout_never_stamps_fake_sha(tmp_path: Path) -> None:
+    assert NODE_BIN is not None
+    (tmp_path / "Makefile").write_text("check:\n\techo all\ntest:\n\techo unit\n", encoding="utf-8")
+    engine_uri = (REPO_ROOT / "sidecars" / "studio" / "spec" / "spec-engine.mjs").as_uri()
+    js = (
+        f"import {{ detectWorkspaceVerificationCommands }} from {json.dumps(engine_uri)};"
+        f"process.stdout.write(JSON.stringify(detectWorkspaceVerificationCommands({json.dumps(str(tmp_path))})));"
+    )
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    detected = json.loads(proc.stdout)
+    assert detected["commands"][:2] == ["make check", "make test"]
+    assert detected["primary"] == "make test"
+
+    bundle = _bundle(tmp_path)
+    spec_dir = bundle / "specs" / "done"
+    spec_dir.mkdir()
+    (spec_dir / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: done\ntitle: Done\nstate: active\nhas_chapters: false\n---\n\n# Done\n",
+        encoding="utf-8",
+    )
+    closed = _flow(tmp_path, "spec", "closeout", "done", "--apply", "--keep", "--verified-by", "human:dev")
+    assert closed["last_reviewed_commit"] is None
+    assert "0000000" not in (spec_dir / "spec.md").read_text(encoding="utf-8")

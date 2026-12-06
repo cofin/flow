@@ -8,6 +8,7 @@ const TRUTH_RE = /<!--\s*truth:\s*start\s*-->([\s\S]*?)<!--\s*truth:\s*end\s*-->
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
 const WIKILINK_RE = /\[\[([^\]|#]+)(?:#([^\]|]+))?(?:\|([^\]]+))?\]\]/g;
 const YAML_KEY_LINE_RE = /^([A-Za-z_][\w-]*):(.*)$/;
+const HR_LINE_RE = /^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/;
 const MD_LINK_RE = /!?\[[^\]]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+["'(][^)]*)?\)/g;
 
 /**
@@ -374,14 +375,27 @@ export function hasBodyHorizontalRule(body) {
       continue;
     }
     if (inFence) continue;
-    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(rawLine)) return true;
+    if (HR_LINE_RE.test(rawLine)) return true;
   }
   return false;
 }
 
 /**
- * Strip standalone horizontal rules (`---`) outside code fences from a Markdown body,
- * collapsing the blank-line runs they leave behind (fenced code stays byte-identical).
+ * True when `prev` is a paragraph line that a following `---` turns into a setext H2 heading.
+ *
+ * @param {string} line
+ * @param {string} prev previous kept body line outside fences ("" at a fence boundary)
+ * @returns {boolean}
+ */
+function isSetextUnderline(line, prev) {
+  const p = prev.trim();
+  return /^\s*-{3,}\s*$/.test(line) && Boolean(p) && !/^(?:#|[-*+]\s|\d+[.)]\s|>|\||<|-{3,}\s*$)/.test(p);
+}
+
+/**
+ * Strip standalone horizontal rules (`---`) outside code fences from a Markdown body, rewriting a
+ * setext `Title` + `---` heading as `## Title` and collapsing the blank-line runs left behind
+ * (fenced code stays byte-identical).
  *
  * @param {string} body
  * @returns {string}
@@ -389,9 +403,11 @@ export function hasBodyHorizontalRule(body) {
 export function stripBodyHorizontalRules(body) {
   const out = [];
   let inFence = false;
+  let prev = "";
   for (const rawLine of String(body || "").replace(/\r\n/g, "\n").split("\n")) {
     if (/^\s*(?:```|~~~)/.test(rawLine)) {
       inFence = !inFence;
+      prev = "";
       out.push(rawLine);
       continue;
     }
@@ -399,7 +415,12 @@ export function stripBodyHorizontalRules(body) {
       out.push(rawLine);
       continue;
     }
-    if (/^\s*(?:-{3,}|\*{3,}|_{3,})\s*$/.test(rawLine)) continue;
+    if (HR_LINE_RE.test(rawLine)) {
+      if (isSetextUnderline(rawLine, prev)) out[out.length - 1] = `## ${prev.trim()}`;
+      prev = "";
+      continue;
+    }
+    prev = rawLine;
     if (!rawLine.trim() && out.length > 0 && !out[out.length - 1].trim()) continue;
     out.push(rawLine);
   }

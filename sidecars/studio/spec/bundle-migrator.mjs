@@ -12,6 +12,7 @@ import {
   FrontmatterDocument,
   hasBodyHorizontalRule,
   scanRelativeLinks,
+  stripBodyHorizontalRules,
   stripDocumentHorizontalRules,
 } from "../core/frontmatter.mjs";
 import { isClosedState, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
@@ -432,9 +433,11 @@ export class WorkspaceBundleMigrator {
         let next = orig;
         if (file !== rootIndexPath && FRONTMATTER_FREE_NAMES.has(path.basename(file))) {
           const parsed = FrontmatterDocument.parse(next);
-          if (parsed.hasFrontmatter) next = parsed.body.replace(/^\r?\n+/, "");
+          if (parsed.hasFrontmatter && Object.keys(parsed.data).length > 0) next = parsed.body.replace(/^\r?\n+/, "");
+          if (hasBodyHorizontalRule(next)) next = stripBodyHorizontalRules(next);
+        } else {
+          next = stripDocumentHorizontalRules(next);
         }
-        next = stripDocumentHorizontalRules(next);
         if (next !== orig) {
           if (!dryRun) writeTextAtomic(file, next);
           const rel = toPosixRelative(this.effectiveRoot, file);

@@ -46,8 +46,8 @@ export class SpecCloseout {
     const graph = BundleGraph.load(this.engine.bundleDir, { workspaceRoot: this.engine.effectiveRoot });
     const graphFindings = BundleGraphLinter.lint(graph);
     const headSha = this.git.isGitRepo()
-      ? this.git.revParseVerify("HEAD", { short: 7 }).value || spec.last_reviewed_commit || "0000000"
-      : spec.last_reviewed_commit || "0000000";
+      ? this.git.revParseVerify("HEAD", { short: 7 }).value || spec.last_reviewed_commit || null
+      : spec.last_reviewed_commit || null;
     const identity = resolveGitIdentity(this.workspace, { env: this.env });
     const by = verifiedBy || `human:${identity.email}`;
     const at = new Date().toISOString();
