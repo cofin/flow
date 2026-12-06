@@ -3,16 +3,14 @@
  * and the `flow_sync` MCP tool.
  */
 
-import fs from "node:fs";
 import path from "node:path";
 
-import { FrontmatterCodec } from "../core/frontmatter.mjs";
 import { isClosedState, readTextSafe, writeTextAtomic } from "../core/fs-io.mjs";
 import { GitRunner } from "../core/git.mjs";
 import { DEFAULT_SPEC_BRANCH } from "../core/worktree.mjs";
 import { AgentsBranchSync, OrphanSpecBranchSync } from "./git-spec-branch.mjs";
 import { SpecActivity } from "./spec-activity.mjs";
-import { SpecEngine } from "./spec-engine.mjs";
+import { SpecEngine, taskRefPath, writeTaskUpdates } from "./spec-engine.mjs";
 
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
 const MAX_COMMITS = 200;
@@ -62,8 +60,16 @@ export class WorkspaceSync {
     if (looksDone.length > MAX_ATTENTION_PROBLEMS) {
       attention.push(`Looks done, not confirmed: ${looksDone.length - MAX_ATTENTION_PROBLEMS} more (see --json)`);
     }
-    for (const item of report.missing_commits || []) {
-      attention.push(`Commit not in history: ${item.task_id} records ${item.commit}`);
+    const missing = report.missing_commits || [];
+    for (const item of missing.slice(0, MAX_ATTENTION_PROBLEMS)) {
+      attention.push(
+        item.commit
+          ? `Commit not in history: ${item.task_id} records ${item.commit}`
+          : `No recorded commit: ${item.task_id} is completed but no commit names it or touches its files`,
+      );
+    }
+    if (missing.length > MAX_ATTENTION_PROBLEMS) {
+      attention.push(`Commit problems: ${missing.length - MAX_ATTENTION_PROBLEMS} more (see --json)`);
     }
     for (const item of (report.problems || []).slice(0, MAX_ATTENTION_PROBLEMS)) {
       attention.push(`Problem: ${item.path ? `${item.path}: ` : ""}${item.message}`);
@@ -140,6 +146,16 @@ export class WorkspaceSync {
       problems: [],
       links: [],
     };
+    for (const skipped of engine.skippedSpecDirs()) {
+      report.problems.push({
+        code: "SPEC_DIR_SKIPPED",
+        path: skipped.rel_path,
+        message:
+          skipped.reason === "prd_only"
+            ? "Has prd.md but no spec.md; run flow setup apply --migrate-specs."
+            : "Has no spec.md; sync and status skip it.",
+      });
+    }
 
     if (useGit) {
       this.#syncGitIntoTasks(targets, report, { chapterId, dryRun, releaseStale, stampHead });
@@ -277,23 +293,27 @@ export class WorkspaceSync {
       return commit.files;
     };
     const updateTask = (task, updates) => {
-      if (dryRun || !task.abs_path || !fs.existsSync(task.abs_path)) return;
-      writeTextAtomic(task.abs_path, FrontmatterCodec.updateKeys(readTextSafe(task.abs_path) || "", updates));
+      if (!dryRun) writeTaskUpdates(task, updates);
     };
 
     const liveOverlay = releaseStale ? SpecActivity.overlay(this.workspace, { env: this.env, prune: false }) : null;
     const freshLeases = releaseStale ? SpecActivity.freshLeaseConversations(this.workspace, { env: this.env }) : null;
 
     for (const spec of targets) {
+      if (spec.plan_commit && HEX_SHA_RE.test(spec.plan_commit) && !git.readGit(["cat-file", "-e", `${spec.plan_commit}^{commit}`]).ok) {
+        report.problems.push({
+          code: "PLAN_COMMIT_MISSING",
+          path: spec.rel_path,
+          message: `plan_commit ${spec.plan_commit} is not in this repository; re-verify the plan's anchors.`,
+        });
+      }
       const commits = this.#commitsSincePlan(git, spec, commitCache);
       const flowLive = liveOverlay?.flows?.[spec.flow_id] || null;
       const chapters = spec.has_chapters ? (spec.chapters || []).filter((c) => !chapterId || c.chapter_id === chapterId) : [];
       const tasks = spec.has_chapters ? chapters.flatMap((c) => c.tasks || []) : spec.tasks || [];
 
       for (const task of tasks) {
-        const owned = [...(task.files || []), ...(task.tests || [])]
-          .map((p) => String(p).split("::")[0].trim().replace(/^\.\//, ""))
-          .filter(Boolean);
+        const owned = [...(task.files || []), ...(task.tests || [])].map(taskRefPath).filter(Boolean);
         const dirty = owned.some((p) => dirtyPaths.has(p));
         const named = commits.find((c) => WorkspaceSync.#commitNamesTask(c.message, spec, task)) || null;
         const touching = () => (owned.length > 0 ? commits.find((c) => owned.some((p) => filesOf(c).has(p))) || null : null);
@@ -333,6 +353,8 @@ export class WorkspaceSync {
           if (hit) {
             updateTask(task, { commit: hit.sha, claimed_by: null, claimed_at: null });
             report.stamped_commits.push({ ...entry, commit: hit.sha });
+          } else {
+            report.missing_commits.push({ ...entry, commit: null });
           }
         }
       }
@@ -374,7 +396,8 @@ export class WorkspaceSync {
   }
 
   static #commitNamesTask(message, spec, task) {
-    const escaped = [task.id, task.stem, task.short_id]
+    const names = task.worksheet_format === "checklist" ? [task.id] : [task.id, task.stem, task.short_id];
+    const escaped = names
       .filter(Boolean)
       .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
     if (escaped.length === 0) return false;

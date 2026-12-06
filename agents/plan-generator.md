@@ -24,6 +24,7 @@ Write only under `.agents/bundles/specs/<flow_id>/` (or the linked main-checkout
    - Reference structs and signatures defined in owning `spec.md` instead of repeating them across worksheets.
 2. **OKF v0.2 Rules and Degraded-Planning Notes**:
    - Author `spec.md` with OKF v0.2 provenance (`status: draft | stable`, `state:`, `sources:` + `[^id]:` footnotes, `<= 40`-line `truth` block, no standalone `---` body rules).
+   - Give every `spec.md` and `tasks/*.md` a matching `[^id]: <resource>` footnote for each `sources:` id; the `Stop` hook rejects a file without one.
    - Include all six required headings from [`../templates/agent/plan-schema-card.md`](../templates/agent/plan-schema-card.md).
    - Keep **Chapter / Phase Recovery Checkpoints** fast (`< 60s`: lint plus targeted unit test files), never slow full suites.
    - Set `planning_quality: standard` when running on the `strong` model role (`flow_plan_strong`).
@@ -35,6 +36,7 @@ Write only under `.agents/bundles/specs/<flow_id>/` (or the linked main-checkout
 # Verification & Constraints
 
 - Edit files only under `.agents/bundles/` and run `/flow:validate` before finishing.
+- Never run Git commands that change the index or history (`git add`, `git rm`, `git commit`, `git reset`, `git stash`); the coordinator stages and commits.
 - Never pass `BypassSandbox: true` inside background workflows.
 - Never place standalone `---` body rules, `Revision History` headings, fragile line numbers, or unauthorized `deferred`/`skipped` states in bundle files.
 

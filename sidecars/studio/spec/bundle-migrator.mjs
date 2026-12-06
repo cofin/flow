@@ -11,7 +11,9 @@ import {
   FrontmatterCodec,
   FrontmatterDocument,
   hasBodyHorizontalRule,
+  scanRelativeLinks,
   stripBodyHorizontalRules,
+  stripDocumentHorizontalRules,
 } from "../core/frontmatter.mjs";
 import { isClosedState, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
 import {
@@ -30,11 +32,42 @@ import { SpecEngine } from "./spec-engine.mjs";
  */
 export class WorkspaceBundleMigrator {
   static DEPRECATED_PATHS = Object.freeze([
-    ".beads",
-    ".agents/beads.json",
-    ".agents/transactions",
-    ".agents/skills/flow-memory-keeper",
+    { path: ".beads", code: "deprecated_artifact", suggestion: "delete" },
+    { path: ".agents/beads.json", code: "deprecated_artifact", suggestion: "delete" },
+    { path: ".agents/transactions", code: "deprecated_artifact", suggestion: "delete" },
+    { path: ".agents/skills/flow-memory-keeper", code: "deprecated_artifact", suggestion: "delete" },
+    { path: ".agents/index.md", code: "deprecated_artifact", suggestion: "fold into .agents/bundles/index.md, then delete" },
+    { path: ".agents/workflow.md", code: "deprecated_artifact", suggestion: "fold into .agents/bundles/knowledge/workflow.md, then delete" },
+    { path: ".agents/config.json", code: "deprecated_artifact", suggestion: "delete; .agents/setup-state.json holds bundle_root" },
+    { path: ".agents/migration-inventory.json", code: "deprecated_artifact", suggestion: "delete" },
+    { path: ".agents/bundles/flows.md", code: "deprecated_artifact", suggestion: "delete; specs/index.md lists flows" },
+    { path: ".agents/bundles/plans", code: "nonstandard_layout", suggestion: "move live plans to specs/ or research/, then delete" },
+    { path: ".agents/bundles/archive", code: "nonstandard_layout", suggestion: "fold durable facts into knowledge/, then delete" },
   ]);
+
+  static LEGACY_SETUP_KEYS = Object.freeze(["bundles_directory", "beads_enabled", "beads_backend"]);
+
+  /** Documented setup-state defaults (`skills/flow/references/setup.md`), as `[dotted key, value]`. */
+  static SETUP_DEFAULTS = Object.freeze([
+    ["stop_check", "enforce"],
+    ["workflow_preferences.model_routing", "auto"],
+    ["workflow_preferences.sha_tracking", "strict"],
+    ["workflow_preferences.spec_branch", DEFAULT_SPEC_BRANCH],
+  ]);
+
+  static #legacySetupKeys(setup) {
+    const keys = WorkspaceBundleMigrator.LEGACY_SETUP_KEYS.filter((k) => k in setup);
+    if (setup.workflow_preferences?.task_summary_storage === "git_notes") keys.push("workflow_preferences.task_summary_storage");
+    return keys;
+  }
+
+  static #missingSetupDefaults(setup) {
+    return WorkspaceBundleMigrator.SETUP_DEFAULTS.map(([key]) => key).filter((key) => {
+      const [head, leaf] = key.split(".");
+      const holder = leaf ? setup[head] : setup;
+      return !holder || typeof holder !== "object" || (holder[leaf || head] ?? "") === "";
+    });
+  }
 
   constructor(workspacePath, { env = process.env } = {}) {
     this.workspace = path.resolve(workspacePath);
@@ -47,26 +80,31 @@ export class WorkspaceBundleMigrator {
     const setupFile = path.join(this.effectiveRoot, ".agents", "setup-state.json");
     const setupExists = fs.existsSync(setupFile);
     let rawSetup = null;
+    /** @type {Array<{ code: string, detail?: string }>} */
     const setupIssues = [];
     if (!setupExists) {
-      setupIssues.push("missing_setup_state");
+      setupIssues.push({ code: "missing_setup_state" });
     } else {
       try {
         rawSetup = JSON.parse(fs.readFileSync(setupFile, "utf8"));
         if (!rawSetup || typeof rawSetup !== "object" || Array.isArray(rawSetup)) {
-          setupIssues.push("invalid_setup_state_json");
+          setupIssues.push({ code: "invalid_setup_state_json" });
           rawSetup = null;
         }
       } catch {
-        setupIssues.push("invalid_setup_state_json");
+        setupIssues.push({ code: "invalid_setup_state_json" });
       }
     }
     if (rawSetup) {
-      if (String(rawSetup.bundle_root || "").trim() !== ".agents/bundles") setupIssues.push("nonstandard_bundle_root");
-      if (String(rawSetup.okf_version || "").trim() !== "0.2") setupIssues.push("missing_okf_version");
+      if (String(rawSetup.bundle_root || "").trim() !== ".agents/bundles") setupIssues.push({ code: "nonstandard_bundle_root" });
+      if (String(rawSetup.okf_version || "").trim() !== "0.2") setupIssues.push({ code: "missing_okf_version" });
       if (!rawSetup.workflow_preferences || typeof rawSetup.workflow_preferences !== "object") {
-        setupIssues.push("missing_workflow_preferences");
+        setupIssues.push({ code: "missing_workflow_preferences" });
       }
+      const legacyKeys = WorkspaceBundleMigrator.#legacySetupKeys(rawSetup);
+      if (legacyKeys.length > 0) setupIssues.push({ code: "legacy_setup_keys", detail: legacyKeys.join(", ") });
+      const missingDefaults = WorkspaceBundleMigrator.#missingSetupDefaults(rawSetup);
+      if (missingDefaults.length > 0) setupIssues.push({ code: "missing_setup_defaults", detail: missingDefaults.join(", ") });
     }
 
     const bundleDir = path.join(this.effectiveRoot, ".agents", "bundles");
@@ -83,21 +121,31 @@ export class WorkspaceBundleMigrator {
     const legacySpecRoots = [];
     for (const cand of discoverSpecRoots(this.effectiveRoot)) {
       if (cand.canonical || !fs.existsSync(cand.root) || !fs.statSync(cand.root).isDirectory()) continue;
-      const specIds = fs
-        .readdirSync(cand.root, { withFileTypes: true })
-        .filter((d) => d.isDirectory() && fs.existsSync(path.join(cand.root, d.name, "spec.md")))
-        .map((d) => d.name)
-        .sort();
+      const specIds = WorkspaceBundleMigrator.#specDirsIn(cand.root).map((d) => d.name);
       if (specIds.length > 0) legacySpecRoots.push({ rel: cand.rel, kind: cand.kind, spec_ids: specIds });
     }
 
     const engine = new SpecEngine({ workspacePath: this.effectiveRoot, env: this.env });
     const allSpecs = engine.listSpecs({ includeArchived: true });
     const fragmentedSpecs = WorkspaceBundleMigrator.#findFragmentedSpecs(allSpecs);
+    const skippedSpecDirs = engine.skippedSpecDirs();
 
     const nestedIndexFrontmatter = [];
     const bodyHrFiles = [];
     const unindexedDocs = [];
+    const brokenLinks = [];
+    const researchDocs = [];
+    const checkLinks = (file, rel, body) => {
+      for (const link of scanRelativeLinks(body)) {
+        let target = link.target;
+        try {
+          target = decodeURI(target);
+        } catch {
+          // Keep the raw target when it is not valid URI encoding.
+        }
+        if (!fs.existsSync(path.resolve(path.dirname(file), target))) brokenLinks.push({ path: rel, target: link.target });
+      }
+    };
     const rootIndexText = !missingBundleIndex ? fs.readFileSync(rootIndexPath, "utf8") : "";
 
     if (fs.existsSync(bundleDir) && fs.statSync(bundleDir).isDirectory()) {
@@ -112,25 +160,45 @@ export class WorkspaceBundleMigrator {
         if (hasBodyHorizontalRule(doc.hasFrontmatter ? doc.body : content)) {
           bodyHrFiles.push(rel);
         }
+        if (name === "index.md") checkLinks(file, rel, doc.body);
         const subRel = toPosixRelative(bundleDir, file);
         const topDir = subRel.split("/")[0];
         if (["knowledge", "product", "research"].includes(topDir) && !FRONTMATTER_FREE_NAMES.has(name)) {
           if (!rootIndexText.includes(subRel)) unindexedDocs.push(subRel);
         }
+        if (topDir === "research" && name !== "index.md") researchDocs.push(subRel);
+      }
+    }
+    const skillsIndex = path.join(this.effectiveRoot, ".agents", "skills", "index.md");
+    if (fs.existsSync(skillsIndex)) {
+      checkLinks(skillsIndex, toPosixRelative(this.effectiveRoot, skillsIndex), FrontmatterDocument.parse(fs.readFileSync(skillsIndex, "utf8")).body);
+    }
+
+    const researchToPromote = [];
+    for (const spec of allSpecs.filter((s) => !isClosedState(s.state))) {
+      const specText = walkFiles(spec.spec_dir, { extensions: [".md"] })
+        .map((f) => fs.readFileSync(f, "utf8"))
+        .join("\n");
+      for (const docRel of researchDocs) {
+        const ownCopy = path.join(spec.spec_dir, "research", path.basename(docRel));
+        if (specText.includes(docRel) && !fs.existsSync(ownCopy)) {
+          researchToPromote.push({ path: `.agents/bundles/${docRel}`, flow_id: spec.flow_id });
+        }
       }
     }
 
-    const deprecatedArtifacts = WorkspaceBundleMigrator.DEPRECATED_PATHS.filter((rel) =>
-      fs.existsSync(path.join(this.effectiveRoot, rel)),
+    const deprecatedEntries = WorkspaceBundleMigrator.DEPRECATED_PATHS.filter((d) =>
+      fs.existsSync(path.join(this.effectiveRoot, d.path)),
     );
+    const deprecatedArtifacts = deprecatedEntries.map((d) => d.path);
 
     const issues = [];
-    for (const code of setupIssues) {
+    for (const { code, detail } of setupIssues) {
       issues.push({
         code,
         severity: "warning",
         path: ".agents/setup-state.json",
-        message: `Setup state alignment needed (${code}).`,
+        message: `Setup state alignment needed (${code}${detail ? `: ${detail}` : ""}).`,
         auto_fixable: true,
       });
     }
@@ -170,12 +238,43 @@ export class WorkspaceBundleMigrator {
         auto_fixable: true,
       });
     }
-    for (const depRel of deprecatedArtifacts) {
+    for (const dep of deprecatedEntries) {
       issues.push({
-        code: "deprecated_artifact",
+        code: dep.code,
         severity: "warning",
-        path: depRel,
-        message: `Deprecated legacy artifact '${depRel}' present.`,
+        path: dep.path,
+        message: `Legacy Flow layout path '${dep.path}' present; ${dep.suggestion}.`,
+        suggestion: dep.suggestion,
+        auto_fixable: false,
+      });
+    }
+    for (const link of brokenLinks) {
+      issues.push({
+        code: "broken_link",
+        severity: "error",
+        path: link.path,
+        message: `Link target '${link.target}' in '${link.path}' does not exist.`,
+        auto_fixable: false,
+      });
+    }
+    for (const skipped of skippedSpecDirs) {
+      issues.push({
+        code: skipped.reason === "prd_only" ? "prd_only_spec" : "unrecognized_spec_dir",
+        severity: "warning",
+        path: skipped.rel_path,
+        message:
+          skipped.reason === "prd_only"
+            ? `Spec directory '${skipped.rel_path}' has prd.md but no spec.md; run flow setup apply --migrate-specs.`
+            : `Spec directory '${skipped.rel_path}' has no spec.md; sync and status skip it.`,
+        auto_fixable: skipped.reason === "prd_only",
+      });
+    }
+    for (const item of researchToPromote) {
+      issues.push({
+        code: "research_needs_promotion",
+        severity: "warning",
+        path: item.path,
+        message: `Research '${item.path}' is cited by open spec '${item.flow_id}'; move it to specs/${item.flow_id}/research/.`,
         auto_fixable: false,
       });
     }
@@ -205,7 +304,8 @@ export class WorkspaceBundleMigrator {
       legacySpecRoots.length > 0 ||
       nestedIndexFrontmatter.length > 0 ||
       bodyHrFiles.length > 0 ||
-      fragmentedSpecs.length > 0;
+      fragmentedSpecs.length > 0 ||
+      skippedSpecDirs.some((d) => d.reason === "prd_only");
 
     return {
       workspace: this.workspace,
@@ -222,6 +322,9 @@ export class WorkspaceBundleMigrator {
       body_hr_files: bodyHrFiles,
       deprecated_artifacts: deprecatedArtifacts,
       unindexed_docs: unindexedDocs,
+      broken_links: brokenLinks,
+      skipped_spec_dirs: skippedSpecDirs,
+      research_to_promote: researchToPromote,
     };
   }
 
@@ -263,20 +366,29 @@ export class WorkspaceBundleMigrator {
     const isPlugin = fs.existsSync(path.join(this.effectiveRoot, "plugin.json"));
     const requestedPolicy = policy === "shared" || policy === "local-only" ? policy : prevPrefs.ignore_policy || this.setup.ignore_policy;
     const nextPolicy = isPlugin ? "local-only" : requestedPolicy;
+    const keptSetup = { ...existingSetup };
+    for (const key of WorkspaceBundleMigrator.LEGACY_SETUP_KEYS) delete keptSetup[key];
+    const keptPrefs = { ...prevPrefs };
+    if (keptPrefs.task_summary_storage === "git_notes") delete keptPrefs.task_summary_storage;
     const nextSetup = {
-      ...existingSetup,
+      ...keptSetup,
       setup_status: "complete",
+      last_successful_step: "complete",
       schema_version: "0.2",
       okf_version: "0.2",
       root_directory: ".agents",
       bundle_root: ".agents/bundles",
       workflow_preferences: {
-        ...prevPrefs,
+        ...keptPrefs,
         ignore_policy: nextPolicy,
-        spec_branch: prevPrefs.spec_branch || DEFAULT_SPEC_BRANCH,
-        feedback_store_dir: prevPrefs.feedback_store_dir || DEFAULT_FEEDBACK_STORE_DIR,
+        feedback_store_dir: keptPrefs.feedback_store_dir || DEFAULT_FEEDBACK_STORE_DIR,
       },
     };
+    for (const [key, value] of WorkspaceBundleMigrator.SETUP_DEFAULTS) {
+      const [head, leaf] = key.split(".");
+      const holder = leaf ? nextSetup[head] : nextSetup;
+      if ((holder[leaf || head] ?? "") === "") holder[leaf || head] = value;
+    }
     const nextSetupText = `${JSON.stringify(nextSetup, null, 2)}\n`;
     const curSetupText = fs.existsSync(setupFile) ? fs.readFileSync(setupFile, "utf8") : "";
     if (curSetupText !== nextSetupText) {
@@ -288,14 +400,10 @@ export class WorkspaceBundleMigrator {
     if (migrateSpecs) {
       for (const leg of discoverSpecRoots(this.effectiveRoot).filter((c) => !c.canonical)) {
         if (!fs.existsSync(leg.root) || !fs.statSync(leg.root).isDirectory()) continue;
-        const specDirs = fs
-          .readdirSync(leg.root, { withFileTypes: true })
-          .filter((d) => d.isDirectory() && fs.existsSync(path.join(leg.root, d.name, "spec.md")))
-          .sort((a, b) => a.name.localeCompare(b.name));
-        for (const entry of specDirs) {
+        for (const entry of WorkspaceBundleMigrator.#specDirsIn(leg.root)) {
           const srcDir = path.join(leg.root, entry.name);
           const dstDir = path.join(canonicalSpecsDir, entry.name);
-          if (!fs.existsSync(path.join(dstDir, "spec.md"))) {
+          if (!fs.existsSync(path.join(dstDir, "spec.md")) && !fs.existsSync(path.join(dstDir, "prd.md"))) {
             if (!dryRun) {
               fs.mkdirSync(path.dirname(dstDir), { recursive: true });
               fs.cpSync(srcDir, dstDir, { recursive: true, force: true });
@@ -307,6 +415,15 @@ export class WorkspaceBundleMigrator {
           }
         }
       }
+      for (const entry of WorkspaceBundleMigrator.#specDirsIn(canonicalSpecsDir)) {
+        const dir = path.join(canonicalSpecsDir, entry.name);
+        if (fs.existsSync(path.join(dir, "spec.md"))) continue;
+        if (!dryRun) fs.renameSync(path.join(dir, "prd.md"), path.join(dir, "spec.md"));
+        if (!migratedSpecs.includes(entry.name)) migratedSpecs.push(entry.name);
+        const rel = `.agents/bundles/specs/${entry.name}/spec.md`;
+        if (!updatedFiles.includes(rel)) updatedFiles.push(rel);
+        actions.push(`renamed_prd:${entry.name}`);
+      }
     }
 
     const rootIndexPath = path.join(bundleDir, "index.md");
@@ -316,9 +433,11 @@ export class WorkspaceBundleMigrator {
         let next = orig;
         if (file !== rootIndexPath && FRONTMATTER_FREE_NAMES.has(path.basename(file))) {
           const parsed = FrontmatterDocument.parse(next);
-          if (parsed.hasFrontmatter) next = parsed.body.replace(/^\r?\n+/, "");
+          if (parsed.hasFrontmatter && Object.keys(parsed.data).length > 0) next = parsed.body.replace(/^\r?\n+/, "");
+          if (hasBodyHorizontalRule(next)) next = stripBodyHorizontalRules(next);
+        } else {
+          next = stripDocumentHorizontalRules(next);
         }
-        next = stripBodyHorizontalRules(next);
         if (next !== orig) {
           if (!dryRun) writeTextAtomic(file, next);
           const rel = toPosixRelative(this.effectiveRoot, file);
@@ -430,6 +549,15 @@ export class WorkspaceBundleMigrator {
     }
 
     return { ok: true, flow_id: flowId, compacted: true, updated_files: updatedFiles };
+  }
+
+  /** Spec directories under `root` holding `spec.md` or `prd.md`, sorted by name. */
+  static #specDirsIn(root) {
+    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return [];
+    return fs
+      .readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && ["spec.md", "prd.md"].some((f) => fs.existsSync(path.join(root, d.name, f))))
+      .sort((a, b) => a.name.localeCompare(b.name));
   }
 
   static #findFragmentedSpecs(allSpecs) {

@@ -1,7 +1,6 @@
 ---
 name: flow-planning
 description: "Use when writing Master PRDs, authoring feature or chapter specifications and task worksheets, revising plans in present tense, or running primary-source research. Don't use for writing production code (use flow-execution), initializing .agents/ (use flow-setup), or final review (use flow-completion)."
-disable-model-invocation: true
 ---
 
 # Flow Planning

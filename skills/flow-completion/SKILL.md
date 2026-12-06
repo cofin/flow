@@ -1,7 +1,6 @@
 ---
 name: flow-completion
 description: "Use when running PR reviews, pull request reviews, code reviews, diff reviews, self-reviews, spec reviews, or subtraction-only simplify reviews, finishing and syncing completed specs, archiving, cleaning up, reverting, or validating Flow bundles. Don't use for planning new specs (use flow-planning) or implementing open tasks (use flow-execution)."
-disable-model-invocation: true
 ---
 
 # Flow Completion

@@ -1,7 +1,6 @@
 ---
 name: flow-execution
 description: "Use when implementing an approved Flow chapter's task worksheets or reporting live spec and branch status. Don't use for drafting or revising specs (use flow-planning), initializing bundles (use flow-setup), or final review and closeout (use flow-completion)."
-disable-model-invocation: true
 ---
 
 # Flow Execution
