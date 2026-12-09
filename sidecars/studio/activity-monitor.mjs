@@ -16,6 +16,7 @@ import {
   runtimeBaseDir,
   workspaceRuntimeId,
 } from "./core/fs-io.mjs";
+import { formatFlowOperationPrompt } from "./core/harness-skills.mjs";
 import { SpecEngine } from "./spec/spec-engine.mjs";
 
 const LEASE_TTL_SECONDS = 900;
@@ -86,7 +87,7 @@ export class ActivityMonitor {
           flowId: spec.flow_id,
           title: `${spec.title} planned on fallback model`,
           actionLabel: "Re-plan on strongest model",
-          command: `/flow:revise ${spec.flow_id}`,
+          command: formatFlowOperationPrompt("revise", { target: spec.flow_id }),
         });
       }
       const comments = engine.feedback.listForFlow(spec.flow_id);
@@ -101,7 +102,7 @@ export class ActivityMonitor {
           count: openNotes.length,
           title: `${openNotes.length} open review note(s) on ${spec.flow_id}`,
           actionLabel: "Open Revise Prompt",
-          command: `/flow:revise ${spec.flow_id}`,
+          command: formatFlowOperationPrompt("revise", { target: spec.flow_id }),
         });
       }
 
@@ -116,7 +117,7 @@ export class ActivityMonitor {
             taskId: task.id,
             title: `Blocked task: ${task.id} — ${task.title}`,
             actionLabel: "Revise Blocked Task",
-            command: `/flow:revise ${spec.flow_id}`,
+            command: formatFlowOperationPrompt("revise", { target: spec.flow_id }),
           });
         }
         if (task.claimed_by && !isClosedState(task.state)) {
@@ -131,7 +132,7 @@ export class ActivityMonitor {
             harness: idInfo?.harness || "unknown",
             title: `Active claim ${task.id} (${task.claimed_by})`,
             actionLabel: "Inspect Spec",
-            command: `/flow:status ${spec.flow_id}`,
+            command: formatFlowOperationPrompt("status", { target: spec.flow_id }),
           });
         }
       }

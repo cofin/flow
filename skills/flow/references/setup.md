@@ -1,6 +1,6 @@
 # Flow Setup (`/flow:setup`)
 
-Initialize or align a repository for Spec-Driven Development with Flow's core context chapters, an OKF v0.2 knowledge bundle (`.agents/bundles/`), project-local skills (`.agents/skills/`), and paired subagents (`.agents/agents/`).
+Initialize or align a repository for Spec-Driven Development with Flow's core context chapters, an OKF v0.3 knowledge bundle (`.agents/bundles/`), project-local skills (`.agents/skills/`), and paired subagents (`.agents/agents/`).
 
 ## Phase 0: Environment Detection & Brownfield Mode
 
@@ -15,7 +15,7 @@ Initialize or align a repository for Spec-Driven Development with Flow's core co
    - Inventory existing `.agents/` files in one read-only pass before proposing writes:
      - **Legacy Spec Migration**: Detect legacy `.agents/specs/`, `.agents/tracks/`, `tracks.md`, `metadata.json`, `prd.md`-only spec directories, or older sibling PRD child specs (`parent_prd: <prd_id>`). Run `flow setup audit` and `flow setup apply --migrate-specs` to migrate active specs into `.agents/bundles/specs/<flow_id>/spec.md`, inspect steps via `flow tasks plan --flow <flow_id> --briefs --json`, and sync task states, `depends_on` edges, user deferrals, and commit SHAs.
      - **Legacy Trackers & Layout Files**: Detect obsolete `.beads/`, `.agents/beads.json`, `.agents/transactions/`, `.agents/{index,workflow,config,migration-inventory}.*`, `bundles/flows.md`, `bundles/{plans,archive}/`, or `.git/hooks/pre-commit` tracker hooks. `flow setup audit` names each with a destination; fold live content into `knowledge/` or `research/`, then confirm before removing.
-     - **OKF v0.2 Hygiene & Knowledge Tree**: Strip YAML frontmatter from subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `chapters/index.md`) and `log.md`. Remove standalone `---` body rules and split flat `knowledge/patterns.md` into `knowledge/patterns/<topic>.md` while keeping nested directories and relative links.
+     - **OKF v0.3 Hygiene & Knowledge Tree**: Strip YAML frontmatter from subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `chapters/index.md`) and `log.md`. Remove standalone `---` body rules and split flat `knowledge/patterns.md` into `knowledge/patterns/<topic>.md` while keeping nested directories and relative links.
      - **Research Reorganization**: Sync `.agents/bundles/research/` (un-promoted research only) per [`research.md`](research.md):
        1. Promote research used by an existing flow into `.agents/bundles/specs/<flow_id>/research/` (`state: promoted`, `promoted_to: <flow_id>`).
        2. Adopt actionable orphaned research into a `state: planned` spec, or keep open research as `<slug>_<YYYYMMDD>.md` (`state: open`).
@@ -34,11 +34,11 @@ Initialize or align a repository for Spec-Driven Development with Flow's core co
 
 ## Phase 2: Scaffold Core Context & OKF Bundle
 
-Create the OKF v0.2 bundle layout (only root `index.md` carries `okf_version: "0.2"` YAML frontmatter; subdirectory `index.md` files and `log.md` are frontmatter-free):
+Create the OKF v0.3 bundle layout (only root `index.md` carries `okf_version: "0.3"` YAML frontmatter; subdirectory `index.md` files and `log.md` are frontmatter-free):
 
 ```text
 .agents/bundles/
-├── index.md                        # Root manifest (okf_version: "0.2")
+├── index.md                        # Root manifest (okf_version: "0.3")
 ├── log.md                          # Frontmatter-free ISO-dated lifecycle log (prepend new entries)
 ├── product/
 │   ├── index.md                    # Frontmatter-free catalog
@@ -65,7 +65,7 @@ Create the OKF v0.2 bundle layout (only root `index.md` carries `okf_version: "0
   2. **Product & Engineering Guidelines (`product/product-guidelines.md`)**: Naming, deep module interface rules, first-time reader clarity, and debloat prose rules.
   3. **Tech Stack (`product/tech-stack.md`)**: Auto-detected stack confirmed with the user.
   4. **Workflow (`knowledge/workflow.md`)**: Verified setup, lint, typecheck, focused test, and full check commands.
-- Every concept document carries OKF v0.2 YAML frontmatter (`type`, `title`, `description`, `status: stable`, `tags`, `generated`, `verified`, `sources`), a `<= 40`-line `<!-- truth: start -->` truth block, and `[^id]` footnotes.
+- Every concept document carries OKF v0.3 YAML frontmatter (`type`, `title`, `description`, `status: stable`, `tags`, `generated`, `verified`, `sources`), a `<= 40`-line `<!-- truth: start -->` truth block, and `[^id]` footnotes.
 
 ## Phase 3: Seed Disciplines, Skills & Subagents
 

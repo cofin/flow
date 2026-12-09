@@ -5,14 +5,14 @@
  *   - Claude Code: `.claude/agents/flow-model-*.md` (`model:` + `effort:`)
  *   - Codex CLI: `.codex/agents/flow-model-*.toml` (`model` + `model_reasoning_effort`)
  *   - Cursor: `.cursor/agents/flow-model-*.md` (`model`, `readonly`, `is_background`)
- *   - VS Code Copilot: `.github/agents/flow-model-*.agent.md` (`model: [...]` fallback array or scalar for CLI)
- *   - Google Antigravity: scratch `flow-model-<role>/agent.json` (`disable_model_selection: true`)
+ *   - VS Code Copilot: `.github/agents/flow-model-*.agent.md` (`model: [...]` fallback array + read-only `tools:` on `light`)
+ *   - Google Antigravity: `.agents/agents/flow-model-*.md` (native Markdown subagent definition)
  */
 
 import fs from "node:fs";
 import path from "node:path";
 
-import { readTextSafe, writeJsonAtomic, writeTextAtomic } from "../core/fs-io.mjs";
+import { readTextSafe, writeTextAtomic } from "../core/fs-io.mjs";
 import { AdaptiveModelRouter } from "./routing.mjs";
 
 const ROLE_SPECS = Object.freeze([
@@ -57,6 +57,7 @@ function ensureLocalProfileExcludes(workspaceRoot) {
   const cur = readTextSafe(gitExclude) || "";
   const lines = new Set(cur.split("\n").map((l) => l.trim()));
   const wanted = [
+    ".agents/agents/flow-model-*",
     ".claude/agents/flow-model-*",
     ".codex/agents/flow-model-*",
     ".cursor/agents/flow-model-*",
@@ -106,9 +107,10 @@ export class HarnessProfileMaterializer {
         const dir = outDir ? path.resolve(outDir) : path.join(root, ".codex", "agents");
         const file = path.join(dir, `flow-model-${spec.role}.toml`);
         const effortLine = effortName !== "default" ? `model_reasoning_effort = ${JSON.stringify(effortName)}\n` : "";
+        const roLine = spec.readonly ? 'sandbox_mode = "read-only"\n' : "";
         writeTextAtomic(
           file,
-          `name = ${JSON.stringify(`flow-model-${spec.role}`)}\ndescription = ${JSON.stringify(spec.description)}\nmodel = ${JSON.stringify(modelName)}\n${effortLine}developer_instructions = ${JSON.stringify(spec.instructions)}\n`,
+          `name = ${JSON.stringify(`flow-model-${spec.role}`)}\ndescription = ${JSON.stringify(spec.description)}\nmodel = ${JSON.stringify(modelName)}\n${effortLine}${roLine}developer_instructions = ${JSON.stringify(spec.instructions)}\n`,
         );
         written[spec.role] = file;
       } else if (cleanHarness === "cursor" || cleanHarness === "cursor-agent") {
@@ -127,22 +129,20 @@ export class HarnessProfileMaterializer {
           target === "copilot-cli"
             ? `model: ${chainModels[0] || "auto"}`
             : `model: [${chainModels.slice(0, 4).map((m) => JSON.stringify(m)).join(", ")}]\nmodel-policy: preferred`;
+        const toolsYaml = spec.readonly ? 'tools: ["read", "search"]\n' : "";
         writeTextAtomic(
           file,
-          `---\nname: flow-model-${spec.role}\ndescription: ${spec.description}\n${modelYaml}\n---\n\n${spec.instructions}\n`,
+          `---\nname: flow-model-${spec.role}\ndescription: ${spec.description}\n${modelYaml}\n${toolsYaml}---\n\n${spec.instructions}\n`,
         );
         written[spec.role] = file;
       } else {
-        const dir = outDir ? path.resolve(outDir) : path.join(root, ".agents", "runtime-profiles");
-        const file = path.join(dir, `flow-model-${spec.role}`, "agent.json");
-        writeJsonAtomic(file, {
-          name: `flow-model-${spec.role}`,
-          role: spec.role,
-          model: route.runtime_target || modelName,
-          requested_model: modelName,
-          effort: effortName,
-          disable_model_selection: true,
-        });
+        const dir = outDir ? path.resolve(outDir) : path.join(root, ".agents", "agents");
+        const file = path.join(dir, `flow-model-${spec.role}.md`);
+        const roBlock = spec.readonly ? "readonly: true\n" : "";
+        writeTextAtomic(
+          file,
+          `---\nname: flow-model-${spec.role}\ndescription: ${JSON.stringify(spec.description)}\nmodel: ${route.runtime_target || modelName}\nmainAgent: false\nsubagent: true\ncommandExecutionPolicy: sandbox\n${roBlock}---\n\n${spec.instructions}\n`,
+        );
         written[spec.role] = file;
       }
     }

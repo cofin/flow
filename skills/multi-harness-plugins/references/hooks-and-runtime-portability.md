@@ -143,8 +143,8 @@ A single POSIX `sh` script can adapt its stdout payload to each harness:
 `Stop` hooks prevent premature coordinator turn completion when checklists drift, completed chapters lack review stamps, or living Markdown specs are out of sync. Always emit `{}` and exit `0` when clean or when a safety guard fires:
 
 1. **Google Antigravity (`--harness agy`)**:
-   - **Stdin (`StopHookArgs`)**: `executionNum`, `terminationReason` (`"model_stop"`, `"max_steps_exceeded"`, `"error"`), `error`, `fullyIdle`, `workspacePaths`, `lastUserInput`, `parentConversationId`.
-   - **Stop-Loop Limit & Subagent Guard**: Allow stop (`{}`) if `terminationReason != "model_stop"`, `error` is non-empty, `executionNum >= 2`, or `parentConversationId` indicates a leaf subagent turn without checklist drift.
+   - **Stdin (`StopHookArgs`)**: `executionNum`, `continuationActive`, `terminationReason` (`"NO_TOOL_CALL"`, `"MAX_TOKENS"`, `"ERROR"`, etc.), `error`, `fullyIdle`, `workspacePaths`, `lastUserInput`, `parentConversationId`.
+   - **Stop-Loop Limit & Subagent Guard**: Allow stop (`{}`) if `terminationReason != "NO_TOOL_CALL"`, `continuationActive == true`, `error` is non-empty, `executionNum >= 2`, or `parentConversationId` indicates a leaf subagent turn without checklist drift.
    - **Block Stop (`StopHookResult` — `"block"` is deprecated; always use `"continue"`)**:
 
      ```json

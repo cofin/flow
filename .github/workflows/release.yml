@@ -17,7 +17,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
@@ -26,13 +26,13 @@ jobs:
 
       - name: Validate shipped manifests
         env:
-          UV_PYTHON: "3.11"
+          UV_PYTHON: "3.12"
         run: |
           uv run python tools/validate.py
 
       - name: Build package
         env:
-          UV_PYTHON: "3.11"
+          UV_PYTHON: "3.12"
         run: make build
 
       - name: Set up Node

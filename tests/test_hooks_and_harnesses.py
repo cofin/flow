@@ -567,20 +567,26 @@ def test_powershell_hook_surface_and_windows_manifest_wiring() -> None:
     claude_hooks = json.loads((REPO_ROOT / "hooks" / "hooks-claude.json").read_text(encoding="utf-8"))
     start_handler = claude_hooks["hooks"]["SessionStart"][0]["hooks"][0]
     assert "session-start.sh" in start_handler["command"]
-    assert "session-start.ps1" in start_handler["commandWindows"]
-    assert "-ExecutionPolicy Bypass" in start_handler["commandWindows"]
+    assert "commandWindows" not in start_handler
 
     stop_handler = claude_hooks["hooks"]["Stop"][0]["hooks"][0]
     assert "stop-check.sh" in stop_handler["command"]
-    assert "stop-check.ps1" in stop_handler["commandWindows"]
-    assert "-ExecutionPolicy Bypass" in stop_handler["commandWindows"]
+    assert "commandWindows" not in stop_handler
+
+    codex_hooks = json.loads((REPO_ROOT / "hooks" / "hooks-codex.json").read_text(encoding="utf-8"))
+    codex_start = codex_hooks["hooks"]["SessionStart"][0]["hooks"][0]
+    assert "session-start.ps1" in codex_start["commandWindows"]
+    assert "-ExecutionPolicy Bypass" in codex_start["commandWindows"]
+    codex_stop = codex_hooks["hooks"]["Stop"][0]["hooks"][0]
+    assert "stop-check.ps1" in codex_stop["commandWindows"]
+    assert "-ExecutionPolicy Bypass" in codex_stop["commandWindows"]
 
     cursor_hooks = json.loads((REPO_ROOT / "hooks" / "hooks-cursor.json").read_text(encoding="utf-8"))
     assert cursor_hooks["hooks"]["stop"][0]["loop_limit"] == 2
     assert "stop-check.sh" in cursor_hooks["hooks"]["stop"][0]["command"]
 
     codex_plugin = json.loads((REPO_ROOT / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
-    assert codex_plugin["hooks"] == "./hooks/hooks-claude.json"
+    assert codex_plugin["hooks"] == "./hooks/hooks-codex.json"
 
 
 @pytest.mark.skipif(POWERSHELL_BIN is None, reason="pwsh or powershell is not installed on this host")

@@ -5,17 +5,20 @@ from __future__ import annotations
 import datetime as dt
 import fnmatch
 import hashlib
+import importlib
 import json
+import math
 import os
 import re
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from sqlspec import SQLFileLoader, SQLSpec
-from sqlspec.adapters.duckdb import DuckDBConfig
-from sqlspec.utils.serializers import to_json
+from sqlspec.utils.serializers import from_json, to_json
 
 from tools.catalog.embedder import (
     EmbeddingProvider,
@@ -75,13 +78,15 @@ _STOPWORDS = frozenset(
 
 
 def default_catalog_db_path() -> Path:
-    """Resolve the disposable local DuckDB catalog path from env or user cache directory."""
+    """Resolve the disposable local DuckDB or SQLite catalog path from env or user cache directory."""
     override = os.environ.get("FLOW_CATALOG_DB")
     if override:
         return Path(override).expanduser().resolve()
     xdg_cache = os.environ.get("XDG_CACHE_HOME")
     base = Path(xdg_cache).expanduser() if xdg_cache else (Path.home() / ".cache")
-    return (base / "flow" / "catalog.duckdb").resolve()
+    backend = os.environ.get("FLOW_CATALOG_BACKEND", "duckdb").strip().lower()
+    ext = "sqlite" if backend == "sqlite" else "duckdb"
+    return (base / "flow" / f"catalog.{ext}").resolve()
 
 
 class OkfMarkdownDocument:
@@ -120,9 +125,22 @@ class OkfMarkdownParser:
             return False
         top_dir = rel_to_bundle.parts[0] if len(rel_to_bundle.parts) > 1 else ""
         return bool(
-            top_dir in {"knowledge", "specs", "research", "decisions", "agents", "assets", "documents"}
+            top_dir
+            in {"knowledge", "product", "wiki", "specs", "research", "decisions", "agents", "assets", "documents"}
             or "type" in frontmatter
         )
+
+    @staticmethod
+    def _classify_scope(rel_to_bundle: Path) -> tuple[str, int]:
+        """Classify bundle document scope and authority rank (1=Curated Knowledge, 2=Research, 3=Specs)."""
+        top_dir = rel_to_bundle.parts[0].lower() if len(rel_to_bundle.parts) > 1 else ""
+        if top_dir == "specs":
+            return "spec", 3
+        if top_dir == "research":
+            return "research", 2
+        if top_dir == "product":
+            return "product", 1
+        return "knowledge", 1
 
     @classmethod
     def parse_file(
@@ -146,6 +164,7 @@ class OkfMarkdownParser:
         entry_id = f"{workspace_id}:{concept_id}"
 
         concept_type = cls._infer_concept_type(frontmatter, rel_to_bundle)
+        scope, authority_rank = cls._classify_scope(rel_to_bundle)
         title = str(frontmatter.get("title") or cls._extract_heading(body) or file_path.stem)
         description = str(frontmatter.get("description") or "").strip()
         status = str(frontmatter.get("status") or "draft").strip()
@@ -182,6 +201,8 @@ class OkfMarkdownParser:
             content_sha256=content_sha256,
             mtime_ms=mtime_ms,
             file_size=len(raw_bytes),
+            scope=scope,
+            authority_rank=authority_rank,
         )
         sources = cls._extract_sources(entry_id=entry_id, workspace_root=workspace_root, frontmatter=frontmatter)
         links = cls._extract_links(
@@ -201,11 +222,39 @@ class OkfMarkdownParser:
 
     @classmethod
     def _split_frontmatter(cls, raw_text: str) -> tuple[dict[str, Any], str]:
-        """Split YAML frontmatter and Markdown body without external YAML dependencies."""
+        """Split YAML 1.2 frontmatter and Markdown body using PyYAML when installed."""
         match = _FRONTMATTER_RE.match(raw_text)
         if not match:
             return {}, raw_text
         yaml_block, body = match.group(1), match.group(2)
+        try:
+            yaml_mod = importlib.import_module("yaml")
+            loaded = yaml_mod.safe_load(yaml_block)
+            if isinstance(loaded, dict):
+                normalized: dict[str, Any] = {}
+                for k, v in loaded.items():
+                    if isinstance(v, (dt.date, dt.datetime)):
+                        normalized[str(k)] = v.isoformat()
+                    elif isinstance(v, list):
+                        norm_list: list[Any] = []
+                        for item in v:
+                            if isinstance(item, dict):
+                                norm_list.append(
+                                    {
+                                        str(ik): iv.isoformat() if isinstance(iv, (dt.date, dt.datetime)) else iv
+                                        for ik, iv in item.items()
+                                    }
+                                )
+                            elif isinstance(item, (dt.date, dt.datetime)):
+                                norm_list.append(item.isoformat())
+                            else:
+                                norm_list.append(item)
+                        normalized[str(k)] = norm_list
+                    else:
+                        normalized[str(k)] = v
+                return normalized, body
+        except Exception:
+            pass
         return cls._parse_yaml_subset(yaml_block), body
 
     @classmethod
@@ -319,32 +368,42 @@ class OkfMarkdownParser:
 
     @staticmethod
     def _resolve_trust(frontmatter: dict[str, Any], status: str) -> tuple[str, str | None, str | None]:
-        """Classify trust tier and primary verifier metadata from OKF ``verified`` records."""
-        verified = frontmatter.get("verified")
-        if isinstance(verified, list):
-            for record in verified:
-                if isinstance(record, dict):
-                    verifier = str(record.get("by") or "").strip()
-                    timestamp = str(record.get("at") or "").strip() or None
-                    if verifier.startswith("human:"):
-                        return "human-reviewed", verifier, timestamp
-            for record in verified:
-                if isinstance(record, dict):
-                    verifier = str(record.get("by") or "").strip()
-                    timestamp = str(record.get("at") or "").strip() or None
-                    if verifier.startswith("agent:"):
-                        return "agent-verified", verifier, timestamp
-        if status.lower() in {"stable", "accepted", "completed"}:
-            return "verified", None, None
-        return "draft", None, None
+        """Classify OKF v0.3 §5.3 current-only trust (`human-reviewed`, `machine-confirmed`, `unverified`)."""
+        if status.strip().lower() not in {"", "stable", "draft"}:
+            return "unverified", None, None
+        generated = frontmatter.get("generated")
+        gen_at = str(generated.get("at") or "").strip() if isinstance(generated, dict) else ""
+        raw_verified = frontmatter.get("verified")
+        records = (
+            raw_verified
+            if isinstance(raw_verified, list)
+            else ([raw_verified] if isinstance(raw_verified, dict) else [])
+        )
+        current_records: list[tuple[str, str]] = []
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            verifier = str(record.get("by") or "").strip()
+            timestamp = str(record.get("at") or "").strip()
+            if not verifier or not timestamp:
+                continue
+            if gen_at and timestamp < gen_at:
+                continue
+            current_records.append((verifier, timestamp))
+        for verifier, timestamp in current_records:
+            if verifier.startswith("human:"):
+                return "human-reviewed", verifier, timestamp
+        if current_records:
+            return "machine-confirmed", current_records[0][0], current_records[0][1]
+        return "unverified", None, None
 
     @staticmethod
     def _normalize_tags(raw_tags: Any) -> tuple[str, ...]:
-        """Normalize frontmatter tags into an immutable tuple of strings."""
+        """Normalize frontmatter tags (OKF v0.3 §11.2: scalar string is treated as a single tag, never comma-split)."""
         if isinstance(raw_tags, list):
             return tuple(str(item).strip() for item in raw_tags if str(item).strip())
         if isinstance(raw_tags, str) and raw_tags.strip():
-            return tuple(part.strip() for part in raw_tags.split(",") if part.strip())
+            return (raw_tags.strip(),)
         return ()
 
     @staticmethod
@@ -437,7 +496,18 @@ class OkfMarkdownParser:
                 continue
             seen_targets.add(clean_rel)
 
-            resolved = (file_path.parent / clean_rel).resolve()
+            if clean_rel.startswith("/"):
+                resolved = (bundle_resolved / clean_rel.lstrip("/")).resolve()
+            elif clean_rel.startswith(("./", "../")):
+                resolved = (file_path.parent / clean_rel).resolve()
+            else:
+                file_rel_candidate = (file_path.parent / clean_rel).resolve()
+                bundle_rel_candidate = (bundle_resolved / clean_rel).resolve()
+                resolved = (
+                    file_rel_candidate
+                    if file_rel_candidate.exists() or not bundle_rel_candidate.exists()
+                    else bundle_rel_candidate
+                )
             target_exists = resolved.exists()
             to_entry_id: str | None = None
             if resolved.suffix.lower() == ".md":
@@ -605,7 +675,7 @@ class OkfMarkdownParser:
 
 
 class CatalogService:
-    """SQLSpec + DuckDB hybrid BM25 and vector knowledge catalog service."""
+    """SQLSpec + Vertebra DuckDB/SQLite hybrid BM25 and vector knowledge catalog service."""
 
     def __init__(
         self,
@@ -614,15 +684,32 @@ class CatalogService:
         embedder: EmbeddingProvider | None = None,
         memory_limit: str = "512MB",
         threads: int = 2,
+        backend: str | None = None,
     ) -> None:
         self._db_path = Path(db_path).expanduser().resolve() if db_path else default_catalog_db_path()
+        self._backend = self._resolve_backend(self._db_path, backend)
         self._embedder = embedder if embedder is not None else resolve_embedding_provider()
         self._memory_limit = os.environ.get("FLOW_CATALOG_MEMORY_LIMIT", memory_limit)
         self._threads = int(os.environ.get("FLOW_CATALOG_THREADS", str(threads)))
         self._loader = SQLFileLoader()
         self._loader.load_sql(_SQL_DIR / "catalog.sql")
+        self._loader.load_sql(_SQL_DIR / "catalog_sqlite.sql")
         self._fts_loaded = False
         self._vss_loaded = False
+
+    @staticmethod
+    def _resolve_backend(db_path: Path, explicit: str | None) -> str:
+        chosen = (explicit or os.environ.get("FLOW_CATALOG_BACKEND") or "").strip().lower()
+        if chosen in {"sqlite", "duckdb"}:
+            return chosen
+        if db_path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
+            return "sqlite"
+        return "duckdb"
+
+    @property
+    def backend(self) -> str:
+        """Return active embedded catalog engine (`'duckdb'` or `'sqlite'`)."""
+        return self._backend
 
     @property
     def db_path(self) -> Path:
@@ -760,7 +847,7 @@ class CatalogService:
                                     "entry_id": parsed.entry.entry_id,
                                 },
                             )
-                            self._replace_sources_and_links(session, parsed)
+                            self._replace_sources_and_links(session, parsed, sqlite_mode=self._backend == "sqlite")
                             entries_unchanged += 1
                             continue
 
@@ -784,11 +871,17 @@ class CatalogService:
                         embeddings_computed += comp
                         embeddings_reused += reused
 
-                session.execute(self._loader.get_sql("refresh-corpus-stats"))
-                if fts_enabled and (entries_indexed > 0 or entries_removed > 0):
-                    fts_enabled = self._rebuild_fts_index(session)
-                if vss_enabled and embeddings_computed > 0:
-                    self._ensure_hnsw_index(session)
+                if self._backend == "sqlite":
+                    session.execute(
+                        "INSERT OR REPLACE INTO corpus_stats (stats_key, doc_count, avg_doc_len) "
+                        "SELECT 1, COUNT(*), COALESCE(AVG(NULLIF(doc_len, 0)), 1.0) FROM entries"
+                    )
+                else:
+                    session.execute(self._loader.get_sql("refresh-corpus-stats"))
+                    if fts_enabled and (entries_indexed > 0 or entries_removed > 0):
+                        fts_enabled = self._rebuild_fts_index(session)
+                    if vss_enabled and embeddings_computed > 0:
+                        self._ensure_hnsw_index(session)
         finally:
             cfg.close_pool()
 
@@ -805,6 +898,7 @@ class CatalogService:
             embedding_dim=self._embedder.dimensions,
             fts_enabled=fts_enabled,
             vss_enabled=vss_enabled,
+            backend=self._backend,
         )
 
     def search(
@@ -815,6 +909,7 @@ class CatalogService:
         workspace_id: str | None = None,
         concept_type: str | None = None,
         trust_tier: str | None = None,
+        scope: str | None = None,
         limit: int = 20,
     ) -> list[CatalogSearchHit]:
         """Execute BM25, cosine vector, or hybrid Reciprocal Rank Fusion search in read-only mode."""
@@ -831,6 +926,18 @@ class CatalogService:
         if not query_terms:
             query_terms = [cleaned.lower()]
 
+        if self._backend == "sqlite":
+            return self._search_sqlite(
+                cleaned,
+                query_terms=query_terms,
+                normalized_mode=normalized_mode,
+                workspace_id=workspace_id,
+                concept_type=concept_type,
+                trust_tier=trust_tier,
+                scope=scope,
+                limit=max(1, min(limit, 100)),
+            )
+
         db = SQLSpec()
         cfg = self._make_config(read_only=True)
         db.add_config(cfg)
@@ -845,6 +952,7 @@ class CatalogService:
                     "workspace_id": workspace_id,
                     "concept_type": concept_type,
                     "trust_tier": trust_tier,
+                    "scope": scope,
                     "limit_rows": max(1, min(limit, 100)),
                 }
 
@@ -920,6 +1028,46 @@ class CatalogService:
         db.add_config(cfg)
         try:
             with db.provide_session(cfg) as session:
+                if self._backend == "sqlite":
+                    rows = session.select(
+                        "SELECT e.entry_id, e.workspace_id, e.rel_path, e.concept_id, e.concept_type, "
+                        "e.title, e.description, e.trust_tier, e.truth_block, e.status, e.state, "
+                        "e.scope, e.authority_rank, COUNT(*) AS citation_count "
+                        "FROM entry_sources AS s "
+                        "INNER JOIN entries AS e ON e.entry_id = s.entry_id "
+                        "WHERE (s.file_path = :file_path OR s.file_path LIKE :suffix_pattern "
+                        "OR s.resource = :file_path OR s.resource LIKE :prefix_pattern) "
+                        "AND (:workspace_id IS NULL OR e.workspace_id = :workspace_id) "
+                        "GROUP BY e.entry_id "
+                        "ORDER BY citation_count DESC, e.authority_rank ASC, e.title ASC "
+                        "LIMIT :limit_rows",
+                        {
+                            "file_path": cleaned,
+                            "suffix_pattern": f"%/{cleaned}",
+                            "prefix_pattern": f"{cleaned}::%",
+                            "workspace_id": workspace_id,
+                            "limit_rows": max(1, min(limit, 100)),
+                        },
+                    )
+                    return [
+                        CatalogSearchHit(
+                            entry_id=str(r["entry_id"]),
+                            workspace_id=str(r["workspace_id"]),
+                            rel_path=str(r["rel_path"]),
+                            concept_id=str(r["concept_id"]),
+                            concept_type=str(r["concept_type"]),
+                            title=str(r["title"]),
+                            description=str(r["description"]),
+                            trust_tier=str(r["trust_tier"]),
+                            truth_block=r["truth_block"],
+                            status=str(r["status"]),
+                            state=r["state"],
+                            scope=str(r["scope"]),
+                            authority_rank=int(r["authority_rank"]),
+                            rrf_score=float(r["citation_count"]),
+                        )
+                        for r in rows
+                    ]
                 stmt = self._loader.get_sql("find-provenance")
                 return session.select(
                     stmt,
@@ -945,6 +1093,88 @@ class CatalogService:
         db.add_config(cfg)
         try:
             with db.provide_session(cfg) as session:
+                if self._backend == "sqlite":
+                    row = session.select_one_or_none(
+                        "SELECT * FROM entries WHERE entry_id = :entry_id",
+                        {"entry_id": entry_id},
+                    )
+                    if row is None:
+                        return None
+                    raw_tags = from_json(str(row["tags_json"] or "[]"))
+                    sqlite_entry = CatalogEntry(
+                        entry_id=str(row["entry_id"]),
+                        workspace_id=str(row["workspace_id"]),
+                        rel_path=str(row["rel_path"]),
+                        concept_id=str(row["concept_id"]),
+                        concept_type=str(row["concept_type"]),
+                        title=str(row["title"]),
+                        description=str(row["description"]),
+                        status=str(row["status"]),
+                        state=row["state"],
+                        trust_tier=str(row["trust_tier"]),
+                        verified_by=row["verified_by"],
+                        verified_at=row["verified_at"],
+                        tags=tuple(str(t) for t in raw_tags) if isinstance(raw_tags, list) else (),
+                        truth_block=row["truth_block"],
+                        body_markdown=str(row["body_markdown"]),
+                        frontmatter_json=str(row["frontmatter_json"]),
+                        content_sha256=str(row["content_sha256"]),
+                        mtime_ms=int(row["mtime_ms"]),
+                        file_size=int(row["file_size"]),
+                        scope=str(row["scope"]),
+                        authority_rank=int(row["authority_rank"]),
+                    )
+                    src_rows = session.select(
+                        "SELECT entry_id, source_id, resource, file_path, symbol_name, title, resource_exists "
+                        "FROM entry_sources WHERE entry_id = :entry_id ORDER BY source_id ASC",
+                        {"entry_id": entry_id},
+                    )
+                    sources_list = [
+                        CatalogSourceRef(
+                            entry_id=str(s["entry_id"]),
+                            source_id=str(s["source_id"]),
+                            resource=str(s["resource"]),
+                            file_path=s["file_path"],
+                            symbol_name=s["symbol_name"],
+                            title=s["title"],
+                            resource_exists=bool(s["resource_exists"]),
+                        )
+                        for s in src_rows
+                    ]
+                    out_rows = session.select(
+                        "SELECT from_entry_id, to_target, to_entry_id, edge_kind, target_exists "
+                        "FROM entry_links WHERE from_entry_id = :entry_id ORDER BY to_target ASC",
+                        {"entry_id": entry_id},
+                    )
+                    in_rows = session.select(
+                        "SELECT from_entry_id, to_target, to_entry_id, edge_kind, target_exists "
+                        "FROM entry_links WHERE to_entry_id = :entry_id ORDER BY from_entry_id ASC",
+                        {"entry_id": entry_id},
+                    )
+                    return CatalogEntryDetail(
+                        entry=sqlite_entry,
+                        sources=tuple(sources_list),
+                        outbound_links=tuple(
+                            CatalogLinkEdge(
+                                from_entry_id=str(r["from_entry_id"]),
+                                to_target=str(r["to_target"]),
+                                to_entry_id=r["to_entry_id"],
+                                edge_kind=str(r["edge_kind"]),
+                                target_exists=bool(r["target_exists"]),
+                            )
+                            for r in out_rows
+                        ),
+                        referenced_by=tuple(
+                            CatalogLinkEdge(
+                                from_entry_id=str(r["from_entry_id"]),
+                                to_target=str(r["to_target"]),
+                                to_entry_id=r["to_entry_id"],
+                                edge_kind=str(r["edge_kind"]),
+                                target_exists=bool(r["target_exists"]),
+                            )
+                            for r in in_rows
+                        ),
+                    )
                 entry = session.select_one_or_none(
                     self._loader.get_sql("select-entry-by-id"),
                     {"entry_id": entry_id},
@@ -986,6 +1216,33 @@ class CatalogService:
         db.add_config(cfg)
         try:
             with db.provide_session(cfg) as session:
+                if self._backend == "sqlite":
+                    ws_rows = session.select(
+                        "SELECT workspace_id AS value, COUNT(*) AS count "
+                        "FROM entries GROUP BY workspace_id ORDER BY count DESC, value ASC",
+                        schema_type=CatalogFacetBucket,
+                    )
+                    ct_rows = session.select(
+                        "SELECT concept_type AS value, COUNT(*) AS count "
+                        "FROM entries GROUP BY concept_type ORDER BY count DESC, value ASC",
+                        schema_type=CatalogFacetBucket,
+                    )
+                    tt_rows = session.select(
+                        "SELECT trust_tier AS value, COUNT(*) AS count "
+                        "FROM entries GROUP BY trust_tier ORDER BY count DESC, value ASC",
+                        schema_type=CatalogFacetBucket,
+                    )
+                    sc_rows = session.select(
+                        "SELECT scope AS value, COUNT(*) AS count "
+                        "FROM entries GROUP BY scope ORDER BY count DESC, value ASC",
+                        schema_type=CatalogFacetBucket,
+                    )
+                    return CatalogFacets(
+                        workspaces=tuple(ws_rows),
+                        concept_types=tuple(ct_rows),
+                        trust_tiers=tuple(tt_rows),
+                        scopes=tuple(sc_rows),
+                    )
                 workspaces = session.select(
                     self._loader.get_sql("select-workspace-facets"),
                     schema_type=CatalogFacetBucket,
@@ -998,10 +1255,15 @@ class CatalogService:
                     self._loader.get_sql("select-trust-facets"),
                     schema_type=CatalogFacetBucket,
                 )
+                scopes = session.select(
+                    self._loader.get_sql("select-scope-facets"),
+                    schema_type=CatalogFacetBucket,
+                )
                 return CatalogFacets(
                     workspaces=tuple(workspaces),
                     concept_types=tuple(concept_types),
                     trust_tiers=tuple(trust_tiers),
+                    scopes=tuple(scopes),
                 )
         finally:
             cfg.close_pool()
@@ -1016,6 +1278,29 @@ class CatalogService:
         db.add_config(cfg)
         try:
             with db.provide_session(cfg) as session:
+                if self._backend == "sqlite":
+                    broken_links = session.select(
+                        "SELECT e.entry_id, e.workspace_id, e.rel_path, e.title, "
+                        "'broken_link' AS issue_kind, l.to_target AS target "
+                        "FROM entry_links AS l INNER JOIN entries AS e ON e.entry_id = l.from_entry_id "
+                        "WHERE l.target_exists = 0 AND (:workspace_id IS NULL OR e.workspace_id = :workspace_id) "
+                        "ORDER BY e.workspace_id ASC, e.rel_path ASC, l.to_target ASC",
+                        {"workspace_id": workspace_id},
+                        schema_type=CatalogDriftIssue,
+                    )
+                    missing_sources = session.select(
+                        "SELECT e.entry_id, e.workspace_id, e.rel_path, e.title, "
+                        "'missing_source' AS issue_kind, s.resource AS target "
+                        "FROM entry_sources AS s INNER JOIN entries AS e ON e.entry_id = s.entry_id "
+                        "WHERE s.resource_exists = 0 AND (:workspace_id IS NULL OR e.workspace_id = :workspace_id) "
+                        "ORDER BY e.workspace_id ASC, e.rel_path ASC, s.resource ASC",
+                        {"workspace_id": workspace_id},
+                        schema_type=CatalogDriftIssue,
+                    )
+                    return CatalogDriftReport(
+                        broken_links=tuple(broken_links),
+                        missing_sources=tuple(missing_sources),
+                    )
                 broken_links = session.select(
                     self._loader.get_sql("select-broken-links"),
                     {"workspace_id": workspace_id},
@@ -1046,6 +1331,7 @@ class CatalogService:
                 embedding_dim=self._embedder.dimensions,
                 fts_enabled=False,
                 vss_enabled=False,
+                backend=self._backend,
             )
 
         db = SQLSpec()
@@ -1067,20 +1353,302 @@ class CatalogService:
                     embedding_dim=self._embedder.dimensions,
                     fts_enabled=fts_ready,
                     vss_enabled=vss_ready,
+                    backend=self._backend,
                 )
         finally:
             cfg.close_pool()
 
-    def _make_config(self, *, read_only: bool) -> DuckDBConfig:
-        """Create a resource-bounded ``DuckDBConfig`` for read-only or transactional write use."""
-        conn_params: dict[str, Any] = {
-            "database": str(self._db_path),
-            "read_only": read_only,
-        }
-        if not read_only:
-            conn_params["memory_limit"] = self._memory_limit
-            conn_params["threads"] = self._threads
-        return DuckDBConfig(connection_config=conn_params)
+    def export_snapshot(self, target_uri: str | Path, *, store: Any | None = None) -> str:
+        """Export the local catalog database file to ``target_uri`` via Vertebra ``ObjectStoreBackend``."""
+        if not self._db_path.is_file():
+            msg = f"Catalog database does not exist: {self._db_path}"
+            raise FileNotFoundError(msg)
+        if self._backend == "sqlite":
+            db = SQLSpec()
+            cfg = self._make_config(read_only=False)
+            db.add_config(cfg)
+            try:
+                with db.provide_session(cfg) as session:
+                    session.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            finally:
+                cfg.close_pool()
+        raw_bytes = self._db_path.read_bytes()
+        if store is not None:
+            key = str(target_uri).lstrip("/") or self._db_path.name
+            store.write_bytes_sync(key, raw_bytes)
+            return str(target_uri)
+        store_cls = importlib.import_module("vertebra.extensions.sqlspec.storage").ObjectStoreBackend
+        raw_target = str(target_uri)
+        if "://" in raw_target:
+            parsed = urlparse(raw_target)
+            if parsed.scheme in {"file", "local"}:
+                dest_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
+                dest_path.parent.mkdir(parents=True, exist_ok=True)
+                if os.name == "nt":
+                    dest_path.write_bytes(raw_bytes)
+                else:
+                    local_store = store_cls(dest_path.parent)
+                    try:
+                        local_store.write_bytes_sync(dest_path.name, raw_bytes)
+                    finally:
+                        local_store.close()
+                return dest_path.as_uri()
+            base_uri = f"{parsed.scheme}://{parsed.netloc}"
+            object_key = parsed.path.lstrip("/") or self._db_path.name
+            remote_store = store_cls(base_uri)
+            try:
+                remote_store.write_bytes_sync(object_key, raw_bytes)
+            finally:
+                remote_store.close()
+            return raw_target
+        dest = Path(raw_target).expanduser().resolve()
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if os.name == "nt":
+            dest.write_bytes(raw_bytes)
+        else:
+            local_store = store_cls(dest.parent)
+            try:
+                local_store.write_bytes_sync(dest.name, raw_bytes)
+            finally:
+                local_store.close()
+        return str(dest)
+
+    def import_snapshot(self, source_uri: str | Path, *, store: Any | None = None) -> Path:
+        """Import a catalog database snapshot from ``source_uri`` via Vertebra ``ObjectStoreBackend``."""
+        if store is not None:
+            key = str(source_uri).lstrip("/")
+            payload = bytes(store.read_bytes_sync(key))
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._db_path.write_bytes(payload)
+            return self._db_path
+        store_cls = importlib.import_module("vertebra.extensions.sqlspec.storage").ObjectStoreBackend
+        raw_source = str(source_uri)
+        if "://" in raw_source:
+            parsed = urlparse(raw_source)
+            if parsed.scheme in {"file", "local"}:
+                src_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
+                if os.name == "nt":
+                    payload = src_path.read_bytes()
+                else:
+                    local_store = store_cls(src_path.parent)
+                    try:
+                        payload = bytes(local_store.read_bytes_sync(src_path.name))
+                    finally:
+                        local_store.close()
+            else:
+                base_uri = f"{parsed.scheme}://{parsed.netloc}"
+                object_key = parsed.path.lstrip("/")
+                remote_store = store_cls(base_uri)
+                try:
+                    payload = bytes(remote_store.read_bytes_sync(object_key))
+                finally:
+                    remote_store.close()
+        else:
+            src_path = Path(raw_source).expanduser().resolve()
+            if os.name == "nt":
+                payload = src_path.read_bytes()
+            else:
+                local_store = store_cls(src_path.parent)
+                try:
+                    payload = bytes(local_store.read_bytes_sync(src_path.name))
+                finally:
+                    local_store.close()
+        self._db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._db_path.write_bytes(payload)
+        return self._db_path
+
+    def _search_sqlite(
+        self,
+        cleaned_query: str,
+        *,
+        query_terms: list[str],
+        normalized_mode: str,
+        workspace_id: str | None,
+        concept_type: str | None,
+        trust_tier: str | None,
+        scope: str | None,
+        limit: int,
+    ) -> list[CatalogSearchHit]:
+        """Run BM25, cosine vector, or hybrid RRF search against the embedded SQLite catalog."""
+        db = SQLSpec()
+        cfg = self._make_config(read_only=True)
+        db.add_config(cfg)
+        try:
+            with db.provide_session(cfg) as session:
+                entries_rows = session.select(
+                    "SELECT entry_id, workspace_id, rel_path, concept_id, concept_type, scope, authority_rank, "
+                    "title, description, status, state, trust_tier, truth_block, doc_len "
+                    "FROM entries "
+                    "WHERE (:workspace_id IS NULL OR workspace_id = :workspace_id) "
+                    "AND (:concept_type IS NULL OR concept_type = :concept_type) "
+                    "AND (:trust_tier IS NULL OR trust_tier = :trust_tier) "
+                    "AND (:scope IS NULL OR scope = :scope)",
+                    {
+                        "workspace_id": workspace_id,
+                        "concept_type": concept_type,
+                        "trust_tier": trust_tier,
+                        "scope": scope,
+                    },
+                )
+                if not entries_rows:
+                    return []
+                by_id = {str(r["entry_id"]): r for r in entries_rows}
+                stats_row = session.select_one_or_none(
+                    "SELECT doc_count, avg_doc_len FROM corpus_stats WHERE stats_key = 1"
+                )
+                doc_count = float(stats_row["doc_count"]) if stats_row else float(len(entries_rows))
+                avg_doc_len = max(float(stats_row["avg_doc_len"]) if stats_row else 1.0, 1.0)
+
+                bm25_scores: dict[str, float] = {}
+                if normalized_mode in {"bm25", "hybrid"} or not self._embedder.enabled:
+                    for term in set(query_terms):
+                        t_rows = session.select(
+                            "SELECT entry_id, tf FROM entry_terms WHERE term = :term",
+                            {"term": term},
+                        )
+                        if not t_rows:
+                            continue
+                        df = float(len(t_rows))
+                        idf = math.log(1.0 + (max(doc_count - df + 0.5, 0.5) / (df + 0.5)))
+                        for tr in t_rows:
+                            eid = str(tr["entry_id"])
+                            erow = by_id.get(eid)
+                            if erow is None:
+                                continue
+                            tf = float(tr["tf"])
+                            dlen = float(erow["doc_len"])
+                            score = idf * ((tf * 2.2) / (tf + 1.2 * (0.25 + 0.75 * (dlen / avg_doc_len))))
+                            bm25_scores[eid] = bm25_scores.get(eid, 0.0) + score
+
+                vec_scores: dict[str, float] = {}
+                has_vectors = self._embedder.enabled and self._has_model_embeddings(session)
+                if has_vectors and normalized_mode in {"semantic", "hybrid"}:
+                    qvec = self._embedder.embed_query(cleaned_query)
+                    emb_rows = session.select(
+                        "SELECT entry_id, embedding_json FROM entry_embeddings WHERE model_name = :model_name",
+                        {"model_name": self._embedder.model_name},
+                    )
+                    for er in emb_rows:
+                        eid = str(er["entry_id"])
+                        if eid not in by_id:
+                            continue
+                        dvec = from_json(str(er["embedding_json"]))
+                        if isinstance(dvec, list) and len(dvec) == len(qvec):
+                            vec_scores[eid] = sum(float(a) * float(b) for a, b in zip(qvec, dvec, strict=False))
+
+                if normalized_mode == "bm25" or not has_vectors:
+                    ranked = sorted(
+                        bm25_scores.items(),
+                        key=lambda kv: (-kv[1], int(by_id[kv[0]]["authority_rank"]), kv[0]),
+                    )[:limit]
+                    return [
+                        self._sqlite_hit(by_id[eid], bm25_score=sc, semantic_score=None, rrf_score=sc)
+                        for eid, sc in ranked
+                    ]
+                if normalized_mode == "semantic":
+                    ranked = sorted(
+                        vec_scores.items(),
+                        key=lambda kv: (-kv[1], int(by_id[kv[0]]["authority_rank"]), kv[0]),
+                    )[:limit]
+                    return [
+                        self._sqlite_hit(by_id[eid], bm25_score=None, semantic_score=sc, rrf_score=sc)
+                        for eid, sc in ranked
+                    ]
+
+                bm25_ranks = {
+                    eid: idx + 1
+                    for idx, (eid, _) in enumerate(sorted(bm25_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:100])
+                }
+                vec_ranks = {
+                    eid: idx + 1
+                    for idx, (eid, _) in enumerate(sorted(vec_scores.items(), key=lambda kv: (-kv[1], kv[0]))[:100])
+                }
+                all_ids = set(bm25_ranks) | set(vec_ranks)
+                fused = [
+                    (
+                        eid,
+                        (1.0 / (60.0 + bm25_ranks[eid]) if eid in bm25_ranks else 0.0)
+                        + (1.0 / (60.0 + vec_ranks[eid]) if eid in vec_ranks else 0.0),
+                    )
+                    for eid in all_ids
+                ]
+                fused.sort(key=lambda kv: (-kv[1], int(by_id[kv[0]]["authority_rank"]), kv[0]))
+                return [
+                    self._sqlite_hit(
+                        by_id[eid],
+                        bm25_score=bm25_scores.get(eid),
+                        semantic_score=vec_scores.get(eid),
+                        rrf_score=rrf,
+                    )
+                    for eid, rrf in fused[:limit]
+                ]
+        finally:
+            cfg.close_pool()
+
+    @staticmethod
+    def _sqlite_hit(
+        row: dict[str, Any],
+        *,
+        bm25_score: float | None,
+        semantic_score: float | None,
+        rrf_score: float,
+    ) -> CatalogSearchHit:
+        return CatalogSearchHit(
+            entry_id=str(row["entry_id"]),
+            workspace_id=str(row["workspace_id"]),
+            rel_path=str(row["rel_path"]),
+            concept_id=str(row["concept_id"]),
+            concept_type=str(row["concept_type"]),
+            title=str(row["title"]),
+            description=str(row["description"]),
+            trust_tier=str(row["trust_tier"]),
+            truth_block=row["truth_block"],
+            status=str(row["status"]),
+            state=row["state"],
+            scope=str(row["scope"]),
+            authority_rank=int(row["authority_rank"]),
+            bm25_score=bm25_score,
+            semantic_score=semantic_score,
+            rrf_score=rrf_score,
+        )
+
+    @staticmethod
+    def _parse_memory_limit_mb(raw_limit: str) -> int:
+        cleaned = raw_limit.strip().upper()
+        if cleaned.endswith("GB"):
+            return max(64, int(float(cleaned[:-2].strip()) * 1024))
+        if cleaned.endswith("MB"):
+            return max(64, int(float(cleaned[:-2].strip())))
+        return max(64, int(cleaned))
+
+    def _make_config(self, *, read_only: bool) -> Any:
+        """Create a Vertebra ``DuckDBSyncConfig`` or ``SQLiteSyncConfig`` (with SQLSpec fallback)."""
+        if self._backend == "sqlite":
+            sqlite_mod = importlib.import_module("vertebra.extensions.sqlspec.adapters.sqlite")
+            return sqlite_mod.SQLiteSyncConfig(
+                share_pool=False,
+                connection_config={"database": str(self._db_path)},
+            )
+        try:
+            vtb_duck = importlib.import_module("vertebra.extensions.sqlspec.adapters.duckdb")
+            vtb_params: dict[str, Any] = {
+                "database": str(self._db_path),
+                "read_only": read_only,
+                "threads": self._threads,
+            }
+            if not read_only:
+                vtb_params["memory_limit_mb"] = self._parse_memory_limit_mb(self._memory_limit)
+            return vtb_duck.DuckDBSyncConfig(share_pool=False, connection_config=vtb_params)
+        except ImportError:
+            sqlspec_duck = importlib.import_module("sqlspec.adapters.duckdb")
+            conn_params: dict[str, Any] = {
+                "database": str(self._db_path),
+                "read_only": read_only,
+            }
+            if not read_only:
+                conn_params["memory_limit"] = self._memory_limit
+                conn_params["threads"] = self._threads
+            return sqlspec_duck.DuckDBConfig(connection_config=conn_params)
 
     def _vec_slot(self) -> str:
         """Return validated DuckDB fixed-size vector type literal for SQLFileLoader slots."""
@@ -1092,6 +1660,8 @@ class CatalogService:
 
     def _probe_extensions(self, session: Any, *, allow_install: bool) -> tuple[bool, bool]:
         """Inspect and optionally load/install DuckDB ``fts`` and ``vss`` extensions safely."""
+        if self._backend == "sqlite":
+            return False, False
         rows = session.select(
             "SELECT extension_name, installed, loaded FROM duckdb_extensions() WHERE extension_name IN ('fts', 'vss')"
         )
@@ -1133,8 +1703,12 @@ class CatalogService:
 
     def _ensure_schema(self, session: Any) -> None:
         """Initialize catalog tables and recreate fixed-width vector tables if dimension changed."""
-        vec_slot = self._vec_slot()
-        session.execute_script(self._loader.get_sql("init-schema", vec_type=vec_slot))
+        init_sql = (
+            self._loader.get_sql("sqlite-init-schema")
+            if self._backend == "sqlite"
+            else self._loader.get_sql("init-schema", vec_type=self._vec_slot())
+        )
+        session.execute_script(init_sql)
 
         prev_dim_raw = session.select_value_or_none(
             "SELECT meta_value FROM catalog_meta WHERE meta_key = 'embedding_dim'"
@@ -1143,7 +1717,7 @@ class CatalogService:
         if prev_dim_raw is not None and str(prev_dim_raw) != current_dim_str:
             session.execute("DROP TABLE IF EXISTS entry_embeddings")
             session.execute("DROP TABLE IF EXISTS embedding_cache")
-            session.execute_script(self._loader.get_sql("init-schema", vec_type=vec_slot))
+            session.execute_script(init_sql)
 
         session.execute(
             "INSERT OR REPLACE INTO catalog_meta (meta_key, meta_value) VALUES ('embedding_dim', :dim)",
@@ -1195,7 +1769,7 @@ class CatalogService:
             if ver:
                 return str(ver)
         _ = workspace_root
-        return "0.2"
+        return "0.3"
 
     def _delete_entry(self, session: Any, entry_id: str) -> None:
         """Delete an entry and its dependent term, citation, link, and vector rows."""
@@ -1207,42 +1781,81 @@ class CatalogService:
         session.execute("DELETE FROM entries WHERE entry_id = :entry_id", params)
 
     def _upsert_document(self, session: Any, doc: OkfMarkdownDocument) -> None:
-        """Write an ``OkfMarkdownDocument`` and its inverted lexical terms into DuckDB."""
+        """Write an ``OkfMarkdownDocument`` and its inverted lexical terms into DuckDB or SQLite."""
         e = doc.entry
         doc_len = max(sum(doc.term_counts.values()), 1)
-        session.execute(
-            "INSERT OR REPLACE INTO entries ("
-            "entry_id, workspace_id, rel_path, concept_id, concept_type, title, description, "
-            "status, state, trust_tier, verified_by, verified_at, tags, truth_block, body_markdown, "
-            "frontmatter_json, content_sha256, mtime_ms, file_size, doc_len"
-            ") VALUES ("
-            ":entry_id, :workspace_id, :rel_path, :concept_id, :concept_type, :title, :description, "
-            ":status, :state, :trust_tier, :verified_by, :verified_at, :tags, :truth_block, :body_markdown, "
-            ":frontmatter_json, :content_sha256, :mtime_ms, :file_size, :doc_len"
-            ")",
-            {
-                "entry_id": e.entry_id,
-                "workspace_id": e.workspace_id,
-                "rel_path": e.rel_path,
-                "concept_id": e.concept_id,
-                "concept_type": e.concept_type,
-                "title": e.title,
-                "description": e.description,
-                "status": e.status,
-                "state": e.state,
-                "trust_tier": e.trust_tier,
-                "verified_by": e.verified_by,
-                "verified_at": e.verified_at,
-                "tags": list(e.tags),
-                "truth_block": e.truth_block,
-                "body_markdown": e.body_markdown,
-                "frontmatter_json": e.frontmatter_json,
-                "content_sha256": e.content_sha256,
-                "mtime_ms": e.mtime_ms,
-                "file_size": e.file_size,
-                "doc_len": doc_len,
-            },
-        )
+        if self._backend == "sqlite":
+            session.execute(
+                "INSERT OR REPLACE INTO entries ("
+                "entry_id, workspace_id, rel_path, concept_id, concept_type, scope, authority_rank, "
+                "title, description, status, state, trust_tier, verified_by, verified_at, tags_json, "
+                "truth_block, body_markdown, frontmatter_json, content_sha256, mtime_ms, file_size, doc_len"
+                ") VALUES ("
+                ":entry_id, :workspace_id, :rel_path, :concept_id, :concept_type, :scope, :authority_rank, "
+                ":title, :description, :status, :state, :trust_tier, :verified_by, :verified_at, :tags_json, "
+                ":truth_block, :body_markdown, :frontmatter_json, :content_sha256, :mtime_ms, :file_size, :doc_len"
+                ")",
+                {
+                    "entry_id": e.entry_id,
+                    "workspace_id": e.workspace_id,
+                    "rel_path": e.rel_path,
+                    "concept_id": e.concept_id,
+                    "concept_type": e.concept_type,
+                    "scope": e.scope,
+                    "authority_rank": e.authority_rank,
+                    "title": e.title,
+                    "description": e.description,
+                    "status": e.status,
+                    "state": e.state,
+                    "trust_tier": e.trust_tier,
+                    "verified_by": e.verified_by,
+                    "verified_at": e.verified_at,
+                    "tags_json": to_json(list(e.tags)),
+                    "truth_block": e.truth_block,
+                    "body_markdown": e.body_markdown,
+                    "frontmatter_json": e.frontmatter_json,
+                    "content_sha256": e.content_sha256,
+                    "mtime_ms": e.mtime_ms,
+                    "file_size": e.file_size,
+                    "doc_len": doc_len,
+                },
+            )
+        else:
+            session.execute(
+                "INSERT OR REPLACE INTO entries ("
+                "entry_id, workspace_id, rel_path, concept_id, concept_type, scope, authority_rank, "
+                "title, description, status, state, trust_tier, verified_by, verified_at, tags, "
+                "truth_block, body_markdown, frontmatter_json, content_sha256, mtime_ms, file_size, doc_len"
+                ") VALUES ("
+                ":entry_id, :workspace_id, :rel_path, :concept_id, :concept_type, :scope, :authority_rank, "
+                ":title, :description, :status, :state, :trust_tier, :verified_by, :verified_at, :tags, "
+                ":truth_block, :body_markdown, :frontmatter_json, :content_sha256, :mtime_ms, :file_size, :doc_len"
+                ")",
+                {
+                    "entry_id": e.entry_id,
+                    "workspace_id": e.workspace_id,
+                    "rel_path": e.rel_path,
+                    "concept_id": e.concept_id,
+                    "concept_type": e.concept_type,
+                    "scope": e.scope,
+                    "authority_rank": e.authority_rank,
+                    "title": e.title,
+                    "description": e.description,
+                    "status": e.status,
+                    "state": e.state,
+                    "trust_tier": e.trust_tier,
+                    "verified_by": e.verified_by,
+                    "verified_at": e.verified_at,
+                    "tags": list(e.tags),
+                    "truth_block": e.truth_block,
+                    "body_markdown": e.body_markdown,
+                    "frontmatter_json": e.frontmatter_json,
+                    "content_sha256": e.content_sha256,
+                    "mtime_ms": e.mtime_ms,
+                    "file_size": e.file_size,
+                    "doc_len": doc_len,
+                },
+            )
         session.execute("DELETE FROM entry_terms WHERE entry_id = :entry_id", {"entry_id": e.entry_id})
         if doc.term_counts:
             term_rows = [{"entry_id": e.entry_id, "term": term, "tf": tf} for term, tf in doc.term_counts.items()]
@@ -1250,10 +1863,10 @@ class CatalogService:
                 "INSERT INTO entry_terms (entry_id, term, tf) VALUES (:entry_id, :term, :tf)",
                 term_rows,
             )
-        self._replace_sources_and_links(session, doc)
+        self._replace_sources_and_links(session, doc, sqlite_mode=self._backend == "sqlite")
 
     @staticmethod
-    def _replace_sources_and_links(session: Any, doc: OkfMarkdownDocument) -> None:
+    def _replace_sources_and_links(session: Any, doc: OkfMarkdownDocument, *, sqlite_mode: bool = False) -> None:
         """Refresh ``entry_sources`` and ``entry_links`` rows for ``doc``."""
         entry_id = doc.entry.entry_id
         session.execute("DELETE FROM entry_sources WHERE entry_id = :entry_id", {"entry_id": entry_id})
@@ -1266,7 +1879,7 @@ class CatalogService:
                     "file_path": s.file_path,
                     "symbol_name": s.symbol_name,
                     "title": s.title,
-                    "resource_exists": s.resource_exists,
+                    "resource_exists": int(s.resource_exists) if sqlite_mode else s.resource_exists,
                 }
                 for s in doc.sources
             ]
@@ -1285,7 +1898,7 @@ class CatalogService:
                     "to_target": edge.to_target,
                     "to_entry_id": edge.to_entry_id,
                     "edge_kind": edge.edge_kind,
-                    "target_exists": edge.target_exists,
+                    "target_exists": int(edge.target_exists) if sqlite_mode else edge.target_exists,
                 }
                 for edge in doc.links
             ]
@@ -1300,14 +1913,30 @@ class CatalogService:
         """Populate missing ``entry_embeddings`` via SHA-256 ``embedding_cache`` deduplication."""
         model_name = self._embedder.model_name
         dim = self._embedder.dimensions
+        sqlite_mode = self._backend == "sqlite"
 
-        missing_rows = session.select(
-            self._loader.get_sql("select-missing-workspace-embeddings"),
-            {"workspace_id": workspace_id, "model_name": model_name, "dim": dim},
-        )
+        if sqlite_mode:
+            missing_rows = session.select(
+                "SELECT e.entry_id, e.title, e.description, e.truth_block, e.body_markdown, "
+                "e.content_sha256, cmc.embedding_json AS cached_vec "
+                "FROM entries AS e "
+                "LEFT JOIN (SELECT entry_id FROM entry_embeddings WHERE model_name = :model_name) AS cme "
+                "ON cme.entry_id = e.entry_id "
+                "LEFT JOIN (SELECT content_sha256, embedding_json FROM embedding_cache "
+                "WHERE model_name = :model_name AND embedding_dim = :dim) AS cmc "
+                "ON cmc.content_sha256 = e.content_sha256 "
+                "WHERE e.workspace_id = :workspace_id AND cme.entry_id IS NULL",
+                {"workspace_id": workspace_id, "model_name": model_name, "dim": dim},
+            )
+        else:
+            missing_rows = session.select(
+                self._loader.get_sql("select-missing-workspace-embeddings"),
+                {"workspace_id": workspace_id, "model_name": model_name, "dim": dim},
+            )
         if not missing_rows:
             return 0, 0
 
+        emb_col = "embedding_json" if sqlite_mode else "embedding"
         reused = 0
         to_compute_shas: dict[str, tuple[str, str]] = {}
         for row in missing_rows:
@@ -1315,13 +1944,13 @@ class CatalogService:
             cached = row["cached_vec"]
             if cached is not None:
                 session.execute(
-                    "INSERT OR REPLACE INTO entry_embeddings (entry_id, model_name, embedding_dim, embedding) "
+                    f"INSERT OR REPLACE INTO entry_embeddings (entry_id, model_name, embedding_dim, {emb_col}) "
                     "VALUES (:entry_id, :model_name, :dim, :vec)",
                     {
                         "entry_id": str(row["entry_id"]),
                         "model_name": model_name,
                         "dim": dim,
-                        "vec": list(cached),
+                        "vec": str(cached) if sqlite_mode else list(cached),
                     },
                 )
                 reused += 1
@@ -1347,10 +1976,10 @@ class CatalogService:
 
             for sha, vec in sha_to_vec.items():
                 session.execute(
-                    "INSERT OR REPLACE INTO embedding_cache "
-                    "(content_sha256, model_name, embedding_dim, embedding) "
+                    f"INSERT OR REPLACE INTO embedding_cache "
+                    f"(content_sha256, model_name, embedding_dim, {emb_col}) "
                     "VALUES (:sha, :model_name, :dim, :vec)",
-                    {"sha": sha, "model_name": model_name, "dim": dim, "vec": vec},
+                    {"sha": sha, "model_name": model_name, "dim": dim, "vec": to_json(vec) if sqlite_mode else vec},
                 )
 
             for row in missing_rows:
@@ -1359,14 +1988,14 @@ class CatalogService:
                 sha = str(row["content_sha256"])
                 vec = sha_to_vec[sha]
                 session.execute(
-                    "INSERT OR REPLACE INTO entry_embeddings "
-                    "(entry_id, model_name, embedding_dim, embedding) "
+                    f"INSERT OR REPLACE INTO entry_embeddings "
+                    f"(entry_id, model_name, embedding_dim, {emb_col}) "
                     "VALUES (:entry_id, :model_name, :dim, :vec)",
                     {
                         "entry_id": str(row["entry_id"]),
                         "model_name": model_name,
                         "dim": dim,
-                        "vec": vec,
+                        "vec": to_json(vec) if sqlite_mode else vec,
                     },
                 )
 

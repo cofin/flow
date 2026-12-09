@@ -9,7 +9,7 @@ description: "Use when writing or auditing technical documentation, READMEs, use
 
 Write clear, accurate technical documentation, user guides, agent instruction files (`AGENTS.md`, `SKILL.md`, OKF knowledge chapters), commit messages, changelogs, and pull requests.
 
-## Operational Modes (`/flow:docs [mode]`)
+## Operational Modes (`flow-docs` skill: `write | validate | capture | sync | pr`)
 
 - `write` — Author or update READMEs, user guides, module docs, or agent skills using file-checklist source coverage (`[k/N files documented]`).
 - `validate` — Audit documentation and `.agents/bundles/` for first-time reader clarity, primary-source `path/to/file::Symbol` accuracy, broken links, and stale history.
@@ -45,7 +45,7 @@ Write clear, accurate technical documentation, user guides, agent instruction fi
    - For **PRs, commits, changelogs, or code review comments**, load [`references/prs-commits-and-changelogs.md`](references/prs-commits-and-changelogs.md).
 2. **Build Checklist & Parallelize Authoring**:
    - List every file in scope (`[0/N files documented]`) and read each implementation file before drafting prose.
-   - When documenting or syncing `>= 2` domains, subsystems, or chapters (`/flow:docs write | capture | sync`), fan out isolated per-domain documentation subagents so each file gets runnable, code-verified examples rather than a compressed summary.
+   - When documenting or syncing `>= 2` domains, subsystems, or chapters (`write | capture | sync`), fan out isolated per-domain documentation subagents so each file gets runnable, code-verified examples rather than a compressed summary.
 3. **Draft in Present Tense**:
    - Keep user guides focused on a single concept (`<= 200` lines), leading with a runnable example and expected output.
    - Keep living specs (`specs/<flow_id>/spec.md`, `chapters/index.md`, `chapters/<ch_id>/spec.md`), `.agents/bundles/knowledge/**` chapters, and user `docs/` in present tense. State current verified reality, remaining chapters, and the full plan with zero `Revision History` sections.
@@ -67,7 +67,7 @@ Write clear, accurate technical documentation, user guides, agent instruction fi
 
 ## Example
 
-Invoke `/flow:docs write` to document a module with `[4/4 files documented]` coverage tracking, `/flow:docs validate` to audit `.agents/bundles/` and `docs/` for stale symbols or prose bloat, or `/flow:docs pr` when preparing a pull request in `/flow:finish`.
+Invoke `flow-docs` in `write` mode for `[4/4 files documented]` module coverage, `validate` mode to audit `.agents/bundles/` and `docs/` for stale symbols, or `pr` mode when preparing a pull request.
 
 ```bash
 flow git validate-pr-body --title "feat(auth): add PKCE exchange" --from pr.md

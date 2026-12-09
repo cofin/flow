@@ -1,17 +1,17 @@
 ---
 name: okf
-description: "Use when creating, editing, validating, or structuring Open Knowledge Format (OKF v0.2) bundle files (.agents/bundles/), YAML frontmatter, Attested Computations, provenance footnotes, or catalog bundle trees. Don't use for drafting user READMEs or PR bodies (use flow-docs) or managing plugin manifests (use multi-harness-plugins)."
+description: "Use when creating, editing, validating, or structuring Open Knowledge Format (OKF v0.3) bundle files (.agents/bundles/), YAML frontmatter, Attested Computations, provenance footnotes, or catalog bundle trees. Don't use for drafting user READMEs or PR bodies (use flow-docs) or managing plugin manifests (use multi-harness-plugins)."
 ---
 
-# Open Knowledge Format (OKF v0.2)
+# Open Knowledge Format (OKF v0.3)
 
-Author, validate, tag, and structure Open Knowledge Format (`OKF v0.2`) knowledge bundles (`.agents/bundles/`) compatible with both local agent workflows and the Google Cloud Knowledge Catalog (`okf-bundle` aspect).
+Author, validate, scan, migrate, and synchronize Open Knowledge Format (`OKF v0.3`) knowledge bundles (`.agents/bundles/`) compatible with local agent workflows and Google Cloud Knowledge Catalog (`okf-bundle` EntryType + `okf` AspectType).
 
 ## Materialization Contract
 
 <!-- okf-materialization-contract: start -->
 ```yaml
-okf_version: "0.2"
+okf_version: "0.3"
 default_scaffold:
   - bundles/index.md
   - bundles/log.md
@@ -47,14 +47,14 @@ archive:
 
 ```text
 .agents/bundles/
-├── index.md                        # Root bundle manifest (okf_version: "0.2" in frontmatter or header)
-├── log.md                          # Lifecycle audit log (newest ISO date first; prepend new entries; no frontmatter)
-├── product/                        # Product vision, engineering tenets, and tech stack
+├── index.md                        # Root bundle manifest (okf_version: "0.3", title, description, optional license)
+├── log.md                          # Lifecycle audit log (newest ## YYYY-MM-DD date first; zero frontmatter)
+├── product/                        # Curated product vision, tenets, and tech stack (Authority Rank 1)
 │   ├── index.md
 │   ├── product.md
 │   ├── product-guidelines.md
 │   └── tech-stack.md
-├── knowledge/                      # Hierarchical OKF v0.2 knowledge base
+├── knowledge/                      # Curated OKF v0.3 knowledge base (Authority Rank 1)
 │   ├── index.md
 │   ├── workflow.md                 # Canonical build, lint, typecheck, test, and release checks
 │   ├── architecture/<area>.md      # Subsystem boundaries, dataflow, concurrency, IPC/RPC contracts
@@ -80,30 +80,39 @@ archive:
                 └── tasks/<id>-<slug>.md # Chapter task worksheets (1..N tasks; type: Task)
 ```
 
-## Concept Frontmatter & Provenance Schema (`OKF v0.2` + Knowledge Catalog)
+## Concept Frontmatter & Provenance Schema (`OKF v0.3` + Knowledge Catalog)
 
-Every non-reserved `.md` file (`index.md` and `log.md` are reserved) begins with YAML frontmatter:
+Every non-reserved `.md` file (`index.md` and `log.md` are reserved) begins with YAML 1.2 Core Schema frontmatter (unique keys required):
 
 ```yaml
 ---
 type: Pattern                       # Required: non-empty concept type (Pattern, Architecture, Domain, Guide, Decision, Research, Spec, Task, Attested Computation, etc.)
 title: Centralized JSON Serialization
 description: Route all JSON encoding and decoding through msgspec serializer helpers.
-status: stable                      # Document lifecycle only: draft | stable | deprecated (never workflow state)
+status: stable                      # Document lifecycle only: draft | stable | deprecated (absent defaults to stable)
+superseded_by: /knowledge/patterns/serialization-v2.md # Optional path/URI when status: deprecated
+stale_after: 2027-01-01T00:00:00Z   # RFC 3339 date-time with offset (or YYYY-MM-DD = 00:00:00Z)
 tags: [serialization, msgspec, json]
 generated:
   by: flow/<version>
   at: 2026-11-01T00:00:00Z
 verified:
   - by: agent:flow-learn
-    at: 2026-11-01T00:00:00Z
-    commit: 164b07f
+    at: 2026-11-01T00:05:00Z
 sources:
   - id: serializer-mod
     resource: src/core/serialization.py::encode_json
     title: Canonical msgspec JSON serializer module
 ---
 ```
+
+### Spec vs. Curated Knowledge Trust & Authority Separation
+
+- **Current-Only Trust Levels (§5.3)**: A `verified` event (list or bare `{ by, at }` mapping) counts only when `verified[].at >= generated.at` (or `generated` is absent). Older verifications remain as history (`I204`) while the concept reads as `unverified`. Current verifications yield `human-reviewed` (`human:<id>`) or `machine-confirmed` (any other actor).
+- **Scoped Authority Boundaries**:
+  - `knowledge/**` & `product/**` (**Authority Rank 1**): Curated knowledge (`status: stable` default), eligible for `human-reviewed` trust and Google Cloud Knowledge Catalog export (`flow okf kc push`).
+  - `research/**` (**Authority Rank 2**): Advisory research notes awaiting promotion.
+  - `specs/**` (**Authority Rank 3**): Working specs and task worksheets (`status: draft` while open). Open working specs are capped at `machine-confirmed`, automated closeout stamps `agent:flow-closeout` (never spoofing `human:`), and `specs/**` is excluded from `flow okf kc push` unless `--include-specs` is explicitly passed.
 
 ### Bounded `<!-- truth: start -->` Block & Footnote Citations
 
@@ -121,35 +130,37 @@ Place a bounded (`<= 40` lines) machine-checkable invariant block at the top of 
 ## Workflow
 
 1. **Scaffold or Inspect the Bundle Root (`.agents/bundles/` or `catalog.yaml` + `bundle/`)**:
-   - Ensure root `index.md` declares `okf_version: "0.2"` and `bundle: <repo-slug>`. External catalog exports with `catalog.yaml` + `bundle/{agents,assets,documents,_links.yaml}` may use `catalog.yaml` for scope instead of `bundle:`. Record ISO-dated lifecycle events (`setup`, `synthesize`, `verify`, `archive`) in `log.md`.
+   - Ensure root `index.md` declares `okf_version: "0.3"`, `title`, and `description` (plus optional SPDX `license`), preserving existing root frontmatter keys when regenerating `index.md`. Record lifecycle events under `## YYYY-MM-DD` headings (newest date first, zero frontmatter) in `log.md`.
 2. **Author Evidence-Backed Concept Chapters**:
-   - Place each concept in its domain directory (`product/`, `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/`, `research/`, or `specs/<flow_id>/`) with YAML frontmatter (`type`, `title`, `description`, `status`, `tags`, `generated`, `verified`, `sources`).
+   - Place each concept in its domain directory (`product/`, `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/`, `research/`, or `specs/<flow_id>/`) with YAML 1.2 Core Schema frontmatter (`type`, `title`, `description`, `status`, `tags`, `generated`, `verified`, `sources`). Prefix bundle-root paths with `/` and resolve bare paths relative to the containing file (§6).
    - Add a bounded `<= 40`-line `<!-- truth: start -->` block at the top of the body and cite every `sources[].id` entry via a matching `[^id]` footnote.
-3. **Validate Bundle Integrity**:
-   - Verify all relative links in `index.md` files resolve on disk, reserved files (`index.md`, `log.md`) omit concept-only keys (`type`, `status`, `sources`), and completed specs are captured in `knowledge/**` upon `/flow:archive`.
+3. **Validate, Scan, Migrate, or Sync with Knowledge Catalog**:
+   - Run `flow okf validate`, `flow okf scan` (with `--scope knowledge|spec`), `flow okf migrate` for AST-preserving v0.2 &rarr; v0.3 upgrades, or `flow okf kc <init|push|pull> [--dry-run]` for zero-dependency Google Cloud Knowledge Catalog synchronization (also available zero-install via `npx --yes --package github:cofin/flow flow-okf` or `uvx --from git+https://github.com/cofin/flow flow-okf`).
 
 ## Guardrails
 
 - **State vs. Status Invariant**: Workflow state (`draft`, `planned`, `active`, `completed` on `Spec`; `pending`, `in_progress`, `completed`, `blocked`, `deferred` on `Task`) lives strictly in `state:`. Document maturity (`draft`, `stable`, `deprecated`) lives strictly in `status:`. Never mix them.
-- **Reserved Files & Body Delimiters**: Root `bundles/index.md` carries `okf_version: "0.2"` and `bundle: <repo-slug>` (unless `catalog.yaml` supplies scope), whereas every subdirectory `index.md` (`product/index.md`, `knowledge/index.md`, `specs/index.md`, `specs/<flow_id>/chapters/index.md`) and `log.md` carry **zero YAML frontmatter**. Never place standalone `---` horizontal rules inside `.agents/bundles/**/*.md` bodies so strict OKF YAML frontmatter splitters parse cleanly.
-- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` in frontmatter, add globs to `catalog.yaml` (`catalog_exclude:` / `exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees from catalog ingestion; keep non-excluded overviews at or below `120,832` HTML-safe JSON-escaped bytes (`<`, `>`, `&` expanded) when `knowledge_catalog.enabled` is true.
+- **Reserved Files, Unique Keys, & Body Delimiters**: Root `bundles/index.md` carries `okf_version: "0.3"`, `title`, and `description`, whereas every subdirectory `index.md` and `log.md` carry **zero YAML frontmatter** (`E004`, `E006`). Frontmatter keys must be unique (`E007`), scalar `tags` is treated as one tag (never comma-split; `W110`), and `.agents/bundles/**/*.md` bodies must never contain standalone `---` horizontal rules.
+- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` (or `x-catalog-publish: false`) in frontmatter, add globs to `catalog.yaml` (`exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees (`specs/**` is excluded by default); keep published overviews at or below `120,832` HTML-safe JSON-escaped bytes.
 - **Current State Only**: Keep concept chapters, root `specs/<flow_id>/spec.md`, `chapters/index.md`, and `chapters/<ch_id>/spec.md` updated in place in present tense as chapters finish or change. Record chronological history in `log.md` and Git commits.
 - **Single-Sentence Chapter Scope**: Whenever a knowledge chapter requires more than one crisp sentence in `description:` or exceeds `~200` lines, split it into focused nested chapters and link them from the parent `index.md`.
 
 ## Validation
 
-Confirm `/flow:validate` passes on `.agents/bundles/`, every non-reserved `.md` file has `type`, `title`, and `description`, and every `sources[].id` resolves to a `[^id]:` footnote in the document body.
+Confirm `flow okf validate` and `flow catalog lint` pass on `.agents/bundles/`, every concept has `type`, `title`, and `description`, and every `sources[].id` resolves to a `[^id]:` footnote in the document body.
 
 ```bash
+flow okf validate --json
+flow okf scan --scope knowledge --json
 flow catalog lint --json
 ```
 
 ## Output
 
-Produce valid OKF v0.2 Markdown documents, `index.md` catalogs, and `log.md` audit entries.
+Produce valid OKF v0.3 Markdown documents, `index.md` catalogs, and `log.md` audit entries.
 
 ## References
 
-- [OKF v0.2 Specification Reference](references/spec.md)
+- [OKF v0.3 Specification Reference](references/spec.md)
 - [Frontmatter and Tagging Guide](references/frontmatter-and-tagging.md)
 - [Flow State Contract](../flow/references/state.md)

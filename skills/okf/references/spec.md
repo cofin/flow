@@ -1,6 +1,6 @@
 # Open Knowledge Format (OKF) Specification Reference
 
-> Version 0.2
+> Version 0.3
 
 OKF is an open, human- and agent-friendly format for representing knowledge: the metadata, context, and curated insight that surrounds data, code, and systems.
 
@@ -51,10 +51,10 @@ path/to/bundle/
 
 | Filename | Purpose |
 | --- | --- |
-| `index.md` | Directory listing for progressive disclosure. Bundle root index carries `okf_version: "0.2"`. |
-| `log.md` | Chronological update history (newest first, ISO dates). |
+| `index.md` | Directory listing for progressive disclosure. Bundle root index carries `okf_version: "0.3"`, `title`, `description`, and optional SPDX `license`; nested `index.md` files have no frontmatter (`E004`). |
+| `log.md` | Chronological update history grouped under `## YYYY-MM-DD` headings (`E005`, newest first `W118`), with zero frontmatter (`E006`). |
 
-All other `.md` files in the tree are concept documents.
+All other `.md` files with frontmatter and a non-empty `type:` are concept documents (files without frontmatter or `type` are skipped with `W120`); dot-paths and symlinks leaving the bundle root are excluded (§3.2).
 
 ---
 
@@ -84,11 +84,12 @@ tags: [<tag>, <tag>, ...]          # Optional list of strings
 - **`type` (required)**: Short string identifying the kind of concept (`BigQuery Table`, `API Endpoint`, `Metric`, `Playbook`, `Guide`, `Pattern`, `Spec`, `Task`, `Attested Computation`, etc.). Producers use descriptive names; consumers must tolerate unknown types.
 - **`title`**: Human-readable display name. Defaults to filename stem if omitted.
 - **`description`**: One-line summary used for search previews and indexes.
-- **`resource`**: Canonical URI identifying the underlying asset (e.g. table URI, URL).
-- **`tags`**: List of lowercase hyphenated strings for cross-cutting categorization.
-- **`status`**: OKF document lifecycle only (`draft`, `stable`, `deprecated`). Never store workflow state in `status:`.
-- **`stale_after`**: Full ISO-8601 timestamp with explicit UTC offset (`YYYY-MM-DDTHH:MM:SSZ` or `±HH:MM`; bare `YYYY-MM-DD` dates are invalid for Knowledge Catalog ingestion).
-- **`created_at` / `updated_at`**: ISO-8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SSZ`).
+- **`resource`**: Canonical URI or bundle path identifying the underlying asset. Under OKF v0.3 §6, path fields (`resource`, `sources[].resource`, `computation`, `executor.resource`, `attester.resource`, `superseded_by`) with a leading `/` resolve from the bundle root. Bare paths resolve relative to the containing file's directory, while paths escaping the bundle root are external.
+- **`tags`**: YAML list of lowercase hyphenated strings (`W110`). Per §11.2, a scalar `tags` string is treated as a single tag and is never split on commas.
+- **`status`**: OKF document lifecycle only (`draft`, `stable`, `deprecated`; absent defaults to `stable`). Unknown status values count as not current (`W105`). Never store workflow state in `status:`.
+- **`superseded_by`**: Path or URI to the replacement concept when `status: deprecated` (`W123` if `status` is not `deprecated`).
+- **`stale_after`**: RFC 3339 `date-time` with explicit UTC offset (`YYYY-MM-DDTHH:MM:SSZ` or `±HH:MM`) or `full-date` (`YYYY-MM-DD`, interpreted as `00:00:00Z`; exported to Dataplex Knowledge Catalog as `T00:00:00Z`). Malformed `stale_after` counts as stale (`W101`); `now >= stale_after` is stale (`I201`).
+- **YAML 1.2 Core Schema & Extension Keys**: Frontmatter parses under YAML 1.2 Core Schema (keeping timestamps as strings) and forbids duplicate keys (`E007`). Custom producer fields should use `x-*` prefixes (`I203`).
 
 ### 3.2 Provenance, Trust & Lifecycle Families
 
@@ -108,20 +109,24 @@ usage_window: { from: 2026-06-01, to: 2026-06-30 }
 - `resource`: required within each source entry.
 - `id`, `title`, `author`, `usage_count`, `last_modified`: Optional signals.
 
-#### Verification & Trust
+#### Verification & Current-Only Trust (§5.3)
 
 ```yaml
+generated:
+  by: flow/0.38.0
+  at: 2026-08-11T10:00:00Z
 verified:
   - by: human:maintainer
     at: 2026-08-11T12:00:00Z
-    method: manual_inspection
 ```
 
-Trust levels are inferred from signals:
+`verified` accepts either a list of `{ by, at }` mappings or a bare `{ by, at }` mapping. Under OKF v0.3 §5.3, an event counts as **current** only when `verified[].at >= generated.at` (or `generated` is absent); older verifications remain as history (`I204`) and leave the concept `unverified`:
 
-- **Unverified**: No `verified` block.
-- **Machine-confirmed**: `verified[].by` is an agent or tool identifier.
-- **Human-reviewed**: `verified[].by` starts with `human:<id>`.
+- **Unverified**: No current `verified` event.
+- **Machine-confirmed**: Current `verified` event(s) exist and none start with `human:`.
+- **Human-reviewed**: At least one current `verified` event has `by` starting with `human:`.
+
+In Flow bundles, curated `knowledge/**` and `product/**` hold Authority Rank 1, `research/**` holds Authority Rank 2, and working `specs/**` hold Authority Rank 3. Open working specs are capped at `machine-confirmed` and excluded from Knowledge Catalog pushes by default.
 
 ---
 
@@ -129,7 +134,7 @@ Trust levels are inferred from signals:
 
 Index files provide directory summaries so agents can explore bundles efficiently:
 
-- Root `index.md` must declare `okf_version: "0.2"` and `bundle: <slug>`.
+- Root `index.md` declares `okf_version: "0.3"`, `title`, `description`, and optional SPDX `license` (producers regenerating `index.md` preserve existing root frontmatter keys).
 - Subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `specs/index.md`, `specs/<flow_id>/chapters/index.md`) and `log.md` must omit YAML frontmatter (`# <Title>` followed by `* [Title](link.md) — <summary>`).
 - Concept and reserved Markdown bodies must avoid standalone `---` horizontal rules outside fenced code blocks so strict YAML frontmatter splitters never misparse body sections.
 - Lists child concepts with `title`, `description`, `type`, and `tags` and summarizes subdirectories.
@@ -152,34 +157,37 @@ The bundle changelog records updates grouped by ISO-8601 dates (newest first):
 
 ## 6. Attested Computations
 
-Concepts with `type: Attested Computation` declare sanctioned execution methods:
+Concepts with `type: Attested Computation` declare a sanctioned execution contract at the top level (§10):
 
 ```yaml
 ---
 type: Attested Computation
 title: Fiscal Revenue
-computation:
-  contract:
-    inputs:
-      year: { type: integer, required: true }
-    outputs:
-      revenue_usd: { type: numeric }
-  executor:
-    resource: references/scripts/revenue.py
-  attester:
-    resource: references/scripts/verify_receipt.py
+runtime: bigquery
+parameters:
+  - name: year
+    type: INT64
+    required: true
+computation: /knowledge/queries/fiscal_revenue.sql
+executor:
+  resource: /knowledge/scripts/run_bigquery.py
+  receipt: [job_id, query_sha256]
+attester:
+  resource: /knowledge/scripts/verify_receipt.py
 ---
 ```
+
+Either set top-level `computation:` to a bundle path or place **exactly one** fenced code block inside a `# Computation` (or `## Computation`) section (`W112`, `W126`). Without `attester`, outputs cannot be presented as attested (`I205`).
 
 ---
 
 ## 7. Conformance Checklist
 
-A bundle is fully conformant with OKF v0.2 when:
+A bundle is fully conformant with OKF v0.3 when:
 
-1. Root `index.md` exists and carries `okf_version: "0.2"`.
-2. Every non-reserved `.md` file starts with a valid YAML frontmatter block.
-3. Every frontmatter block contains a non-empty `type:` string.
-4. Reserved filenames (`index.md`, `log.md`) follow their defined structure.
-5. All markdown links resolve to valid destinations.
+1. Root `index.md` exists and carries `okf_version: "0.3"`, `title`, and `description`.
+2. Every frontmatter block parses as a YAML 1.2 Core Schema mapping (`E002`) with unique keys (`E007`).
+3. Nested `index.md` (`E004`) and `log.md` (`E006`) carry no frontmatter, and `log.md` uses `## YYYY-MM-DD` headings (`E005`).
+4. Every concept document declares a non-empty string `type:`.
+5. Bundle-root path fields begin with `/` and relative links/paths resolve inside the bundle root.
 6. Workflow state is stored in `state:`, never in `status:`.

@@ -1,12 +1,12 @@
 # Flow Validate (`/flow:validate`)
 
-Validate `.agents/bundles/`, `.agents/skills/`, `.agents/agents/`, and single-chapter or multi-chapter specs against `OKF v0.2`, present-tense hygiene, and the Flow state contract ([`state.md`](state.md)).
+Validate `.agents/bundles/`, `.agents/skills/`, `.agents/agents/`, and single-chapter or multi-chapter specs against `OKF v0.3`, present-tense hygiene, and the Flow state contract ([`state.md`](state.md)).
 
 ## Validation Checklist
 
 ### 1. Bundle Root, Policy & Reserved Files
 
-- `.agents/bundles/index.md` exists and declares `okf_version: "0.2"` and `bundle:`.
+- `.agents/bundles/index.md` exists and declares `okf_version: "0.3"`, `title:`, and `description:`.
 - `.agents/bundles/log.md`, `product/product.md`, `product/product-guidelines.md`, `product/tech-stack.md`, `knowledge/index.md`, and `knowledge/workflow.md` exist.
 - Subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `specs/<flow_id>/chapters/index.md`) and `log.md` carry **zero YAML frontmatter**.
 

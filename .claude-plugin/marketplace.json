@@ -1,8 +1,8 @@
 {
   "name": "flow-marketplace",
-  "description": "The Flow Framework Marketplace \u2014 spec-driven development tools, skills, and agents",
+  "description": "The Flow Framework Marketplace — spec-driven development tools, skills, and agents",
   "metadata": {
-    "description": "The Flow Framework Marketplace \u2014 spec-driven development tools, skills, and agents"
+    "description": "The Flow Framework Marketplace — spec-driven development tools, skills, and agents"
   },
   "owner": {
     "name": "cofin",
@@ -11,8 +11,8 @@
   "plugins": [
     {
       "name": "flow",
-      "description": "Unified toolkit for Spec-Driven Development with spec-first planning, TDD workflow, and OKF knowledge bundles.",
-      "version": "0.37.0",
+      "description": "Unified toolkit for Spec-Driven Development with OKF v0.3 knowledge bundles, TDD execution, and independent focused review.",
+      "version": "0.38.0",
       "source": "./",
       "author": {
         "name": "cofin"

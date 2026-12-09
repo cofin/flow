@@ -26,7 +26,7 @@ Confirm `[N/N files documented]` in `## 3. Documentation & OKF Knowledge Plan`, 
      1. *Hard to reverse* (changes storage schema, public wire protocol, cross-module interface, or core dependency),
      2. *Surprising without context* (a future engineer or isolated agent might try to "simplify" or undo it), and
      3. *Genuine trade-off* (two viable alternatives existed with real pros and cons).
-   - If all three hold, author `.agents/bundles/knowledge/decisions/adr-NNN-<slug>.md` in present tense with `Context`, `Decision`, `Alternatives Rejected`, `Consequences`, and OKF v0.2 `sources:` + `[^id]:` citations.
+   - If all three hold, author `.agents/bundles/knowledge/decisions/adr-NNN-<slug>.md` in present tense with `Context`, `Decision`, `Alternatives Rejected`, `Consequences`, and OKF v0.3 `sources:` + `[^id]:` citations.
 
 ## Phase 3: Mark Completed & Present Options
 

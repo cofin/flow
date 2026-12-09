@@ -125,6 +125,37 @@ export const COMMAND_HELP = {
   "catalog index": cmd("flow catalog index", "Index this workspace into the local DuckDB catalog.", [], "The local catalog database."),
   "catalog drift": cmd("flow catalog drift", "Report catalog entries that drifted from disk."),
   "catalog status": cmd("flow catalog status", "Show catalog status."),
+  "catalog validate": cmd("flow catalog validate [--strict]", "Validate .agents/bundles/ against Open Knowledge Format v0.3.", [
+    ["--strict", "Treat OKF warnings as exit-1 failures."],
+  ]),
+
+  "okf validate": cmd("flow okf validate [<bundle-dir>] [--strict] [--now <rfc3339>]", "Check an OKF v0.3 bundle for conformance, field shape, and Spec vs. Knowledge trust rules.", [
+    ["--strict", "Exit 1 when warnings are present."],
+    ["--now <rfc3339>", "Override current timestamp for stale_after checks."],
+  ]),
+  "okf scan": cmd("flow okf scan [<bundle-dir>] [--scope knowledge|product|research|spec] [--type <t>] [--tag <t>] [--grep <q>]", "List OKF v0.3 concepts with current-only trust tiers, scoped authority, and freshness.", [
+    ["--scope <s>", "Filter by bundle scope (knowledge, product, research, spec)."],
+    ["--type <t>", "Filter by concept type (case-insensitive)."],
+    ["--tag <t>", "Filter by tag (case-insensitive)."],
+    ["--grep <q>", "Filter concepts whose ID, frontmatter, or body contains text."],
+    ["--current", "Only current concepts (stable or draft)."],
+    ["--stale", "Only stale concepts."],
+    ["--deprecated", "Only deprecated concepts."],
+    ["--unverified", "Only unverified concepts."],
+    ["--now <rfc3339>", "Override current timestamp for staleness."],
+  ]),
+  "okf migrate": cmd("flow okf migrate [<bundle-dir>] [--dry-run] [--offset <tz>]", "Migrate an OKF v0.1/v0.2 bundle to OKF v0.3 using AST-preserving YAML edits.", [
+    ["--dry-run", "Report planned file updates without writing."],
+    ["--offset <tz>", "Default UTC offset appended to naive timestamps (default: Z)."],
+  ], "Root index.md, reserved index.md/log.md frontmatter, path fields, scalar tags, and naive timestamps."),
+  "okf kc": cmd("flow okf kc <init|push|pull> [<bundle-dir>] [--project <id>] [--location <loc>] [--entry-group <id>] [--dry-run]", "Zero-dependency Google Cloud Knowledge Catalog (Dataplex) OKF v0.3 sync.", [
+    ["--project <id>", "GCP project ID (fallback: catalog.yaml or gcloud config)."],
+    ["--location <loc>", "Dataplex location (fallback: catalog.yaml or global)."],
+    ["--entry-group <id>", "Dataplex EntryGroup ID (default: okf_bundle)."],
+    ["--manifest <path>", "Path to catalog.yaml manifest."],
+    ["--include-specs", "Include working specs/** during push (excluded by default)."],
+    ["--dry-run", "Preview Knowledge Catalog operations offline without writing."],
+  ], "init writes catalog.yaml and Dataplex types; push writes Dataplex entries; pull writes clean OKF v0.3 Markdown."),
 
   "review plan": cmd("flow review plan [--range <r>] [--spec <path>] [--mode auto|single|dual|committee|simplify] [--harness <h>]", "Choose reviewer seats and models for a change.", [
     ["--range <r>", "Git range (default HEAD~1..HEAD)."],

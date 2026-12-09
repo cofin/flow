@@ -268,8 +268,9 @@ def test_validate_agents_enforces_sandbox_policy_h1_headings_and_yaml_lists(tmp_
             "# Verification & Constraints\n\nVerify.\n\n# Output Contract\n\nOut.\n",
             encoding="utf-8",
         )
+        codex_ro = 'sandbox_mode = "read-only"\n' if is_ro else ""
         (codex_dir / f"{name}.toml").write_text(
-            f'name = "{name}"\ndescription = "Desc"\ndeveloper_instructions = "Follow."\n',
+            f'name = "{name}"\ndescription = "Desc"\n{codex_ro}developer_instructions = "Follow."\n',
             encoding="utf-8",
         )
 

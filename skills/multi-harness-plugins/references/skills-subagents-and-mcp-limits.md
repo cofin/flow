@@ -62,6 +62,21 @@ Each harness reads MCP server definitions from a distinct file and applies diffe
 - Keep plugin directory names (`<= 12` chars), server keys (`<= 12` chars), and tool names (`<= 30` chars) short so `mcp_<plugin>_<server>_<tool>` stays well under Cursor's `59`-character and Antigravity's `64`-character limits.
 - In Antigravity `mcp_config.json`, always put the bare executable name (`"command": "uv"` or `"command": "sh"`) in `command` and place `${PLUGIN_ROOT}/...` paths inside `args` or `cwd`.
 
+### 5. Cross-Harness Skill Display, Namespacing & Explicit Triggers
+
+Harnesses display and invoke plugin skills with distinct sigils and namespace prefixes:
+
+| Harness | UI Picker & Display | Explicit Plugin Skill Trigger | Notes |
+| --- | --- | --- | --- |
+| **Google Antigravity** | Bare `name` under plugin `displayName` card | **`/<skill>`** (e.g., `/flow-setup`; `/flow:flow-setup` on collision) | Progressive disclosure via `description` (`< 24,000` bytes) |
+| **Claude Code** | Always `<plugin>:<skill>` | **`/<plugin>:<skill>`** (e.g., `/flow:flow-setup`) | Supports `user-invocable` and `disable-model-invocation` |
+| **Codex CLI** | `$<plugin>:<skill>` in `/skills` & `$` picker | **`$<plugin>:<skill>`** (e.g., `$flow:flow-setup`) | `$` sigil only; `/` is reserved for built-in CLI commands |
+| **Cursor** | Bare `/<skill>` with plugin badge | **`/<skill>`** (e.g., `/flow-setup`) | `/` picker invokes skills; `@` is for files/rules, not skills |
+| **OpenCode V2** | Registered `{ id, name }` (`ctx.skill.transform`) | Native `skill` tool (or `/<skill>` via `ctx.command.transform`) | Auto-triggered by `description` |
+| **VS Code / Copilot** | Always `<plugin>:<skill>` in Chat `/` picker | **`/<plugin>:<skill>`** (e.g., `/flow:flow-setup`) | Supports `user-invocable` and `disable-model-invocation` |
+
+Never emit unregistered `/<plugin>:<verb>` slash commands; map every prompt to a real registered skill name via `sidecars/studio/core/harness-skills.mjs`.
+
 ## Progressive-Disclosure Skill Rules (`SKILL.md`)
 
 1. **`24,000`-Byte (`24 KB`) Hard Cap**:
@@ -97,7 +112,7 @@ disallowedTools:
   - **Google Antigravity**: Does not enforce `readonly` or `disallowedTools` in custom agent frontmatter; omitting `tools` keeps the default set, so read-only rules are prompt-enforced unless paired with an explicit `tools` allowlist.
   - **VS Code**: Ignores `disallowedTools`; requires an explicit `tools` allowlist for hard write blocking.
   - **Cursor**: Plugin subagents ignore `readonly: true` (`permissionMode: readonly` blocks MCP tools where enforced).
-  - **Codex CLI**: Parses `sandbox_mode` in `.codex/agents/*.toml` without overriding the parent session sandbox; omit `sandbox_mode` and rely on `developer_instructions` plus parent session settings.
+  - **Codex CLI**: Declares `sandbox_mode = "read-only"` in `.codex/agents/*.toml` for read-only subagents alongside `developer_instructions`.
 
 - **Top-Level H1 (`# `) Headings**: Antigravity splits subagent bodies only on H1 (`# Header`) lines, while `##` headings collapse into one fallback block. Use `# Role & Identity`, `# Responsibilities`, `# Verification & Constraints`, and `# Output Contract`, with `###` subsections.
 - **`mainAgent: false` + `subagent: true`**: Keeps specialized reviewers and executors out of the primary top-level agent dropdown while keeping them invokable via `invoke_subagent` and `run_workflow`.
@@ -105,7 +120,7 @@ disallowedTools:
 - **YAML List `tools` / `disallowedTools`**: Never use comma-separated strings (`tools: Read, Grep`), which fail YAML list parsing in Antigravity. Omit `tools:` in universal `agents/*.md` files so Claude Code and Cursor inherit parent tools. On Google Antigravity, pass `type_name="self"` with the on-disk `agents/<role>.md` path so write and shell tools stay available.
 - **Valid `model` Values & Dynamic Call-Site Routing**: Keep `model: inherit` in universal `agents/*.md` frontmatter. Resolve live `(model, effort)` routes and materialized profiles via `flow models` (`bin/flow.mjs`, with `sidecars/studio/flow-cli.mjs` kept as a JSON wrapper, [`orchestration.md`](../../flow/references/orchestration.md)).
   - **Strongest Model vs. Execution Workers**: Planning, spec review, trade-off committees, and bug diagnosis require the `strong` model role (stamping `planning_quality: degraded` on fallback). Implementation tasks with compact briefs route to `standard` or `fast`, while narrow reads route to `light` or `flow`.
-  - **Ephemeral Profile Materialization**: `flow models materialize --ws <ws> --harness <h>` writes gitignored native role profiles (`.claude/agents/flow-model-*`, `.codex/agents/flow-model-*.toml`, `.cursor/agents/flow-model-*.md`, `.github/agents/flow-model-*.agent.md`, and `.agents/runtime-profiles/flow-model-<role>/agent.json`). Keep `<= 4` workers per parallel step when dispatching from the Coordinator.
+  - **Ephemeral Profile Materialization**: `flow models materialize --ws <ws> --harness <h>` writes gitignored native role profiles (`.agents/agents/flow-model-*.md`, `.claude/agents/flow-model-*.md`, `.codex/agents/flow-model-*.toml`, `.cursor/agents/flow-model-*.md`, and `.github/agents/flow-model-*.agent.md`). Keep `<= 4` workers per parallel step when dispatching from the Coordinator.
 
 ## Google Antigravity `run_workflow` Script Rules
 

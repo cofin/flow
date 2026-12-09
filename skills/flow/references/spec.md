@@ -1,7 +1,7 @@
 # Flow Spec (`/flow:spec`, `/flow:plan`)
 
 Design a decision-complete **Feature Spec** (`.agents/bundles/specs/<flow_id>/spec.md`) scaled to change size (`Small`, `Medium`, `Large`) without dropping engineering or doc scope.
-Validate OKF v0.2 compliance right after writing, run independent review (`1` combined reviewer for `<= 4` chapters), and decide on each finding (`ADOPT` / `CONTEST` / `ESCALATE`) before stamping `status: stable` and `plan_commit: <HEAD_SHA>`.
+Validate OKF v0.3 compliance right after writing, run independent review (`1` combined reviewer for `<= 4` chapters), and decide on each finding (`ADOPT` / `CONTEST` / `ESCALATE`) before stamping `status: stable` and `plan_commit: <HEAD_SHA>`.
 
 Use [`interaction.md`](interaction.md) for open decisions, [`state.md`](state.md) and [`../../../templates/agent/plan-schema-card.md`](../../../templates/agent/plan-schema-card.md) for schemas, and [`../../multi-harness-plugins/references/skills-subagents-and-mcp-limits.md`](../../multi-harness-plugins/references/skills-subagents-and-mcp-limits.md) for model routing and `run_workflow` rules.
 **No Production Code Rule**: Planning writes only under `.agents/bundles/` (or the primary checkout's `.agents/bundles/` inside `local-only` git worktrees); never edit application source code during `/flow:spec`.

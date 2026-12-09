@@ -38,6 +38,7 @@ import { SpecCloseout } from "../sidecars/studio/spec/spec-closeout.mjs";
 import { SpecEngine } from "../sidecars/studio/spec/spec-engine.mjs";
 import { TaskPlanner } from "../sidecars/studio/spec/task-planner.mjs";
 import { WorkspaceSync } from "../sidecars/studio/spec/workspace-sync.mjs";
+import { executeOkfCli } from "./flow-okf.mjs";
 import { renderCommandHelp } from "./flow-help.mjs";
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -51,7 +52,8 @@ Usage:
   flow spec <list|status|sync|dag|init|import|preflight|claim|complete|phase|pull|pr|share|feedback|closeout|release-claim> [...]
   flow tasks plan --flow <id> [--chapter <ch>] [--briefs] [--workers <n>] [--json]
   flow setup <audit|apply|migrate|compact> [--migrate-specs] [--compact-specs] [--policy shared|local-only] [--json]
-  flow catalog <search|index|drift|status|lint|scan|correct> [...]
+  flow okf <validate|scan|migrate|kc> [...]
+  flow catalog <search|index|drift|status|lint|scan|correct|validate> [...]
   flow review plan [--range <r>] [--spec <p>] [--mode auto|single|dual|committee|simplify] [--json]
   flow models <inspect|route|materialize> [...]
   flow agent <list|inspect|send|start> [...]
@@ -99,6 +101,12 @@ const BOOLEAN_FLAGS = new Set([
   "worker",
   "finish",
   "clear",
+  "strict",
+  "include-specs",
+  "current",
+  "stale",
+  "deprecated",
+  "unverified",
 ]);
 
 /**
@@ -173,6 +181,9 @@ export function formatFlowText(commandKey, result) {
       lines.push(`Other branches: ${result.branch_specs.filter((b) => !b.on_current_branch).length} spec(s)`);
     }
     return lines.join("\n");
+  }
+  if (commandKey === "okf" && result && typeof result.__text === "string") {
+    return result.__text;
   }
   return JSON.stringify(result, null, 2);
 }
@@ -565,8 +576,31 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
     throw new Error(`Unknown setup action: ${action}`);
   }
 
+  if (group === "okf") {
+    const subArgv = argv.slice(1);
+    const res = await executeOkfCli(subArgv, { cwd: ws, env });
+    return {
+      commandKey: "okf",
+      data: wantJson ? res.data : { __text: res.text, ...((typeof res.data === "object" && res.data) || {}) },
+      json: wantJson,
+      exitCode: res.exitCode,
+    };
+  }
+
   if (group === "catalog") {
     const engine = new SpecEngine({ workspacePath: ws, env });
+    if (action === "validate") {
+      const res = await executeOkfCli(["validate", engine.bundleDir, ...(globalOpts.strict ? ["--strict"] : []), ...(wantJson ? ["--json"] : [])], {
+        cwd: ws,
+        env,
+      });
+      return {
+        commandKey: "okf",
+        data: wantJson ? res.data : { __text: res.text },
+        json: wantJson,
+        exitCode: res.exitCode,
+      };
+    }
     if (action === "lint" || action === "scan" || action === "correct") {
       const graph = BundleGraph.load(engine.bundleDir, { workspaceRoot: ws });
       if (action === "correct") {
@@ -829,12 +863,15 @@ if (isEntrypoint) {
     process.exit(dispatchHealthCli(rawArgv));
   }
   executeFlowCommand(rawArgv)
-    .then(({ commandKey, data, json }) => {
+    .then(({ commandKey, data, json, exitCode }) => {
       if (json) {
         process.stdout.write(`${JSON.stringify(data, null, 2)}\n`);
       } else {
         const rendered = formatFlowText(commandKey, data);
         process.stdout.write(rendered.endsWith("\n") ? rendered : `${rendered}\n`);
+      }
+      if (typeof exitCode === "number" && exitCode !== 0) {
+        process.exitCode = exitCode;
       }
     })
     .catch((err) => {

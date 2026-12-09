@@ -1,4 +1,4 @@
-"""Domain value models for the derived local DuckDB knowledge catalog."""
+"""Domain value models for the derived local DuckDB / SQLite knowledge catalog."""
 
 from __future__ import annotations
 
@@ -54,7 +54,7 @@ class CatalogLinkEdge(msgspec.Struct, frozen=True, gc=False):
 
 
 class CatalogEntry(msgspec.Struct, frozen=True, gc=False):
-    """Normalized OKF bundle or specification entry stored in DuckDB."""
+    """Normalized OKF v0.3 bundle or specification entry stored in DuckDB or SQLite."""
 
     entry_id: str
     workspace_id: str
@@ -75,10 +75,12 @@ class CatalogEntry(msgspec.Struct, frozen=True, gc=False):
     content_sha256: str
     mtime_ms: int
     file_size: int
+    scope: str = "knowledge"
+    authority_rank: int = 1
 
 
 class CatalogSearchHit(msgspec.Struct, frozen=True, gc=False):
-    """Ranked search or reverse-provenance hit projected from DuckDB."""
+    """Ranked search or reverse-provenance hit projected from the catalog."""
 
     entry_id: str
     workspace_id: str
@@ -91,6 +93,8 @@ class CatalogSearchHit(msgspec.Struct, frozen=True, gc=False):
     truth_block: str | None = None
     status: str = "draft"
     state: str | None = None
+    scope: str = "knowledge"
+    authority_rank: int = 1
     bm25_score: float | None = None
     semantic_score: float | None = None
     rrf_score: float = 0.0
@@ -113,11 +117,12 @@ class CatalogFacetBucket(msgspec.Struct, frozen=True, gc=False):
 
 
 class CatalogFacets(msgspec.Struct, frozen=True, gc=False):
-    """Aggregated facet counts across indexed workspaces, concept types, and trust tiers."""
+    """Aggregated facet counts across indexed workspaces, concept types, trust tiers, and scopes."""
 
     workspaces: tuple[CatalogFacetBucket, ...]
     concept_types: tuple[CatalogFacetBucket, ...]
     trust_tiers: tuple[CatalogFacetBucket, ...]
+    scopes: tuple[CatalogFacetBucket, ...] = ()
 
 
 class CatalogDriftIssue(msgspec.Struct, frozen=True, gc=False):
@@ -151,10 +156,11 @@ class CatalogIndexStats(msgspec.Struct, frozen=True, gc=False):
     embedding_dim: int
     fts_enabled: bool
     vss_enabled: bool
+    backend: str = "duckdb"
 
 
 class CatalogStatus(msgspec.Struct, frozen=True, gc=False):
-    """Health and capability summary for the local DuckDB catalog."""
+    """Health and capability summary for the local DuckDB or SQLite catalog."""
 
     db_path: str
     exists: bool
@@ -165,3 +171,4 @@ class CatalogStatus(msgspec.Struct, frozen=True, gc=False):
     embedding_dim: int
     fts_enabled: bool
     vss_enabled: bool
+    backend: str = "duckdb"

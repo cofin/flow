@@ -61,11 +61,14 @@ if (-not [string]::IsNullOrWhiteSpace($StdinPayload)) {
 
     if ($Harness -match '^(agy|antigravity)$') {
         $trMatch = [regex]::Match($StdinPayload, '"terminationReason"\s*:\s*"([^"]*)"')
-        if ($trMatch.Success -and $trMatch.Groups[1].Value -ne "" -and $trMatch.Groups[1].Value -ne "model_stop") {
+        if ($trMatch.Success -and $trMatch.Groups[1].Value -ne "" -and $trMatch.Groups[1].Value -notin @("NO_TOOL_CALL", "model_stop")) {
             Emit-Allow
         }
         $errMatch = [regex]::Match($StdinPayload, '"error"\s*:\s*"([^"]+)"')
         if ($errMatch.Success) {
+            Emit-Allow
+        }
+        if ([regex]::IsMatch($StdinPayload, '"continuationActive"\s*:\s*true')) {
             Emit-Allow
         }
         $execMatch = [regex]::Match($StdinPayload, '"executionNum"\s*:\s*(\d+)')

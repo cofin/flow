@@ -3,9 +3,9 @@
  *
  * Registers:
  *   1. `AbovePrompt` compact task progress band
- *   2. `SidePane` Studio companion view (active tasks and open review notes)
+ *   2. `Pane` Studio companion view (active tasks and open review notes) + `/flow-pane` open command
  *   3. `tool.call` (`Agent`) interceptor that materializes `.claude/agents/flow-model-*.md`,
- *      routes `subagent_type` to the matching model role, and attaches task briefs.
+ *      sets `model` (without clobbering named Flow `subagent_type` values), and attaches task briefs.
  */
 
 import path from "node:path";
@@ -47,7 +47,7 @@ export function buildModSummary(workspaceRoot) {
     const engine = new SpecEngine(workspaceRoot);
     const { specs, next_runnable } = engine.status();
     const active = specs.find((s) => s.state === "active" || s.state === "in_progress") || specs[0];
-    if (!active) return { hasSpec: false, line: "Flow: ready (/flow:setup to initialize)" };
+    if (!active) return { hasSpec: false, line: "Flow: ready (/flow:flow-setup to initialize)" };
     const counts = active.task_counts || { completed: 0, total: 0 };
     const nextCount = next_runnable?.ready_tasks?.length || 0;
     return {
@@ -72,6 +72,7 @@ export function buildModSummary(workspaceRoot) {
  * @param {{ workspaceRoot?: string }} [options]
  */
 export const register = (on, options = {}) => {
+  process.env.FLOW_MOD_LOADED = "1";
   const workspace = path.resolve(options.workspaceRoot || process.env.CLAUDE_PROJECT_DIR || process.cwd());
   const catalog = new DynamicModelCatalog({ projectRoot: workspace });
   const decisionEngine = new DecisionEngine();
@@ -89,8 +90,12 @@ export const register = (on, options = {}) => {
       const evalRes = await decisionEngine.evaluate({ taskKind, risk });
       const route = router.select(candidates, { taskKind, risk, complexity: evalRes.complexity_rubric });
 
-      if (route.role && !origType.includes(":")) {
-        input.subagent_type = `flow-model-${route.role}`;
+      if (route.role) {
+        if (!origType || origType === "general-purpose") {
+          input.subagent_type = `flow-model-${route.role}`;
+        } else if (route.model && !input.model) {
+          input.model = route.model;
+        }
       }
 
       if (!prompt.includes("TASK BRIEF") && (taskKind === "implementation" || taskKind === "semantic_validation")) {
@@ -131,18 +136,26 @@ export const register = (on, options = {}) => {
       return Box({ paddingX: 1 }, Text({ dimColor: !summary.hasSpec }, summary.line));
     });
 
-    on("ui.render", { component: "SidePane" }, ($, e) => {
+    on("ui.render", { component: "Pane" }, ($, e) => {
       const ui = $.ui?.resolve ? $.ui.resolve(e) : {};
       const Box = ui.Box || ((props) => props);
       const Text = ui.Text || ((props) => props);
       const summary = buildModSummary(workspace);
-      const rows = [Text({ bold: true }, `Flow Studio — ${summary.flowId || "No Active Spec"}`)];
-      rows.push(Text({}, summary.line));
+      const rows = [Text({ bold: true, children: [`Flow Studio — ${summary.flowId || "No Active Spec"}`] })];
+      rows.push(Text({ children: [summary.line] }));
       for (const rt of summary.nextTasks || []) {
-        rows.push(Text({}, `• ${rt.id}: ${rt.title}`));
+        rows.push(Text({ children: [`• ${rt.id}: ${rt.title}`] }));
       }
-      return Box({ flexDirection: "column", padding: 1 }, ...rows);
+      return Box({ flexDirection: "column", padding: 1, children: rows }, ...rows);
     });
+
+    try {
+      on("command", { name: "flow-pane" }, async ($) => {
+        if ($.ui?.open) await $.ui.open("Pane");
+      });
+    } catch {
+      // Optional on older Mod SDK builds without command registration.
+    }
   }
 };
 

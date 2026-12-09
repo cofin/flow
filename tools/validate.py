@@ -1,4 +1,4 @@
-"""Validate multi-harness manifests, hooks, subagents, skills, workflows, and OKF v0.2 bundles."""
+"""Validate multi-harness manifests, hooks, subagents, skills, workflows, and OKF v0.3 bundles."""
 
 from __future__ import annotations
 
@@ -259,11 +259,13 @@ ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
         "keywords",
         "license",
         "logo",
+        "mcpServers",
         "name",
         "repository",
+        "rules",
+        "sidecars",
         "skills",
-        "source",
-        "sourcePath",
+        "subagents",
         "suggestedPrompts",
         "version",
     }
@@ -272,7 +274,6 @@ ALLOWED_ANTIGRAVITY_PLUGIN_KEYS: frozenset[str] = frozenset(
 ALLOWED_SIDECAR_SANDBOX_BOOL_KEYS: frozenset[str] = frozenset(
     {
         "disable_sandbox",
-        "allow_full_network",
         "allow_unrestricted_network",
         "allow_unrestricted_rpcs",
     }
@@ -348,7 +349,8 @@ _FOOTNOTE_DEF_PATTERN = re.compile(r"^\[\^([A-Za-z0-9_-]+)\]:\s+.+$", re.MULTILI
 _TRUTH_START_PATTERN = re.compile(r"<!--\s*truth:\s*start\s*-->")
 _TRUTH_END_PATTERN = re.compile(r"<!--\s*truth:\s*end\s*-->")
 _BODY_HR_PATTERN = re.compile(r"^[ \t]*---[ \t]*$", re.MULTILINE)
-_ISO_UTC_OFFSET_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+_ISO_UTC_OFFSET_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[Zz]|[+-]\d{2}:\d{2})$")
+_ISO_DATE_ONLY_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CATALOG_SCOPE_SHORTHAND_PATTERN = re.compile(r"^(?:kb|entryGroup)\.[a-zA-Z0-9_-]+\.[a-zA-Z0-9_-]+\.[@a-zA-Z0-9_-]+$")
 _CATALOG_SCOPE_CANONICAL_PATTERN = re.compile(
     r"^projects/[a-zA-Z0-9_-]+/locations/[a-zA-Z0-9_-]+/entryGroups/[@a-zA-Z0-9_-]+$"
@@ -419,6 +421,12 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
             continue
         loaded[rel_path] = data
 
+    expected_license = pyproject_data.get("project", {}).get("license")
+    if isinstance(expected_license, dict):
+        expected_license = expected_license.get("text")
+    if expected_license is not None and str(expected_license) != "Apache-2.0":
+        errors.append(f"pyproject.toml: license {expected_license!r} must be 'Apache-2.0'")
+
     for rel_path in (
         "package.json",
         "plugin.json",
@@ -427,10 +435,13 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
         ".cursor-plugin/plugin.json",
     ):
         data = loaded.get(rel_path)
-        if data is not None and data.get("version") != expected_version:
-            errors.append(
-                f"{rel_path}: version {data.get('version')!r} does not match pyproject.toml {expected_version!r}"
-            )
+        if data is not None:
+            if data.get("version") != expected_version:
+                errors.append(
+                    f"{rel_path}: version {data.get('version')!r} does not match pyproject.toml {expected_version!r}"
+                )
+            if "license" in data and data.get("license") != "Apache-2.0":
+                errors.append(f"{rel_path}: license {data.get('license')!r} must be 'Apache-2.0'")
 
     claude_mp = loaded.get(".claude-plugin/marketplace.json")
     if claude_mp is not None:
@@ -475,8 +486,8 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
         errors.append(".claude-plugin/plugin.json: hooks must be './hooks/hooks-claude.json'")
 
     codex_plugin = loaded.get(".codex-plugin/plugin.json")
-    if codex_plugin is not None and codex_plugin.get("hooks") != "./hooks/hooks-claude.json":
-        errors.append(".codex-plugin/plugin.json: hooks must be './hooks/hooks-claude.json'")
+    if codex_plugin is not None and codex_plugin.get("hooks") != "./hooks/hooks-codex.json":
+        errors.append(".codex-plugin/plugin.json: hooks must be './hooks/hooks-codex.json'")
 
     cursor_plugin = loaded.get(".cursor-plugin/plugin.json")
     if cursor_plugin is not None:
@@ -604,6 +615,16 @@ def validate_manifests(repo_root: Path = REPO_ROOT) -> list[str]:
                 mod_data = json.loads(mod_manifest.read_text(encoding="utf-8"))
                 if not str(mod_data.get("name", "")).strip():
                     errors.append("mods/claude-flow/.claude-plugin/plugin.json: missing name")
+                if "version" in mod_data and mod_data.get("version") != expected_version:
+                    errors.append(
+                        f"mods/claude-flow/.claude-plugin/plugin.json: version {mod_data.get('version')!r} "
+                        f"does not match pyproject.toml {expected_version!r}"
+                    )
+                if "license" in mod_data and mod_data.get("license") != "Apache-2.0":
+                    errors.append(
+                        f"mods/claude-flow/.claude-plugin/plugin.json: license {mod_data.get('license')!r} "
+                        "must be 'Apache-2.0'"
+                    )
             except json.JSONDecodeError as exc:
                 errors.append(f"mods/claude-flow/.claude-plugin/plugin.json: invalid JSON ({exc})")
         mod_hooks = claude_mod_dir / "hooks" / "hooks.json"
@@ -715,10 +736,6 @@ def validate_hooks(repo_root: Path = REPO_ROOT) -> list[str]:
             handlers = session_start[0].get("hooks", [])
             if not isinstance(handlers, list) or not handlers:
                 errors.append("hooks/hooks-claude.json: SessionStart[0].hooks must be a non-empty list")
-            else:
-                cmd_windows = str(handlers[0].get("commandWindows", ""))
-                if "session-start.ps1" not in cmd_windows:
-                    errors.append("hooks/hooks-claude.json: SessionStart handler must include commandWindows")
         stop_entries = claude_hooks.get("hooks", {}).get("Stop")
         if not isinstance(stop_entries, list) or not stop_entries or "matcher" not in stop_entries[0]:
             errors.append("hooks/hooks-claude.json: Stop must use nested matcher format")
@@ -726,10 +743,6 @@ def validate_hooks(repo_root: Path = REPO_ROOT) -> list[str]:
             stop_handlers = stop_entries[0].get("hooks", [])
             if not isinstance(stop_handlers, list) or not stop_handlers:
                 errors.append("hooks/hooks-claude.json: Stop[0].hooks must be a non-empty list")
-            else:
-                stop_win = str(stop_handlers[0].get("commandWindows", ""))
-                if "stop-check.ps1" not in stop_win:
-                    errors.append("hooks/hooks-claude.json: Stop handler must include commandWindows")
         for ev_name, ev_entries in claude_hooks.get("hooks", {}).items():
             if not isinstance(ev_entries, list):
                 continue
@@ -739,21 +752,51 @@ def validate_hooks(repo_root: Path = REPO_ROOT) -> list[str]:
                 for handler in entry_item.get("hooks", []):
                     if not isinstance(handler, dict):
                         continue
-                    win_cmd = str(handler.get("commandWindows", ""))
-                    if "${CLAUDE_PLUGIN_ROOT:-" in win_cmd or "${PLUGIN_ROOT:-" in win_cmd:
-                        errors.append(
-                            f"hooks/hooks-claude.json: {ev_name} commandWindows must use exact"
-                            " '${CLAUDE_PLUGIN_ROOT}' token without shell fallback syntax"
-                        )
-                    ps_cmd = str(handler.get("powershell", ""))
-                    if win_cmd and not ps_cmd:
-                        errors.append(
-                            f"hooks/hooks-claude.json: {ev_name} handler with commandWindows must declare"
-                            " sibling 'powershell' key for VS Code compatibility"
-                        )
+                    for non_claude_key in ("commandWindows", "powershell"):
+                        if non_claude_key in handler:
+                            errors.append(
+                                f"hooks/hooks-claude.json: {ev_name} handler must not contain "
+                                f"non-Claude key {non_claude_key!r} (move to hooks/hooks-codex.json)"
+                            )
         post_tool_entries = claude_hooks.get("hooks", {}).get("PostToolUse", [])
         if isinstance(post_tool_entries, list) and any(item.get("matcher") == "*" for item in post_tool_entries):
             errors.append("hooks/hooks-claude.json: wildcard PostToolUse matcher '*' is forbidden due to tool latency")
+
+    codex_hooks_path = repo_root / "hooks" / "hooks-codex.json"
+    if codex_hooks_path.is_file():
+        codex_hooks = json.loads(codex_hooks_path.read_text(encoding="utf-8"))
+        for ev_name in ("SessionStart", "Stop"):
+            ev_list = codex_hooks.get("hooks", {}).get(ev_name)
+            if not isinstance(ev_list, list) or not ev_list or "matcher" not in ev_list[0]:
+                errors.append(f"hooks/hooks-codex.json: {ev_name} must use nested matcher format")
+                continue
+            handlers = ev_list[0].get("hooks", [])
+            if not isinstance(handlers, list) or not handlers:
+                errors.append(f"hooks/hooks-codex.json: {ev_name}[0].hooks must be a non-empty list")
+            else:
+                expected_ps1 = "session-start.ps1" if ev_name == "SessionStart" else "stop-check.ps1"
+                if expected_ps1 not in str(handlers[0].get("commandWindows", "")):
+                    errors.append(f"hooks/hooks-codex.json: {ev_name} handler must include commandWindows")
+        for ev_name, ev_entries in codex_hooks.get("hooks", {}).items():
+            if not isinstance(ev_entries, list):
+                continue
+            for entry_item in ev_entries:
+                if not isinstance(entry_item, dict):
+                    continue
+                for handler in entry_item.get("hooks", []):
+                    if not isinstance(handler, dict):
+                        continue
+                    win_cmd = str(handler.get("commandWindows", ""))
+                    if "${CODEX_PLUGIN_ROOT:-" in win_cmd or "${PLUGIN_ROOT:-" in win_cmd:
+                        errors.append(
+                            f"hooks/hooks-codex.json: {ev_name} commandWindows must use exact"
+                            " '${CODEX_PLUGIN_ROOT}' token without shell fallback syntax"
+                        )
+                    if "powershell" in handler:
+                        errors.append(f"hooks/hooks-codex.json: {ev_name} handler must not declare 'powershell'")
+        codex_post_tool = codex_hooks.get("hooks", {}).get("PostToolUse", [])
+        if isinstance(codex_post_tool, list) and any(item.get("matcher") == "*" for item in codex_post_tool):
+            errors.append("hooks/hooks-codex.json: wildcard PostToolUse matcher '*' is forbidden due to tool latency")
 
     cursor_hooks_path = repo_root / "hooks" / "hooks-cursor.json"
     if not cursor_hooks_path.is_file():
@@ -889,10 +932,8 @@ def validate_agents(repo_root: Path = REPO_ROOT) -> list[str]:
             errors.append(f".codex/agents/{name}.toml: name must be {name!r}")
         if not str(toml_data.get("developer_instructions", "")).strip():
             errors.append(f".codex/agents/{name}.toml: missing developer_instructions")
-        if "sandbox_mode" in toml_data:
-            errors.append(
-                f".codex/agents/{name}.toml: remove no-op sandbox_mode key; Codex CLI inherits parent session sandbox"
-            )
+        if name in READONLY_AGENTS and toml_data.get("sandbox_mode") != "read-only":
+            errors.append(f".codex/agents/{name}.toml: read-only agent must declare sandbox_mode = 'read-only'")
 
     return errors
 
@@ -1247,13 +1288,17 @@ def validate_okf_bundle(
         return [*errors, f"{bundle_dir}: missing root index.md"]
 
     root_fm, _ = _split_frontmatter(root_index.read_text(encoding="utf-8"))
+    okf_ver = "0.3"
     if root_fm is None:
         errors.append(f"{root_index}: missing YAML frontmatter")
     else:
-        if str(root_fm.get("okf_version", "")) != "0.2":
-            errors.append(f"{root_index}: okf_version must be '0.2'")
-        if not has_catalog_yaml and not str(root_fm.get("bundle", "")).strip():
-            errors.append(f"{root_index}: missing 'bundle' key in root index.md")
+        okf_ver = str(root_fm.get("okf_version", ""))
+        if okf_ver not in ("0.2", "0.3"):
+            errors.append(f"{root_index}: okf_version must be '0.3' (or '0.2' legacy)")
+        elif okf_ver == "0.2" and warnings_out is not None:
+            warnings_out.append(f"{root_index}: okf_version '0.2' can be upgraded to '0.3' via 'flow okf migrate'")
+        if not has_catalog_yaml and not str(root_fm.get("bundle") or root_fm.get("title") or "").strip():
+            errors.append(f"{root_index}: missing 'title' or 'bundle' key in root index.md")
 
     scan_paths: list[Path]
     if target_flow is not None:
@@ -1280,11 +1325,20 @@ def validate_okf_bundle(
         if md_path.name in ("index.md", "log.md", "planner-notes.md"):
             if md_path.name in ("index.md", "log.md") and fm is not None:
                 errors.append(f"{rel}: {md_path.name} must not contain YAML frontmatter")
+            if md_path.name == "log.md" and okf_ver == "0.3":
+                for line_no, raw_ln in enumerate(text.splitlines(), start=1):
+                    if raw_ln.startswith("## "):
+                        date_h = raw_ln[3:].strip()
+                        if not _ISO_DATE_ONLY_PATTERN.match(date_h):
+                            errors.append(f"{rel}:{line_no}: log.md date heading {date_h!r} must be YYYY-MM-DD")
             continue
 
         if fm is None:
             errors.append(f"{rel}: missing YAML frontmatter")
             continue
+        dup_keys = fm.pop("__duplicate_keys__", None)
+        if isinstance(dup_keys, list) and dup_keys:
+            errors.append(f"{rel}: duplicate YAML frontmatter key(s): {dup_keys}")
 
         is_excluded = _is_catalog_excluded(md_path, bundle_dir, effective_project, fm, kc_excludes)
         errors.extend(
@@ -1880,13 +1934,36 @@ def _validate_concept_frontmatter_and_truth(
                 "workflow execution state belongs in 'state')"
             )
 
+    if "superseded_by" in fm and fm["superseded_by"] is not None:
+        sup_val = str(fm.get("superseded_by", "")).strip()
+        if sup_val and str(fm.get("status", "")).strip() != "deprecated":
+            errors.append(f"{rel}: superseded_by {sup_val!r} is valid only when status is 'deprecated'")
+
     if "stale_after" in fm and fm["stale_after"] is not None:
         stale_val = str(fm.get("stale_after", "")).strip()
-        if stale_val and not _ISO_UTC_OFFSET_PATTERN.match(stale_val):
+        valid_stale = bool(_ISO_UTC_OFFSET_PATTERN.match(stale_val)) or (
+            not check_overview_budget and bool(_ISO_DATE_ONLY_PATTERN.match(stale_val))
+        )
+        if stale_val and not valid_stale:
             errors.append(
-                f"{rel}: stale_after {stale_val!r} must use full ISO-8601 timestamp with UTC offset "
-                "(YYYY-MM-DDTHH:MM:SSZ or ±HH:MM)"
+                f"{rel}: stale_after {stale_val!r} must use RFC 3339 date-time with UTC offset "
+                "(YYYY-MM-DDTHH:MM:SSZ or ±HH:MM, or YYYY-MM-DD when Knowledge Catalog export is off)"
             )
+
+    if "verified" in fm and fm["verified"] is not None:
+        raw_verified = fm["verified"]
+        ver_items = raw_verified if isinstance(raw_verified, list) else [raw_verified]
+        for idx, ver_ev in enumerate(ver_items):
+            if (
+                not isinstance(ver_ev, dict)
+                or not str(ver_ev.get("by", "")).strip()
+                or not str(ver_ev.get("at", "")).strip()
+            ):
+                errors.append(f"{rel}: verified[{idx}] must declare non-empty 'by' and 'at'")
+            else:
+                at_val = str(ver_ev.get("at", "")).strip()
+                if not (_ISO_UTC_OFFSET_PATTERN.match(at_val) or _ISO_DATE_ONLY_PATTERN.match(at_val)):
+                    errors.append(f"{rel}: verified[{idx}].at {at_val!r} must use RFC 3339 timestamp")
 
     if "contributors" in fm and isinstance(fm["contributors"], list):
         for entry in fm["contributors"]:
@@ -2763,6 +2840,7 @@ def _parse_scalar(val: str) -> Any:
 def _parse_simple_yaml(raw_yaml: str) -> dict[str, Any]:
     """Parse YAML frontmatter mappings, lists of scalars, and lists of mappings using stdlib."""
     result: dict[str, Any] = {}
+    duplicates: list[str] = []
     current_key: str | None = None
     current_list: list[Any] | None = None
     current_dict_item: dict[str, Any] | None = None
@@ -2778,6 +2856,8 @@ def _parse_simple_yaml(raw_yaml: str) -> dict[str, Any]:
             current_list = None
             key, val_part = line.split(":", 1)
             current_key = key.strip()
+            if current_key in result and current_key not in duplicates:
+                duplicates.append(current_key)
             val_str = val_part.strip()
             if val_str:
                 result[current_key] = _parse_scalar(val_str)
@@ -2807,6 +2887,8 @@ def _parse_simple_yaml(raw_yaml: str) -> dict[str, Any]:
             k, v = line.split(":", 1)
             existing[k.strip()] = _parse_scalar(v)
 
+    if duplicates:
+        result["__duplicate_keys__"] = duplicates
     return result
 
 

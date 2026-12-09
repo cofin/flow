@@ -21,7 +21,9 @@ import {
   workspaceRuntimeId,
 } from "./core/fs-io.mjs";
 import { extractTruthBlock, parseFrontmatter } from "./core/frontmatter.mjs";
+import { formatFlowOperationPrompt } from "./core/harness-skills.mjs";
 import { resolveWorktreeContext } from "./core/worktree.mjs";
+import { asOkfTags, evaluateTrust } from "./knowledge/okf-v03.mjs";
 import { SpecActivity } from "./spec/spec-activity.mjs";
 import { SpecFeedbackStore } from "./spec/feedback.mjs";
 import { SpecEngine } from "./spec/spec-engine.mjs";
@@ -133,6 +135,11 @@ export class BundleSnapshotBuilder {
         chapters.find((c) => c.state !== "completed") ||
         null;
 
+      const specTrust = evaluateTrust(
+        { status: spec.status, state: spec.state, verified: spec.verified || null, generated: spec.generated || null },
+        { relToBundle: `specs/${spec.flow_id}/spec.md` },
+      );
+
       return {
         flowId: spec.flow_id,
         title: spec.title,
@@ -140,6 +147,9 @@ export class BundleSnapshotBuilder {
         description: spec.description,
         state: spec.state,
         status: spec.status,
+        scope: "spec",
+        trustTier: specTrust.trust_tier,
+        scopedTrust: specTrust.scoped_trust,
         planningQuality: spec.planning_quality,
         planningDegradedReason: spec.planning_degraded_reason,
         plannedWithModel: spec.planned_with_model,
@@ -163,22 +173,31 @@ export class BundleSnapshotBuilder {
     });
 
     const knowledge = [];
-    for (const sub of includeKnowledge ? ["knowledge", "decisions", "research", "wiki"] : []) {
+    for (const sub of includeKnowledge ? ["knowledge", "product", "decisions", "research", "wiki"] : []) {
       const subDir = path.join(bundleRoot, sub);
       for (const mdFile of walkMarkdownFiles(subDir)) {
         if (path.basename(mdFile) === "index.md") continue;
         const raw = fs.readFileSync(mdFile, "utf8");
         const { frontmatter, body } = parseFrontmatter(raw);
         const relPath = toPosixRelative(agentsBaseRoot, mdFile);
-        const conceptId = toPosixRelative(bundleRoot, mdFile).replace(/\.md$/i, "");
+        const relToBundle = toPosixRelative(bundleRoot, mdFile);
+        const conceptId = relToBundle.replace(/\.md$/i, "");
+        const trustEval = evaluateTrust(frontmatter, { relToBundle });
         knowledge.push({
           entryId: `${workspaceId}:${conceptId}`,
           conceptId,
+          scope: trustEval.scope,
+          trustBucket: trustEval.trust_bucket,
+          authorityRank: trustEval.authority_rank,
+          trustTier: trustEval.trust_tier,
+          scopedTrust: trustEval.scoped_trust,
+          verifiedBeforeChange: trustEval.verified_before_change,
+          stale: trustEval.stale,
           type: String(frontmatter.type || (sub === "decisions" ? "Decision" : sub === "research" ? "Research" : "Concept")),
           title: String(frontmatter.title || body.match(/^#\s+(.+?)\s*$/m)?.[1] || path.basename(mdFile, ".md")),
           description: String(frontmatter.description || ""),
-          status: String(frontmatter.status || "draft"),
-          tags: Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : [],
+          status: trustEval.status,
+          tags: asOkfTags(frontmatter.tags),
           truthBlock: extractTruthBlock(body),
           sourcesCount: Array.isArray(frontmatter.sources) ? frontmatter.sources.length : 0,
           relPath,
@@ -217,6 +236,18 @@ export class BundleSnapshotBuilder {
         degradedSpecs: specs.filter((s) => s.planningQuality === "degraded").length,
         knowledge: knowledge.length,
         unresolvedComments: Object.values(commentCounts).reduce((acc, v) => acc + v, 0),
+        trustByScope: {
+          knowledge: {
+            "human-reviewed": knowledge.filter((k) => k.trustBucket === "knowledge" && k.trustTier === "human-reviewed").length,
+            "machine-confirmed": knowledge.filter((k) => k.trustBucket === "knowledge" && k.trustTier === "machine-confirmed").length,
+            unverified: knowledge.filter((k) => k.trustBucket === "knowledge" && k.trustTier === "unverified").length,
+          },
+          spec: {
+            "human-reviewed": specs.filter((s) => s.trustTier === "human-reviewed").length,
+            "machine-confirmed": specs.filter((s) => s.trustTier === "machine-confirmed").length,
+            unverified: specs.filter((s) => s.trustTier === "unverified").length,
+          },
+        },
       },
     };
   }
@@ -242,24 +273,24 @@ function formatSnapshotTask(t) {
 
 function buildRecommendedAction(flowId, docKind, state, chapters, nextChapter, allTasks) {
   if (docKind.toUpperCase() === "PRD") {
-    return { label: "Spec Next Flow", command: `/flow:spec --parent ${flowId}` };
+    return { label: "Spec Next Flow", command: formatFlowOperationPrompt("spec", { target: `--parent ${flowId}` }) };
   }
   if (allTasks.length === 0 && chapters.length === 0) {
-    return { label: "Write Spec", command: `/flow:spec ${flowId}` };
+    return { label: "Write Spec", command: formatFlowOperationPrompt("spec", { target: flowId }) };
   }
   const completed = allTasks.filter((t) => t.state === "completed").length;
   if (allTasks.length > 0 && completed === allTasks.length && state !== "completed") {
-    return { label: "Review Flow", command: `/flow:review ${flowId}` };
+    return { label: "Review Flow", command: formatFlowOperationPrompt("review", { target: flowId }) };
   }
   if (nextChapter) {
     return {
       label: `Implement ${nextChapter.chapterId}`,
-      command: `/flow:implement ${flowId} ${nextChapter.chapterId}`,
+      command: formatFlowOperationPrompt("implement", { target: `${flowId} ${nextChapter.chapterId}` }),
       chapterId: nextChapter.chapterId,
     };
   }
   if (state === "completed") {
-    return { label: "Finish Flow", command: `/flow:finish ${flowId}` };
+    return { label: "Finish Flow", command: formatFlowOperationPrompt("finish", { target: flowId }) };
   }
-  return { label: "Implement Flow", command: `/flow:implement ${flowId}` };
+  return { label: "Implement Flow", command: formatFlowOperationPrompt("implement", { target: flowId }) };
 }

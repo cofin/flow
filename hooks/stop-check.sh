@@ -50,9 +50,10 @@ if [ -n "$STDIN_PAYLOAD" ]; then
       if (harness == "agy" || harness == "antigravity") {
         if (match(buf, /"terminationReason"[[:space:]]*:[[:space:]]*"[^"]*"/)) {
           tr = substr(buf, RSTART, RLENGTH); sub(/^.*"terminationReason"[[:space:]]*:[[:space:]]*"/, "", tr); sub(/"$/, "", tr)
-          if (tr != "" && tr != "model_stop") bypass = 1
+          if (tr != "" && tr != "NO_TOOL_CALL" && tr != "model_stop") bypass = 1
         }
         if (match(buf, /"error"[[:space:]]*:[[:space:]]*"[^"]+"/)) bypass = 1
+        if (match(buf, /"continuationActive"[[:space:]]*:[[:space:]]*true/)) bypass = 1
         if (match(buf, /"executionNum"[[:space:]]*:[[:space:]]*[0-9]+/)) {
           en = substr(buf, RSTART, RLENGTH); sub(/^.*"executionNum"[[:space:]]*:[[:space:]]*/, "", en)
           if ((en + 0) >= 2) bypass = 1

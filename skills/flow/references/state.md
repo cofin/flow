@@ -15,7 +15,7 @@ Agents read and update these Markdown files in present tense and verify continui
   - `<flow-root>/spec.md` (`has_chapters: false`) + `<flow-root>/tasks/tNN-<slug>.md` (`worksheet_format: compact` or `full`).
 - **Multi-Chapter Flow (Staged Checkpoints, Parallel Subsystems, `empirical_dependent` Checks, or `/flow:prd`)**:
   - `<flow-root>/spec.md` — Full roadmap (`has_chapters: true`, `current_chapter`, `chapters: [ch01-<slug>, ...]`, shared module interfaces and types, `Documentation & OKF Knowledge Plan`, chapter checklist, and `Current State & Remaining Plan Snapshot`).
-  - `<flow-root>/chapters/index.md` — Frontmatter-free OKF v0.2 catalog (`# Chapters: <Title>` + `* [ch01 — <Title>](ch01-<slug>/spec.md) — [<state>] <one-sentence scope>`).
+  - `<flow-root>/chapters/index.md` — Frontmatter-free OKF v0.3 catalog (`# Chapters: <Title>` + `* [ch01 — <Title>](ch01-<slug>/spec.md) — [<state>] <one-sentence scope>`).
   - `<flow-root>/chapters/chNN-<slug>/{spec.md,planner-notes.md,tasks/tNN-<slug>.md}` (never mix root `specs/<flow_id>/tasks/` with `chapters/`).
 
 ## Lifecycle Enums, OKF Status & Completion Rules
@@ -39,7 +39,7 @@ verification_strategies: [behavior_tdd, regression_tdd, characterization, static
 | `blocked` | `- [!] <id> — <summary> (<rel-path>)` | Halted on a documented mismatch (`blocked_reason` + `unblock_condition`). |
 | `deferred` or `skipped` | `- [-] <id> — <summary> (<rel-path>)` | User-authorized deferral only (`deferred_by: "user"` + non-empty `deferred_reason`). |
 
-- **State vs. Status & Plan Quality**: Workflow state belongs in `state:`; OKF v0.2 maturity (`draft | stable | deprecated`) belongs in `status:`.
+- **State vs. Status & Plan Quality**: Workflow state belongs in `state:`; OKF v0.3 maturity (`draft | stable | deprecated`) belongs in `status:`.
 - **Degraded Plan Quality**: Set `planning_quality: degraded` and a non-empty `planning_degraded_reason` whenever quota fallback or timeout recovery prevented planning on the strongest model.
 - **Completion Check Rules**: Root `spec.md` cannot be `state: completed` while any chapter is open, and a chapter `spec.md` cannot be `state: completed` with `0` or open tasks.
 - **Deferral & Commit Rules**: `deferred` or `skipped` requires `deferred_by: "user"` and `deferred_reason`, and every `completed` task commit SHA must touch at least one non-ignored path in `files:` or `tests:`.

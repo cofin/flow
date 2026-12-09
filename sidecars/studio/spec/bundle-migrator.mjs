@@ -1,5 +1,5 @@
 /**
- * @fileoverview Workspace OKF v0.2 bundle auditor, non-destructive brownfield migrator,
+ * @fileoverview Workspace OKF v0.3 bundle auditor, non-destructive brownfield migrator,
  * and over-split chapter compactor (`WorkspaceBundleMigrator`).
  */
 
@@ -97,7 +97,7 @@ export class WorkspaceBundleMigrator {
     }
     if (rawSetup) {
       if (String(rawSetup.bundle_root || "").trim() !== ".agents/bundles") setupIssues.push({ code: "nonstandard_bundle_root" });
-      if (String(rawSetup.okf_version || "").trim() !== "0.2") setupIssues.push({ code: "missing_okf_version" });
+      if (String(rawSetup.okf_version || "").trim() !== "0.3") setupIssues.push({ code: "missing_okf_version" });
       if (!rawSetup.workflow_preferences || typeof rawSetup.workflow_preferences !== "object") {
         setupIssues.push({ code: "missing_workflow_preferences" });
       }
@@ -113,7 +113,7 @@ export class WorkspaceBundleMigrator {
     let rootIndexVersionBad = false;
     if (!missingBundleIndex) {
       const idxDoc = FrontmatterDocument.parse(fs.readFileSync(rootIndexPath, "utf8"));
-      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== "0.2") {
+      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== "0.3") {
         rootIndexVersionBad = true;
       }
     }
@@ -205,9 +205,9 @@ export class WorkspaceBundleMigrator {
     if (missingBundleIndex || rootIndexVersionBad) {
       issues.push({
         code: missingBundleIndex ? "missing_bundle_index" : "bundle_index_okf_version",
-        severity: "error",
+        severity: missingBundleIndex ? "error" : "warning",
         path: ".agents/bundles/index.md",
-        message: missingBundleIndex ? "Missing .agents/bundles/index.md." : 'Root index.md missing okf_version: "0.2".',
+        message: missingBundleIndex ? "Missing .agents/bundles/index.md." : 'Root index.md should declare okf_version: "0.3".',
         auto_fixable: true,
       });
     }
@@ -374,8 +374,8 @@ export class WorkspaceBundleMigrator {
       ...keptSetup,
       setup_status: "complete",
       last_successful_step: "complete",
-      schema_version: "0.2",
-      okf_version: "0.2",
+      schema_version: "0.3",
+      okf_version: "0.3",
       root_directory: ".agents",
       bundle_root: ".agents/bundles",
       workflow_preferences: {
@@ -449,10 +449,37 @@ export class WorkspaceBundleMigrator {
 
     if (!fs.existsSync(rootIndexPath)) {
       const bundleName = path.basename(this.effectiveRoot);
-      const lines = ["---", 'okf_version: "0.2"', `bundle: ${bundleName}`, "---", "", `# ${bundleName} Bundle`, ""];
+      const lines = [
+        "---",
+        'okf_version: "0.3"',
+        `title: "${bundleName} Bundle"`,
+        `description: "Open Knowledge Format v0.3 bundle for ${bundleName}."`,
+        `bundle: ${bundleName}`,
+        "---",
+        "",
+        `# ${bundleName} Bundle`,
+        "",
+      ];
       if (!dryRun) writeTextAtomic(rootIndexPath, lines.join("\n"));
       updatedFiles.push(".agents/bundles/index.md");
       actions.push("created_bundle_index");
+    } else {
+      // Preserve existing root index.md frontmatter per OKF v0.3 §8.1 while upgrading okf_version -> "0.3"
+      const curRoot = fs.readFileSync(rootIndexPath, "utf8");
+      const idxDoc = FrontmatterDocument.parse(curRoot);
+      const bundleName = path.basename(this.effectiveRoot);
+      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== "0.3") {
+        /** @type {Record<string, any>} */
+        const patch = { okf_version: "0.3" };
+        if (!idxDoc.text("title")) patch.title = extractH1(idxDoc.body) || `${bundleName} Bundle`;
+        if (!idxDoc.text("description")) patch.description = `Open Knowledge Format v0.3 bundle for ${bundleName}.`;
+        const nextRoot = FrontmatterCodec.updateKeys(curRoot, patch);
+        if (nextRoot !== curRoot) {
+          if (!dryRun) writeTextAtomic(rootIndexPath, nextRoot);
+          if (!updatedFiles.includes(".agents/bundles/index.md")) updatedFiles.push(".agents/bundles/index.md");
+          actions.push("upgraded_bundle_index_v03");
+        }
+      }
     }
 
     if (compactSpecs && fs.existsSync(canonicalSpecsDir)) {

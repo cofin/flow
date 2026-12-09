@@ -1,63 +1,65 @@
 :root {
-  --brand-navy: #202235;
-  --brand-gold: #edb641;
-  --brand-gold-soft: #ffd480;
-  --flow-bg: var(--background, #f8fafc);
-  --flow-fg: var(--foreground, #202235);
-  --flow-surface: var(--card, var(--content, #ffffff));
-  --flow-surface-subtle: var(--muted, var(--secondary, #f1f4f8));
-  --flow-muted-fg: var(--muted-foreground, #5a6275);
-  --flow-line: var(--card-border, var(--border, #dcdfe4));
-  --flow-primary: var(--primary, #202235);
-  --flow-primary-fg: var(--primary-foreground, #ffffff);
-  --flow-highlight: var(--primary, var(--brand-gold));
-  --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 14%, transparent);
+  color-scheme: light dark;
+  --flow-bg: var(--background, var(--color-background-primary, #ffffff));
+  --flow-fg: var(--foreground, var(--color-text-primary, #18181b));
+  --flow-surface: var(--card, var(--content, var(--color-background-secondary, #fafafa)));
+  --flow-surface-subtle: var(--muted, var(--secondary, var(--color-background-tertiary, #f4f4f5)));
+  --flow-muted-fg: var(--muted-foreground, var(--color-text-secondary, #52525b));
+  --flow-line: var(--card-border, var(--border, var(--color-border-primary, #e4e4e7)));
+  --flow-primary: var(--primary, var(--color-ring-primary, #18181b));
+  --flow-primary-fg: var(--primary-foreground, #fafafa);
+  --flow-primary-hover: color-mix(in srgb, var(--flow-primary) 88%, var(--flow-bg));
+  --flow-highlight: var(--primary, var(--color-ring-primary, var(--flow-fg)));
+  --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 12%, transparent);
   --flow-accent-text: var(--flow-fg);
-  --flow-ok: #188038;
-  --flow-ok-soft: rgba(24, 128, 56, 0.1);
-  --flow-warn: #b06000;
-  --flow-warn-soft: rgba(176, 96, 0, 0.11);
-  --radius: 10px;
-  --font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, "Roboto Mono", Menlo, Consolas, monospace;
+  --flow-ok: var(--success, #16a34a);
+  --flow-ok-soft: color-mix(in srgb, var(--flow-ok) 14%, transparent);
+  --flow-warn: var(--warning, #d97706);
+  --flow-warn-soft: color-mix(in srgb, var(--flow-warn) 14%, transparent);
+  --flow-danger: var(--error, var(--destructive, #dc2626));
+  --flow-danger-soft: color-mix(in srgb, var(--flow-danger) 14%, transparent);
+  --flow-backdrop: color-mix(in srgb, #000000 45%, transparent);
+  --radius: 8px;
+  --font-sans: var(--font-family, var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif));
+  --font-mono: var(--editor-font-family, var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace));
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --flow-bg: var(--background, #141624);
-    --flow-fg: var(--foreground, #f8fafc);
-    --flow-surface: var(--card, var(--content, #202235));
-    --flow-surface-subtle: var(--muted, var(--secondary, #292c44));
-    --flow-muted-fg: var(--muted-foreground, #9da5b8);
-    --flow-line: var(--card-border, var(--border, #343854));
-    --flow-primary: var(--primary, #edb641);
-    --flow-primary-fg: var(--primary-foreground, #202235);
-    --flow-highlight: var(--primary, var(--brand-gold));
-    --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 16%, transparent);
+    --flow-bg: var(--background, var(--color-background-primary, #121214));
+    --flow-fg: var(--foreground, var(--color-text-primary, #f4f4f5));
+    --flow-surface: var(--card, var(--content, var(--color-background-secondary, #18181b)));
+    --flow-surface-subtle: var(--muted, var(--secondary, var(--color-background-tertiary, #27272a)));
+    --flow-muted-fg: var(--muted-foreground, var(--color-text-secondary, #a1a1aa));
+    --flow-line: var(--card-border, var(--border, var(--color-border-primary, #3f3f46)));
+    --flow-primary: var(--primary, var(--color-ring-primary, #f4f4f5));
+    --flow-primary-fg: var(--primary-foreground, #18181b);
+    --flow-highlight: var(--primary, var(--color-ring-primary, var(--flow-fg)));
+    --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 15%, transparent);
     --flow-accent-text: var(--flow-fg);
-    --flow-ok: #3fb950;
-    --flow-ok-soft: rgba(63, 185, 80, 0.15);
-    --flow-warn: #edb641;
-    --flow-warn-soft: rgba(237, 182, 65, 0.16);
+    --flow-ok: var(--success, #22c55e);
+    --flow-warn: var(--warning, #f59e0b);
+    --flow-danger: var(--error, var(--destructive, #ef4444));
+    --flow-backdrop: color-mix(in srgb, #000000 62%, transparent);
   }
 }
 
 :root[data-theme="dark"] {
-  --flow-bg: var(--background, #141624);
-  --flow-fg: var(--foreground, #f8fafc);
-  --flow-surface: var(--card, var(--content, #202235));
-  --flow-surface-subtle: var(--muted, var(--secondary, #292c44));
-  --flow-muted-fg: var(--muted-foreground, #9da5b8);
-  --flow-line: var(--card-border, var(--border, #343854));
-  --flow-primary: var(--primary, #edb641);
-  --flow-primary-fg: var(--primary-foreground, #202235);
-  --flow-highlight: var(--primary, var(--brand-gold));
-  --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 16%, transparent);
+  --flow-bg: var(--background, var(--color-background-primary, #121214));
+  --flow-fg: var(--foreground, var(--color-text-primary, #f4f4f5));
+  --flow-surface: var(--card, var(--content, var(--color-background-secondary, #18181b)));
+  --flow-surface-subtle: var(--muted, var(--secondary, var(--color-background-tertiary, #27272a)));
+  --flow-muted-fg: var(--muted-foreground, var(--color-text-secondary, #a1a1aa));
+  --flow-line: var(--card-border, var(--border, var(--color-border-primary, #3f3f46)));
+  --flow-primary: var(--primary, var(--color-ring-primary, #f4f4f5));
+  --flow-primary-fg: var(--primary-foreground, #18181b);
+  --flow-highlight: var(--primary, var(--color-ring-primary, var(--flow-fg)));
+  --flow-accent-soft: color-mix(in srgb, var(--flow-highlight) 15%, transparent);
   --flow-accent-text: var(--flow-fg);
-  --flow-ok: #3fb950;
-  --flow-ok-soft: rgba(63, 185, 80, 0.15);
-  --flow-warn: #edb641;
-  --flow-warn-soft: rgba(237, 182, 65, 0.16);
+  --flow-ok: var(--success, #22c55e);
+  --flow-warn: var(--warning, #f59e0b);
+  --flow-danger: var(--error, var(--destructive, #ef4444));
+  --flow-backdrop: color-mix(in srgb, #000000 62%, transparent);
 }
 
 * {
@@ -68,10 +70,10 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background: var(--flow-bg) !important;
-  color: var(--flow-fg) !important;
+  background: var(--flow-bg);
+  color: var(--flow-fg);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
@@ -104,9 +106,31 @@ body {
 }
 
 .brand-logo {
-  width: 32px;
-  height: 32px;
+  width: 24px;
+  height: 24px;
   flex-shrink: 0;
+  color: var(--flow-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.brand-mark-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  padding: 4px 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.brand-mark-btn:hover {
+  background: var(--flow-surface-subtle);
 }
 
 .brand-title {
@@ -114,9 +138,13 @@ body {
   align-items: center;
   gap: 8px;
   font-size: 15px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.brand-wordmark {
   font-weight: 700;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  letter-spacing: -0.02em;
 }
 
 .brand-badge {
@@ -124,12 +152,12 @@ body {
   align-items: center;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  background: var(--flow-accent-soft);
-  color: var(--flow-accent-text);
-  border: 1px solid color-mix(in srgb, var(--flow-highlight) 38%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  background: var(--flow-surface-subtle);
+  color: var(--flow-muted-fg);
+  border: 1px solid var(--flow-line);
 }
 
 .subtle-meta {
@@ -163,13 +191,27 @@ body {
   border-color: var(--flow-highlight);
 }
 
+button {
+  font-family: inherit;
+}
+
+button:focus-visible,
+summary:focus-visible,
+.select-input:focus-visible,
+.text-input:focus-visible,
+.textarea-input:focus-visible {
+  outline: 2px solid var(--flow-highlight);
+  outline-offset: 1px;
+}
+
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border-radius: 8px;
-  padding: 7px 13px;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
@@ -181,6 +223,7 @@ body {
 
 .btn:hover {
   border-color: var(--flow-muted-fg);
+  background: var(--flow-surface-subtle);
 }
 
 .btn-primary {
@@ -190,8 +233,8 @@ body {
 }
 
 .btn-primary:hover {
-  opacity: 0.92;
-  border-color: var(--flow-primary);
+  background: var(--flow-primary-hover);
+  border-color: var(--flow-primary-hover);
 }
 
 .btn-quiet {
@@ -491,7 +534,7 @@ body {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.35);
+  background: var(--flow-backdrop);
   z-index: 40;
 }
 
@@ -623,7 +666,7 @@ body {
 }
 
 .attention-item.critical {
-  border-left-color: #d93025;
+  border-left-color: var(--flow-danger);
 }
 
 .dag-viewport {
@@ -677,9 +720,9 @@ body {
 }
 
 .comment-chip.blocker {
-  background: rgba(217, 48, 37, 0.14);
-  color: #d93025;
-  border-color: rgba(217, 48, 37, 0.35);
+  background: var(--flow-danger-soft);
+  color: var(--flow-danger);
+  border-color: color-mix(in srgb, var(--flow-danger) 35%, transparent);
 }
 
 .model-stratum-grid {
@@ -1007,7 +1050,7 @@ body {
   position: fixed;
   inset: 0;
   z-index: 80;
-  background: rgba(15, 23, 42, 0.82);
+  background: color-mix(in srgb, #000000 82%, transparent);
   display: flex;
   flex-direction: column;
   align-items: center;

@@ -1,7 +1,7 @@
 {
   "name": "flow",
-  "version": "0.37.0",
-  "description": "Unified toolkit for Context-Driven Development",
+  "version": "0.38.0",
+  "description": "Unified toolkit for Spec-Driven Development",
   "type": "module",
   "main": ".opencode/plugins/flow.js",
   "exports": {
@@ -27,6 +27,7 @@
     "tools/validate.py",
     "tools/catalog/",
     "tools/health/",
+    "tools/okf/",
     "vscode-extension/",
     "workflows/",
     "pyproject.toml",
@@ -37,6 +38,7 @@
   ],
   "bin": {
     "flow": "./bin/flow.mjs",
+    "flow-okf": "./bin/flow-okf.mjs",
     "flow-studio": "./sidecars/studio/server.mjs",
     "flow-studio-vscode": "./vscode-extension/install.mjs"
   },
@@ -47,14 +49,14 @@
   },
   "keywords": [
     "flow",
-    "context-driven-development",
+    "spec-driven-development",
     "okf",
     "tdd",
     "ai-agent",
     "workflow"
   ],
   "author": "cofin",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cofin/flow.git"

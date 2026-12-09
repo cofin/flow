@@ -31,9 +31,15 @@
     document.documentElement.appendChild(probe);
     const resolved = getComputedStyle(probe).color;
     probe.remove();
-    const m = resolved.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
-    if (!m) return null;
-    return (0.2126 * Number(m[1]) + 0.7152 * Number(m[2]) + 0.0722 * Number(m[3])) / 255;
+    const rgbMatch = resolved.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)/i);
+    if (rgbMatch) {
+      return (0.2126 * Number(rgbMatch[1]) + 0.7152 * Number(rgbMatch[2]) + 0.0722 * Number(rgbMatch[3])) / 255;
+    }
+    const srgbMatch = resolved.match(/color\(\s*srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)/i);
+    if (srgbMatch) {
+      return 0.2126 * Number(srgbMatch[1]) + 0.7152 * Number(srgbMatch[2]) + 0.0722 * Number(srgbMatch[3]);
+    }
+    return null;
   }
 
   function syncHostTheme() {
@@ -95,11 +101,29 @@
       render();
     }
   });
-  if (typeof MutationObserver === "function" && document.body) {
-    new MutationObserver(syncHostTheme).observe(document.body, {
-      attributes: true,
-      attributeFilter: ["class", "data-vscode-theme-kind"],
-    });
+  let syncingTheme = false;
+  function runThemeSync() {
+    if (syncingTheme) return;
+    syncingTheme = true;
+    try {
+      syncHostTheme();
+    } finally {
+      syncingTheme = false;
+    }
+  }
+  if (typeof MutationObserver === "function") {
+    if (document.body) {
+      new MutationObserver(runThemeSync).observe(document.body, {
+        attributes: true,
+        attributeFilter: ["class", "data-vscode-theme-kind"],
+      });
+    }
+    if (document.documentElement) {
+      new MutationObserver(runThemeSync).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["style"],
+      });
+    }
   }
 
   const state = {
@@ -130,6 +154,7 @@
     setupAudit: null,
     catalogQuery: "",
     catalogMode: "bm25",
+    catalogScope: "all",
     catalogHits: [],
     catalogStatus: null,
     driftReport: null,
@@ -521,16 +546,40 @@
       state.catalogHits = res.hits || [];
       state.catalogStatus = res.status || state.catalogStatus;
     } else {
-      state.catalogHits = (state.snapshot?.knowledge || []).map((k) => ({
+      const kbItems = (state.snapshot?.knowledge || []).map((k) => ({
         entry_id: k.entryId,
         concept_id: k.conceptId,
         concept_type: k.type,
+        scope: k.scope || "knowledge",
+        trust_bucket: k.trustBucket || "knowledge",
         title: k.title,
         description: k.description,
-        trust_tier: k.status === "stable" ? "verified" : "draft",
+        trust_tier: k.trustTier || "unverified",
+        scoped_trust: k.scopedTrust || `${k.scope || "knowledge"}:${k.trustTier || "unverified"}`,
         truth_block: k.truthBlock,
         rel_path: k.relPath,
       }));
+      const specItems = (state.snapshot?.specs || []).map((s) => ({
+        entry_id: `spec:${s.flowId}`,
+        concept_id: `specs/${s.flowId}/spec`,
+        concept_type: s.kind || "Spec",
+        scope: "spec",
+        trust_bucket: "spec",
+        title: s.title,
+        description: `${s.state} · ${s.completedTasks}/${s.totalTasks} tasks`,
+        trust_tier: s.trustTier || "unverified",
+        scoped_trust: s.scopedTrust || `spec:${s.trustTier || "unverified"}`,
+        truth_block: "",
+        rel_path: s.relPath,
+      }));
+      state.catalogHits = [...kbItems, ...specItems];
+    }
+    if (state.catalogScope && state.catalogScope !== "all") {
+      state.catalogHits = state.catalogHits.filter((h) => {
+        const sc = h.scope || (String(h.rel_path || "").includes("/specs/") ? "spec" : String(h.rel_path || "").includes("/research/") ? "research" : "knowledge");
+        if (state.catalogScope === "knowledge") return sc === "knowledge" || sc === "product";
+        return sc === state.catalogScope;
+      });
     }
   }
 
@@ -639,6 +688,54 @@
     );
   }
 
+  function createFlowBrandMarkSvg() {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "24");
+    svg.setAttribute("height", "24");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", "brand-logo");
+    for (const [cx, cy, r] of [
+      ["4.75", "5.5", "3.25"],
+      ["4.75", "18.5", "3.25"],
+      ["13.25", "12", "3.25"],
+    ]) {
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", cx);
+      circle.setAttribute("cy", cy);
+      circle.setAttribute("r", r);
+      circle.setAttribute("fill", "currentColor");
+      svg.appendChild(circle);
+    }
+    for (const [d, join] of [
+      ["M7.2 5.9C9.9 6.3 10.2 12 12.8 12", false],
+      ["M7.2 18.1C9.9 17.7 10.2 12 12.8 12", false],
+      ["M15.5 12H21.8", false],
+      ["M17.25 6.25L22.5 12L17.25 17.75", true],
+    ]) {
+      const p = document.createElementNS(ns, "path");
+      p.setAttribute("d", d);
+      p.setAttribute("stroke", "currentColor");
+      p.setAttribute("stroke-width", "2.6");
+      p.setAttribute("stroke-linecap", "round");
+      if (join) p.setAttribute("stroke-linejoin", "round");
+      svg.appendChild(p);
+    }
+    return svg;
+  }
+
+  function formatStudioOperationPrompt(op, target = "") {
+    const clean = String(target || "").trim();
+    if (op === "setup") return "Use the flow-setup skill to initialize and align Flow (.agents/bundles/) in this workspace.";
+    if (op === "prd") return clean ? `Use the flow-planning skill to author a Master PRD for ${clean}.` : "Use the flow-planning skill to author a Master PRD.";
+    if (op === "spec") return clean ? `Use the flow-planning skill to plan specification ${clean}.` : "Use the flow-planning skill to plan a feature specification.";
+    if (op === "implement") return clean ? `Use the flow-execution skill to implement ${clean}.` : "Use the flow-execution skill to implement the active chapter.";
+    if (op === "review") return clean ? `Use the flow-completion skill to run independent review on ${clean}.` : "Use the flow-completion skill to run independent review.";
+    return clean ? `Use the flow skill: ${op} ${clean}` : `Use the flow skill: ${op}`;
+  }
+
   function renderTopBar() {
     const snap = state.snapshot;
     const wsSelect = buildWorkspaceSelectElement();
@@ -666,7 +763,6 @@
         : null;
 
     const isPinned = (state.pinnedWorkspaces || []).includes(state.workspacePath);
-    const logoSrc = window.__FLOW_LOGO_URI__ || "/logo.svg";
 
     return el(
       "header",
@@ -677,7 +773,7 @@
         el(
           "button",
           {
-            className: `home-nav-btn ${state.tab === "home" ? "active" : ""}`,
+            className: "brand-mark-btn",
             title: "Studio Home",
             onClick: async () => {
               state.tab = "home";
@@ -685,16 +781,15 @@
               render();
             },
           },
-          "⌂ Home"
+          createFlowBrandMarkSvg(),
+          el("span", { className: "brand-wordmark" }, "Flow")
         ),
-        el("img", { src: logoSrc, className: "brand-logo", alt: "Flow" }),
         el(
           "div",
           {},
           el(
             "div",
             { className: "brand-title" },
-            el("span", {}, "Flow"),
             el("span", { className: "brand-badge" }, "Studio"),
             state.remoteRepo ? el("span", { className: "pill pill-warn" }, `Remote: ${state.remoteRepo}`) : null,
             snap?.currentBranch ? el("span", { className: "pill mono" }, snap.currentBranch) : null
@@ -788,12 +883,12 @@
       id: "studio-omnibar-input",
       type: "text",
       className: "text-input",
-      placeholder: "Omnibar: type `/flow:spec ...`, `/flow:research ...`, or a spec slug...",
+      placeholder: "Omnibar: type `/flow-planning ...`, `$flow:flow-planning ...`, or search OKF notes...",
       onKeydown: async (e) => {
         if (e.key !== "Enter") return;
         const text = e.target.value.trim();
         if (!text) return;
-        if (text.startsWith("/")) {
+        if (text.startsWith("/") || text.startsWith("$") || /^Use the [a-z0-9-]+ skill\b/i.test(text)) {
           await runFlowAction(text, "Omnibar Action");
           e.target.value = "";
         } else {
@@ -873,7 +968,7 @@
               "Open"
             )
           ),
-          el("p", { className: "card-desc" }, `${specCount} specs · ${kbCount} OKF notes · ${wsSnap.bundleInitialized ? "OKF v0.2 ready" : "Not initialized"}`)
+          el("p", { className: "card-desc" }, `${specCount} specs · ${kbCount} OKF notes · ${wsSnap.bundleInitialized ? "OKF v0.3 ready" : "Not initialized"}`)
         )
       );
     }
@@ -1014,7 +1109,7 @@
       onKeydown: async (e) => {
         if (e.key === "Enter") {
           const goal = e.target.value.trim();
-          const cmd = goal ? `/flow:spec ${goal}` : "/flow:spec";
+          const cmd = formatStudioOperationPrompt("spec", goal);
           await runFlowAction(cmd, goal ? `Spec: ${goal.slice(0, 48)}` : "Spec Feature");
           e.target.value = "";
         }
@@ -1034,7 +1129,7 @@
           el("p", { className: "card-desc" }, `Target workspace: ${snap?.workspaceRoot || state.workspacePath || "active workspace"}`)
         ),
         !snap?.bundleInitialized
-          ? el("button", { className: "btn", onClick: () => runFlowAction("/flow:setup", "Initialize Flow") }, "Run /flow:setup")
+          ? el("button", { className: "btn", onClick: () => runFlowAction(formatStudioOperationPrompt("setup"), "Initialize Flow") }, "Initialize Flow")
           : null
       ),
       el(
@@ -1047,12 +1142,12 @@
             className: "btn btn-primary",
             onClick: async () => {
               const goal = planInput.value.trim();
-              const cmd = goal ? `/flow:spec ${goal}` : "/flow:spec";
+              const cmd = formatStudioOperationPrompt("spec", goal);
               await runFlowAction(cmd, goal ? `Spec: ${goal.slice(0, 48)}` : "Spec Feature");
               planInput.value = "";
             },
           },
-          "Spec Feature (/flow:spec)"
+          "Spec Feature"
         ),
         el(
           "button",
@@ -1060,12 +1155,12 @@
             className: "btn",
             onClick: async () => {
               const goal = planInput.value.trim();
-              const cmd = goal ? `/flow:prd ${goal}` : "/flow:prd";
+              const cmd = formatStudioOperationPrompt("prd", goal);
               await runFlowAction(cmd, goal ? `PRD: ${goal.slice(0, 48)}` : "Plan Master PRD");
               planInput.value = "";
             },
           },
-          "Master PRD (/flow:prd)"
+          "Master PRD"
         ),
         el("button", { className: "btn", onClick: () => openNewSpecDrawer(planInput.value.trim()) }, "+ Scaffold Draft")
       )
@@ -1076,7 +1171,6 @@
     const snap = state.snapshot;
     const activeSpec = snap?.specs?.find((s) => s.flowId === snap.activeFlowId) || snap?.specs?.[0] || null;
     const attentionCount = state.activitySnapshot?.attention?.length || 0;
-    const logoSrc = window.__FLOW_LOGO_URI__ || "/logo.svg";
 
     const header = el(
       "div",
@@ -1084,11 +1178,11 @@
       el(
         "div",
         { className: "brand-row" },
-        el("img", { src: logoSrc, className: "brand-logo", alt: "Flow" }),
+        createFlowBrandMarkSvg(),
         el(
           "div",
           {},
-          el("div", { className: "brand-title" }, el("span", {}, "Flow"), el("span", { className: "brand-badge" }, "Companion")),
+          el("div", { className: "brand-title" }, el("span", { className: "brand-wordmark" }, "Flow"), el("span", { className: "brand-badge" }, "Companion")),
           el("div", { className: "subtle-meta" }, snap?.workspaceRoot?.split("/").pop() || "Workspace")
         )
       ),
@@ -1241,14 +1335,14 @@
             { className: "card-desc" },
             snap.bundleInitialized
               ? "No specifications exist yet in .agents/bundles/specs/. Draft a Feature Spec or Master PRD to get started."
-              : "Initialize OKF v0.2 bundles with /flow:setup or scaffold your first specification directly."
+              : "Initialize OKF v0.3 bundles with flow-setup or scaffold your first specification directly."
           ),
           el(
             "div",
             { style: "margin-top:16px;display:flex;gap:10px" },
             el("button", { className: "btn btn-primary", onClick: () => openNewSpecDrawer() }, "+ New Spec"),
             !snap.bundleInitialized
-              ? el("button", { className: "btn", onClick: () => runFlowAction("/flow:setup", "Initialize Flow") }, "Run /flow:setup")
+              ? el("button", { className: "btn", onClick: () => runFlowAction(formatStudioOperationPrompt("setup"), "Initialize Flow") }, "Initialize Flow")
               : null
           )
         )
@@ -1461,7 +1555,7 @@
                       "button",
                       {
                         className: "btn",
-                        onClick: () => runFlowAction(`/flow:implement ${spec.flowId} ${ch.chapterId}`, `Implement ${ch.chapterId}`),
+                        onClick: () => runFlowAction(formatStudioOperationPrompt("implement", `${spec.flowId} ${ch.chapterId}`), `Implement ${ch.chapterId}`),
                       },
                       "Implement Chapter"
                     )
@@ -2428,7 +2522,7 @@
             type: "button",
             onClick: () => runFlowAction(state.revisePrompt, "Revise Specification"),
           },
-          `Dispatch /flow:revise (${openComments.length})`
+          `Dispatch Revision (${openComments.length})`
         )
       );
     }
@@ -2767,10 +2861,35 @@
       )
     );
 
+    const scopeSegmented = el(
+      "div",
+      { className: "segmented" },
+      ...[
+        { id: "all", label: "All" },
+        { id: "knowledge", label: "Knowledge" },
+        { id: "research", label: "Research" },
+        { id: "spec", label: "Specs" },
+      ].map((sc) =>
+        el(
+          "button",
+          {
+            className: state.catalogScope === sc.id ? "active" : "",
+            onClick: async () => {
+              state.catalogScope = sc.id;
+              await refreshCatalog();
+              render();
+            },
+          },
+          sc.label
+        )
+      )
+    );
+
     const searchRow = el(
       "div",
       { className: "search-bar" },
       queryInput,
+      scopeSegmented,
       modeSegmented,
       el(
         "button",
@@ -2813,11 +2932,36 @@
       )
     );
 
+    const trustByScope = state.snapshot?.counts?.trustByScope;
+    const kbTrust = trustByScope?.knowledge;
+    const spTrust = trustByScope?.spec;
+    const trustSummaryRow =
+      kbTrust || spTrust
+        ? el(
+            "div",
+            { style: "display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px" },
+            kbTrust
+              ? el(
+                  "span",
+                  { className: "pill pill-ok", title: "Curated Knowledge trust (knowledge/, product/, decisions/, wiki/)" },
+                  `Knowledge Trust · ${kbTrust["human-reviewed"] || 0} human · ${kbTrust["machine-confirmed"] || 0} machine · ${kbTrust.unverified || 0} unverified`
+                )
+              : null,
+            spTrust
+              ? el(
+                  "span",
+                  { className: "pill", title: "Execution Plan trust (specs/** — subordinate to curated knowledge)" },
+                  `Spec Trust · ${spTrust["human-reviewed"] || 0} human · ${spTrust["machine-confirmed"] || 0} machine · ${spTrust.unverified || 0} unverified`
+                )
+              : null
+          )
+        : null;
+
     const statusLine = state.catalogStatus
       ? el(
           "div",
           { className: "subtle-meta", style: "margin-bottom:14px" },
-          `Bundle Notes · ${state.catalogStatus.entry_count ?? 0} entries · Mode: ${state.catalogMode}`
+          `Bundle Notes · ${state.catalogStatus.entry_count ?? 0} entries · Scope: ${state.catalogScope} · Mode: ${state.catalogMode}`
         )
       : null;
 
@@ -2857,7 +3001,19 @@
             el(
               "div",
               { style: "display:flex;gap:8px;align-items:center" },
-              el("span", { className: `pill ${hit.trust_tier === "verified" ? "pill-ok" : ""}` }, hit.trust_tier || "draft"),
+              el(
+                "span",
+                {
+                  className: `pill ${
+                    hit.trust_tier === "human-reviewed" || hit.trust_tier === "verified"
+                      ? "pill-ok"
+                      : hit.trust_tier === "machine-confirmed"
+                      ? "pill-warn"
+                      : ""
+                  }`,
+                },
+                hit.scoped_trust || hit.trust_tier || "unverified"
+              ),
               hit.rel_path
                 ? el(
                     "button",
@@ -2881,7 +3037,7 @@
       );
     }
 
-    return el("div", {}, searchRow, statusLine, resultsWrap);
+    return el("div", {}, searchRow, trustSummaryRow, statusLine, resultsWrap);
   }
 
   function renderModelsStratumCard() {
@@ -3029,7 +3185,7 @@
     const promptInput = el("input", {
       type: "text",
       className: "text-input",
-      placeholder: "e.g. /flow:review idempotent-webhooks or /flow:implement ...",
+      placeholder: "e.g. Use the flow-completion skill to review ... or /flow-execution ...",
     });
 
     const bridgeCard = el(
@@ -3202,8 +3358,8 @@
     const kindSelect = el(
       "select",
       { className: "select-input" },
-      el("option", { value: "Spec" }, "Feature Specification (/flow:spec)"),
-      el("option", { value: "PRD" }, "Master PRD (/flow:prd)")
+      el("option", { value: "Spec" }, "Feature Specification (flow-planning)"),
+      el("option", { value: "PRD" }, "Master PRD (flow-planning)")
     );
     const slugInput = el("input", { type: "text", className: "text-input", placeholder: "Optional (auto-derived from title if left blank)" });
     const titleInput = el("input", {
@@ -3268,8 +3424,7 @@
             className: "btn",
             onClick: async () => {
               const summary = [titleInput.value.trim(), problemInput.value.trim()].filter(Boolean).join(" — ");
-              const baseCmd = kindSelect.value === "PRD" ? "/flow:prd" : "/flow:spec";
-              const cmd = summary ? `${baseCmd} ${summary}` : baseCmd;
+              const cmd = formatStudioOperationPrompt(kindSelect.value === "PRD" ? "prd" : "spec", summary);
               closeDrawers();
               await runFlowAction(cmd, `Spec in ${state.workspacePath.split("/").pop() || "Workspace"}`);
             },

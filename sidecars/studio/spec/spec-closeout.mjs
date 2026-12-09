@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { FrontmatterCodec } from "../core/frontmatter.mjs";
 import { isClosedState, readTextSafe, sha256Hex, toPosixRelative, writeTextAtomic } from "../core/fs-io.mjs";
-import { GitRunner, resolveGitIdentity } from "../core/git.mjs";
+import { GitRunner } from "../core/git.mjs";
 import { BundleGraph, BundleGraphLinter } from "../knowledge/bundle-graph.mjs";
 import { AgentsBranchSync } from "./git-spec-branch.mjs";
 import { SpecEngine } from "./spec-engine.mjs";
@@ -48,8 +48,8 @@ export class SpecCloseout {
     const headSha = this.git.isGitRepo()
       ? this.git.revParseVerify("HEAD", { short: 7 }).value || spec.last_reviewed_commit || null
       : spec.last_reviewed_commit || null;
-    const identity = resolveGitIdentity(this.workspace, { env: this.env });
-    const by = verifiedBy || `human:${identity.email}`;
+    // Never spoof human:<git-email> on automated closeout; reserve human: for explicit --verified-by human:<id>.
+    const by = verifiedBy ? String(verifiedBy).trim() : "agent:flow-closeout";
     const at = new Date().toISOString();
 
     if (reasons.length > 0) {
@@ -71,6 +71,7 @@ export class SpecCloseout {
         state: "completed",
         status: "stable",
         last_reviewed_commit: headSha,
+        verified: [{ by, at }],
         verified_by: by,
         verified_at: at,
       });
@@ -104,25 +105,44 @@ export class SpecCloseout {
   #prependArchiveLog(flowId, title, headSha) {
     const logPath = path.join(this.engine.bundleDir, "log.md");
     const dateStr = new Date().toISOString().slice(0, 10);
-    const entry = `- ${dateStr} **archive**: \`${flowId}\` — ${title} (verified at \`${headSha}\`)`;
+    const dateHeading = `## ${dateStr}`;
+    const entry = `- **archive**: \`${flowId}\` — ${title} (verified at \`${headSha}\`)`;
     const raw = readTextSafe(logPath);
     if (raw && raw.includes(entry)) return;
     if (!raw || !raw.trim()) {
-      writeTextAtomic(logPath, `# Bundle Log\n\n${entry}\n`);
+      writeTextAtomic(logPath, `# Bundle Log\n\n${dateHeading}\n\n${entry}\n`);
       return;
     }
-    const lines = raw.replace(/\r\n/g, "\n").split("\n");
-    const headingIdx = lines.findIndex((line) => /^#\s+/.test(line.trim()));
-    if (headingIdx === -1) {
-      const rest = raw.trimEnd();
-      writeTextAtomic(logPath, `# Bundle Log\n\n${entry}\n${rest ? `${rest}\n` : ""}`);
+    const normalized = raw.replace(/\r\n/g, "\n");
+    const lines = normalized.split("\n");
+    // Strip any accidental frontmatter per OKF v0.3 §9 (E006).
+    let startIdx = 0;
+    if (lines[0] === "---") {
+      const closeIdx = lines.indexOf("---", 1);
+      if (closeIdx !== -1) startIdx = closeIdx + 1;
+    }
+    const cleanLines = lines.slice(startIdx);
+    const existingDateIdx = cleanLines.findIndex((line) => line.trim() === dateHeading);
+    if (existingDateIdx !== -1) {
+      let insertAt = existingDateIdx + 1;
+      while (insertAt < cleanLines.length && cleanLines[insertAt].trim() === "") insertAt += 1;
+      cleanLines.splice(insertAt, 0, entry);
+      writeTextAtomic(logPath, `${cleanLines.join("\n").trimEnd()}\n`);
       return;
     }
-    const before = lines.slice(0, headingIdx + 1).join("\n");
-    const afterLines = lines.slice(headingIdx + 1);
+    const h1Idx = cleanLines.findIndex((line) => /^#\s+/.test(line.trim()));
+    if (h1Idx === -1) {
+      const rest = cleanLines.join("\n").trim();
+      writeTextAtomic(logPath, `# Bundle Log\n\n${dateHeading}\n\n${entry}${rest ? `\n\n${rest}` : ""}\n`);
+      return;
+    }
+    const before = cleanLines.slice(0, h1Idx + 1).join("\n");
+    const afterLines = cleanLines.slice(h1Idx + 1);
     while (afterLines.length > 0 && afterLines[0].trim() === "") afterLines.shift();
     const after = afterLines.join("\n").trimEnd();
-    const next = after ? `${before}\n\n${entry}\n${after}\n` : `${before}\n\n${entry}\n`;
+    const next = after
+      ? `${before}\n\n${dateHeading}\n\n${entry}\n\n${after}\n`
+      : `${before}\n\n${dateHeading}\n\n${entry}\n`;
     writeTextAtomic(logPath, next);
   }
 }
