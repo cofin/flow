@@ -16,6 +16,12 @@ import { buildEntrypointCommand, detectWorkspacePython } from "./bridges/python.
 import { isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
 import { readCurrentBranch } from "./core/worktree.mjs";
 import { CatalogBridge, DEFAULT_PLUGIN_ROOT } from "./knowledge/catalog.mjs";
+import {
+  initKnowledgeCatalog,
+  pullBundleFromKnowledgeCatalog,
+  pushBundleToKnowledgeCatalog,
+} from "./knowledge/kc-sync.mjs";
+import { migrateOkfBundle, scanOkfBundle, validateOkfBundle } from "./knowledge/okf-v03.mjs";
 import { DynamicModelCatalog } from "./models/inventory.mjs";
 import { AdaptiveModelRouter, DecisionEngine } from "./models/routing.mjs";
 import { BundleSnapshotBuilder } from "./snapshot.mjs";
@@ -690,6 +696,76 @@ export class StudioApiService {
 
     if (routePath === "/api/catalog-status") {
       return { status: await this.catalog.status(), facets: await this.catalog.facets() };
+    }
+
+    if (routePath === "/api/okf-validate") {
+      const ws = this.resolveWorkspace(data);
+      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      return validateOkfBundle(bundleDir, {
+        strict: Boolean(data.strict),
+        now: data.now,
+      });
+    }
+
+    if (routePath === "/api/okf-scan") {
+      const ws = this.resolveWorkspace(data);
+      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      return scanOkfBundle(bundleDir, {
+        scope: data.scope || null,
+        type: data.type || null,
+        tag: data.tag || null,
+        grep: data.grep || null,
+        current: Boolean(data.current),
+        stale: Boolean(data.stale),
+        deprecated: Boolean(data.deprecated),
+        unverified: Boolean(data.unverified),
+        now: data.now,
+      });
+    }
+
+    if (routePath === "/api/okf-migrate") {
+      const ws = this.resolveWorkspace(data);
+      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const res = migrateOkfBundle(bundleDir, {
+        dryRun: Boolean(data.dryRun),
+        defaultOffset: data.offset ? String(data.offset) : "Z",
+        now: data.now,
+      });
+      if (!data.dryRun && res.updated_files.length > 0) {
+        this.indexedWorkspaces.delete(ws);
+        this.onEvent({ type: "bundle.changed", workspacePath: ws });
+      }
+      return res;
+    }
+
+    if (routePath === "/api/okf-kc") {
+      const ws = this.resolveWorkspace(data);
+      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const action = String(data.action || "push").toLowerCase();
+      const common = {
+        bundleDir,
+        catalogYamlPath: data.manifestPath ? path.resolve(ws, String(data.manifestPath)) : null,
+        project: data.project ? String(data.project) : null,
+        location: data.location ? String(data.location) : null,
+        entryGroup: data.entryGroup ? String(data.entryGroup) : undefined,
+        dryRun: data.dryRun !== undefined ? Boolean(data.dryRun) : true,
+        env: this.env,
+      };
+      if (action === "init") {
+        return initKnowledgeCatalog(common);
+      }
+      if (action === "pull") {
+        const res = await pullBundleFromKnowledgeCatalog(common);
+        if (!common.dryRun && res.files.length > 0) {
+          this.indexedWorkspaces.delete(ws);
+          this.onEvent({ type: "bundle.changed", workspacePath: ws });
+        }
+        return res;
+      }
+      return pushBundleToKnowledgeCatalog({
+        ...common,
+        includeSpecs: Boolean(data.includeSpecs),
+      });
     }
 
     if (routePath === "/api/start-workspace-conversation") {

@@ -1,5 +1,5 @@
 /**
- * Canonical OKF v0.2 Specification Engine for Flow.
+ * Canonical OKF v0.3 Specification Engine for Flow.
  *
  * Owns spec status, scaffolding, markdown document reading, plan import,
  * dependency ordering, preflight checks, direct checklist and frontmatter sync,
@@ -34,6 +34,7 @@ import {
   hasOrderedRequiredHeadings,
   scanWikilinks,
 } from "../core/frontmatter.mjs";
+import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
 import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedback.mjs";
 
@@ -597,7 +598,7 @@ export class SpecEngine {
         ...existing,
         setup_status: "complete",
         bundle_root: this.bundleRel,
-        okf_version: "0.2",
+        okf_version: "0.3",
         workflow_preferences: {
           ...(existing.workflow_preferences || {}),
           ignore_policy: policy,
@@ -615,9 +616,10 @@ export class SpecEngine {
     }
     const indexMd = path.join(this.bundleDir, "index.md");
     if (!fs.existsSync(indexMd)) {
+      const bundleName = path.basename(this.effectiveRoot);
       writeTextAtomic(
         indexMd,
-        `---\nokf_version: "0.2"\nbundle: ${path.basename(this.effectiveRoot)}\n---\n\n# ${path.basename(this.effectiveRoot)} Bundle\n`,
+        `---\nokf_version: "0.3"\ntitle: "${bundleName} Bundle"\ndescription: "Open Knowledge Format v0.3 bundle for ${bundleName}."\nbundle: ${bundleName}\n---\n\n# ${bundleName} Bundle\n`,
       );
     }
     return { bundle_dir: this.bundleDir, ignore_policy: policy };
@@ -933,7 +935,9 @@ export class SpecEngine {
       title,
       relPath,
       absPath: specFile,
-      dispatchCommand: kind === "PRD" ? `/flow:prd ${flowId} — ${title}` : `/flow:spec ${flowId} — ${title}`,
+      dispatchCommand: formatFlowOperationPrompt(kind === "PRD" ? "prd" : "spec", {
+        target: `${flowId} — ${title}`,
+      }),
     };
   }
 

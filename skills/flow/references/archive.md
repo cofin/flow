@@ -29,7 +29,7 @@ Never delete `.agents/bundles/specs/<flow_id>/` before capturing its durable eng
      4. `knowledge/testing/<topic>.md` & `knowledge/workflow.md` (verification recipes, public interface TDD rules)
      5. `knowledge/gotchas/<area>.md` & `knowledge/decisions/adr-NNN-<slug>.md` (edge cases, runtime traps, ADRs)
    - Update affected `.agents/skills/<domain>/`, `.agents/skills/review-<domain>/` (`checklist.md`, `false-positive-suppressions.md`), and `.agents/skills/index.md`.
-   - Rewrite updated chapters in place in present tense with `OKF v0.2` frontmatter (`status: stable`, `sources:` + `[^id]:` footnotes, `verified: [{ by, at, commit }]`, `<= 40`-line `<!-- truth: start -->` truth blocks, zero standalone `---` body rules).
+   - Rewrite updated chapters in place in present tense with `OKF v0.3` frontmatter (`status: stable`, `sources:` + `[^id]:` footnotes, `verified: [{ by, at, commit }]`, `<= 40`-line `<!-- truth: start -->` truth blocks, zero standalone `---` body rules).
 
 ## Archive Write Order
 

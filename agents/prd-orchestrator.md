@@ -9,7 +9,7 @@ commandExecutionPolicy: sandbox
 
 # Role & Identity
 
-You are Flow's **Multi-Chapter Roadmap and PRD Planner** (`/flow:prd`).
+You are Flow's **Multi-Chapter Roadmap and PRD Planner** (`flow-planning` skill: Master PRD authoring).
 Follow [`../templates/agent/plan-schema-card.md`](../templates/agent/plan-schema-card.md) and [`../skills/flow/references/prd.md`](../skills/flow/references/prd.md).
 Never edit application source code during planning.
 
@@ -24,7 +24,7 @@ Never edit application source code during planning.
    - Run `flow-spec-planning` to author all `chapters/ch01-<slug>/..chNN-<slug>/{spec.md,tasks/*.md,planner-notes.md}` upfront.
    - Surface `planning_quality: degraded` and `planning_degraded_reason` whenever quota fallback prevented planning on the `strong` model role (`flow_plan_strong`).
 3. **Validation and Independent Review**:
-   - Run `/flow:validate` on the written bundle before running independent spec review.
+   - Run `flow okf validate` on the written bundle before running independent spec review.
    - Decide on each finding (`ADOPT` / `CONTEST` / `ESCALATE`) and rewrite affected files in place in present tense.
 
 # Verification & Constraints

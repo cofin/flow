@@ -1,7 +1,9 @@
 /**
- * Shared OKF v0.2 YAML frontmatter codec, fence-aware heading checks,
+ * Shared OKF v0.3 YAML 1.2 Core Schema frontmatter codec, fence-aware heading checks,
  * truth-block extractor, wikilink scanner, and prompt-injection fences.
  */
+
+import { parseDocument, stringify as stringifyYaml } from "./yaml.bundle.mjs";
 
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 const TRUTH_RE = /<!--\s*truth:\s*start\s*-->([\s\S]*?)<!--\s*truth:\s*end\s*-->/g;
@@ -111,15 +113,69 @@ export function parseYamlSubset(yamlText) {
 }
 
 /**
- * Parse YAML frontmatter and body from Markdown text.
+ * Parse YAML 1.2 Core Schema mapping text, rejecting duplicate keys per OKF v0.3 §4.
+ *
+ * @param {string} yamlText
+ * @param {{ lineOffset?: number }} [options]
+ * @returns {{ state: "ok" | "duplicate" | "error", data: Record<string, any>, error: string | null, duplicateKey: { key: string, line: number } | null }}
+ */
+export function parseOkfYamlMapping(yamlText, { lineOffset = 1 } = {}) {
+  const doc = parseDocument(String(yamlText ?? ""), {
+    schema: "core",
+    uniqueKeys: true,
+    strict: false,
+    lineCounter: undefined,
+  });
+  if (doc.errors && doc.errors.length > 0) {
+    const first = doc.errors[0];
+    const msg = String(first.message || "invalid YAML").split("\n")[0];
+    if (first.code === "DUPLICATE_KEY" || /Map keys must be unique/i.test(msg)) {
+      const snippet = String(yamlText ?? "");
+      const offset = Array.isArray(first.pos) ? first.pos[0] : 0;
+      const relLine = snippet.slice(0, Math.max(0, offset)).split("\n").length;
+      const lineText = snippet.split("\n")[relLine - 1] || "";
+      const keyMatch = lineText.trim().match(/^([^:#]+):/);
+      const dupKey = keyMatch ? keyMatch[1].trim().replace(/^["']|["']$/g, "") : "unknown";
+      return {
+        state: "duplicate",
+        data: {},
+        error: msg,
+        duplicateKey: { key: dupKey, line: lineOffset + relLine },
+      };
+    }
+    return { state: "error", data: {}, error: msg, duplicateKey: null };
+  }
+  const value = doc.toJS();
+  if (value === null || value === undefined) {
+    return { state: "ok", data: {}, error: null, duplicateKey: null };
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    return { state: "error", data: {}, error: "frontmatter is not a YAML mapping", duplicateKey: null };
+  }
+  return { state: "ok", data: value, error: null, duplicateKey: null };
+}
+
+/**
+ * Parse YAML frontmatter and body from Markdown text using YAML 1.2 Core Schema.
  *
  * @param {string} rawText
- * @returns {{ frontmatter: Record<string, any>, data: Record<string, any>, body: string, hasFrontmatter: boolean, frontmatterEndLine: number, bodyLine: number }}
+ * @returns {{
+ *   frontmatter: Record<string, any>,
+ *   data: Record<string, any>,
+ *   body: string,
+ *   hasFrontmatter: boolean,
+ *   frontmatterEndLine: number,
+ *   bodyLine: number,
+ *   state: "ok" | "absent" | "duplicate" | "error" | "unclosed",
+ *   parseError: string | null,
+ *   duplicateKey: { key: string, line: number } | null
+ * }}
  */
 export function parseFrontmatter(rawText) {
-  const normalized = String(rawText || "").replace(/\r\n/g, "\n");
-  const match = normalized.match(FRONTMATTER_RE);
-  if (!match) {
+  const withoutBom = String(rawText || "").replace(/^\uFEFF/, "");
+  const normalized = withoutBom.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  if (lines.length === 0 || lines[0].replace(/\r$/, "") !== "---") {
     return {
       frontmatter: {},
       data: {},
@@ -127,19 +183,44 @@ export function parseFrontmatter(rawText) {
       hasFrontmatter: false,
       frontmatterEndLine: 0,
       bodyLine: 1,
+      state: "absent",
+      parseError: null,
+      duplicateKey: null,
     };
   }
-  const yamlText = match[1];
-  const body = match[2];
-  const fmLines = yamlText.split("\n").length;
-  const parsed = parseYamlSubset(yamlText);
+  let closeIdx = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].replace(/\r$/, "") === "---") {
+      closeIdx = i;
+      break;
+    }
+  }
+  if (closeIdx === -1) {
+    return {
+      frontmatter: {},
+      data: {},
+      body: "",
+      hasFrontmatter: true,
+      frontmatterEndLine: lines.length,
+      bodyLine: lines.length + 1,
+      state: "unclosed",
+      parseError: "the closing --- line is missing",
+      duplicateKey: null,
+    };
+  }
+  const yamlText = lines.slice(1, closeIdx).join("\n");
+  const body = lines.slice(closeIdx + 1).join("\n");
+  const parsed = parseOkfYamlMapping(yamlText, { lineOffset: 1 });
   return {
-    frontmatter: parsed,
-    data: parsed,
+    frontmatter: parsed.data,
+    data: parsed.data,
     body,
     hasFrontmatter: true,
-    frontmatterEndLine: fmLines + 2,
-    bodyLine: fmLines + 3,
+    frontmatterEndLine: closeIdx + 1,
+    bodyLine: closeIdx + 2,
+    state: parsed.state,
+    parseError: parsed.error,
+    duplicateKey: parsed.duplicateKey,
   };
 }
 
@@ -262,7 +343,7 @@ export class FrontmatterCodec {
   }
 
   /**
-   * Format a key assignment (scalar or array of scalars) as YAML line(s).
+   * Format a key assignment (scalar, array, or nested mapping) as YAML line(s).
    *
    * @param {string} key
    * @param {any} value
@@ -271,7 +352,16 @@ export class FrontmatterCodec {
   static formatFieldLines(key, value) {
     if (Array.isArray(value)) {
       if (value.length === 0) return [`${key}: []`];
-      return [`${key}:`, ...value.map((item) => `  - ${FrontmatterCodec.formatScalar(item)}`)];
+      if (value.every((item) => item === null || typeof item !== "object")) {
+        return [`${key}:`, ...value.map((item) => `  - ${FrontmatterCodec.formatScalar(item)}`)];
+      }
+      const rendered = stringifyYaml({ [key]: value }, { lineWidth: 0 }).trimEnd();
+      return rendered.split("\n");
+    }
+    if (value !== null && typeof value === "object") {
+      if (Object.keys(value).length === 0) return [`${key}: {}`];
+      const rendered = stringifyYaml({ [key]: value }, { lineWidth: 0 }).trimEnd();
+      return rendered.split("\n");
     }
     return [`${key}: ${FrontmatterCodec.formatScalar(value)}`];
   }

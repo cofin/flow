@@ -1,6 +1,6 @@
 # OKF Frontmatter and Tagging Guide
 
-This reference provides concrete frontmatter templates, tagging taxonomies, and integrity rules for authoring Open Knowledge Format (OKF v0.2) concept documents.
+This reference provides concrete frontmatter templates, tagging taxonomies, and integrity rules for authoring Open Knowledge Format (OKF v0.3) concept documents.
 
 ## Contents
 

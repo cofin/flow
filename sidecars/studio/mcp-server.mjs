@@ -14,6 +14,12 @@ import { fileURLToPath } from "node:url";
 
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { isInternalSidecarPath } from "./core/fs-io.mjs";
+import {
+  initKnowledgeCatalog,
+  pullBundleFromKnowledgeCatalog,
+  pushBundleToKnowledgeCatalog,
+} from "./knowledge/kc-sync.mjs";
+import { migrateOkfBundle, scanOkfBundle, validateOkfBundle } from "./knowledge/okf-v03.mjs";
 import { StudioApiService, StudioRequestError } from "./router.mjs";
 import { SpecFeedbackStore } from "./spec/feedback.mjs";
 import { GitBranchSpecScanner, SpecPrPublisher } from "./spec/git-spec-branch.mjs";
@@ -170,6 +176,31 @@ const BASE_FLOW_MCP_TOOLS = Object.freeze([
       required: ["flow_id"],
     },
   },
+  {
+    name: "flow_okf",
+    description: "Validate, scan, migrate, or sync OKF v0.3 knowledge bundles.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        workspace: { type: "string" },
+        action: {
+          type: "string",
+          enum: ["validate", "scan", "migrate", "kc_init", "kc_push", "kc_pull"],
+        },
+        bundle_dir: { type: "string" },
+        scope: { type: "string", enum: ["knowledge", "product", "research", "spec"] },
+        type: { type: "string" },
+        tag: { type: "string" },
+        grep: { type: "string" },
+        strict: { type: "boolean" },
+        dry_run: { type: "boolean" },
+        include_specs: { type: "boolean" },
+        project: { type: "string" },
+        location: { type: "string" },
+        entry_group: { type: "string" },
+      },
+    },
+  },
 ]);
 
 export const FLOW_MCP_TOOLS = BASE_FLOW_MCP_TOOLS;
@@ -283,19 +314,22 @@ export function buildStatusCardMcpAppHtml() {
     '  <meta name="viewport" content="width=device-width, initial-scale=1">',
     "  <title>Flow Status</title>",
     "  <style>",
-    "    body { margin: 0; padding: 12px 14px; background: var(--color-background-primary, #fff); color: var(--color-text-primary, #1f1f1f); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; }",
+    "    :root { color-scheme: light dark; --card-bg: light-dark(#ffffff, #18181b); --card-surface: light-dark(#f4f4f5, #27272a); --card-track: light-dark(#e4e4e7, #3f3f46); --card-fg: light-dark(#18181b, #f4f4f5); --card-muted: light-dark(#52525b, #a1a1aa); --card-border: light-dark(#e4e4e7, #3f3f46); --card-accent: light-dark(#18181b, #e4e4e7); }",
+    "    :root[data-theme='dark'] { --card-bg: #18181b; --card-surface: #27272a; --card-track: #3f3f46; --card-fg: #f4f4f5; --card-muted: #a1a1aa; --card-border: #3f3f46; --card-accent: #e4e4e7; }",
+    "    :root[data-theme='light'] { --card-bg: #ffffff; --card-surface: #f4f4f5; --card-track: #e4e4e7; --card-fg: #18181b; --card-muted: #52525b; --card-border: #e4e4e7; --card-accent: #18181b; }",
+    "    body { margin: 0; padding: 12px 14px; background: var(--color-background-primary, var(--card-bg)); color: var(--color-text-primary, var(--card-fg)); font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px; }",
     "    .head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; }",
     "    .title { font-weight: 600; font-size: 14px; }",
     "    .actions { display: flex; gap: 6px; }",
-    "    .btn { border: 1px solid var(--color-border-primary, #d0d7de); background: var(--color-background-secondary, #f6f8fa); color: var(--color-text-primary, #1f1f1f); border-radius: 6px; padding: 3px 9px; font-size: 12px; cursor: pointer; }",
+    "    .btn { border: 1px solid var(--color-border-primary, var(--card-border)); background: var(--color-background-secondary, var(--card-surface)); color: var(--color-text-primary, var(--card-fg)); border-radius: 6px; padding: 3px 9px; font-size: 12px; font-family: inherit; cursor: pointer; }",
     "    .list { display: flex; flex-direction: column; gap: 8px; }",
-    "    .row { padding: 8px 10px; border: 1px solid var(--color-border-primary, #d0d7de); border-radius: 8px; background: var(--color-background-secondary, #f8fafc); }",
+    "    .row { padding: 8px 10px; border: 1px solid var(--color-border-primary, var(--card-border)); border-radius: 8px; background: var(--color-background-secondary, var(--card-surface)); }",
     "    .row-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }",
     "    .spec-name { font-weight: 500; }",
-    "    .badge { font-size: 11px; color: var(--color-text-secondary, #57606a); }",
-    "    .bar { height: 5px; border-radius: 999px; background: var(--color-background-tertiary, #e5e7eb); overflow: hidden; }",
-    "    .fill { height: 100%; background: var(--color-ring-primary, #2563eb); border-radius: 999px; }",
-    "    .next, .meta { margin-top: 8px; font-size: 12px; color: var(--color-text-secondary, #57606a); }",
+    "    .badge { font-size: 11px; color: var(--color-text-secondary, var(--card-muted)); }",
+    "    .bar { height: 5px; border-radius: 999px; background: var(--color-background-tertiary, var(--card-track)); overflow: hidden; }",
+    "    .fill { height: 100%; background: var(--color-ring-primary, var(--card-accent)); border-radius: 999px; }",
+    "    .next, .meta { margin-top: 8px; font-size: 12px; color: var(--color-text-secondary, var(--card-muted)); }",
     "  </style>",
     "</head>",
     "<body>",
@@ -550,6 +584,48 @@ export async function handleMcpRequest(
             draft: Boolean(args.draft),
             push: Boolean(args.push),
           });
+        }
+      } else if (name === "flow_okf") {
+        const action = String(args.action || "validate");
+        const bundleDir = args.bundle_dir ? path.resolve(ws, String(args.bundle_dir)) : engine.bundleDir;
+        if (action === "validate") {
+          payload = validateOkfBundle(bundleDir, { strict: Boolean(args.strict) });
+        } else if (action === "scan") {
+          payload = scanOkfBundle(bundleDir, {
+            scope: args.scope || null,
+            type: args.type || null,
+            tag: args.tag || null,
+            grep: args.grep || null,
+          });
+        } else if (action === "migrate") {
+          payload = migrateOkfBundle(bundleDir, { dryRun: args.dry_run !== false });
+        } else if (action === "kc_init") {
+          payload = await initKnowledgeCatalog({
+            bundleDir,
+            project: args.project || null,
+            location: args.location || null,
+            entryGroup: args.entry_group || undefined,
+            dryRun: args.dry_run !== false,
+          });
+        } else if (action === "kc_push") {
+          payload = await pushBundleToKnowledgeCatalog({
+            bundleDir,
+            project: args.project || null,
+            location: args.location || null,
+            entryGroup: args.entry_group || undefined,
+            includeSpecs: Boolean(args.include_specs),
+            dryRun: args.dry_run !== false,
+          });
+        } else if (action === "kc_pull") {
+          payload = await pullBundleFromKnowledgeCatalog({
+            bundleDir,
+            project: args.project || null,
+            location: args.location || null,
+            entryGroup: args.entry_group || undefined,
+            dryRun: args.dry_run !== false,
+          });
+        } else {
+          throw new StudioRequestError(`Unknown flow_okf action: ${action}`);
         }
       } else if (name === "flow_plan_strong" || name === "flow_verify_strong") {
         const activeRunner = runner || new CrossHarnessRunner({ defaultWorkspace: ws });

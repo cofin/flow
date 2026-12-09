@@ -12,7 +12,7 @@ Use [`interaction.md`](interaction.md), [`state.md`](state.md), and [`../../../t
 1. Read `.agents/bundles/index.md`, `product/**`, `knowledge/**`, `research/**`, and `.agents/skills/index.md`.
 2. **Parallel Read-Only Research**:
    - Keep coordinator exploration small by dispatching `flow-scout` (`run_workflow(ScriptPath="<plugin_root>/workflows/flow-scout/workflow.py", Args={"subsystems": [...], "query": "..."})`) on Google Antigravity or parallel `@researcher` subagents elsewhere ([`orchestration.md`](orchestration.md)).
-   - Promote external SDK or protocol audits into OKF v0.2 `.agents/bundles/specs/<flow_id>/research/<topic>_<YYYYMMDD>.md` notes ([`research.md`](research.md)).
+   - Promote external SDK or protocol audits into OKF v0.3 `.agents/bundles/specs/<flow_id>/research/<topic>_<YYYYMMDD>.md` notes ([`research.md`](research.md)).
 
 ### Phase 2: Open Decisions & Pre-Draft Check
 

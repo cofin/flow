@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS entries (
     rel_path VARCHAR NOT NULL,
     concept_id VARCHAR NOT NULL,
     concept_type VARCHAR NOT NULL,
+    scope VARCHAR NOT NULL DEFAULT 'knowledge',
+    authority_rank INTEGER NOT NULL DEFAULT 1,
     title VARCHAR NOT NULL,
     description VARCHAR NOT NULL,
     status VARCHAR NOT NULL,
@@ -159,6 +161,7 @@ WITH scored AS (
     WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
       AND (:concept_type IS NULL OR e.concept_type = :concept_type)
       AND (:trust_tier IS NULL OR e.trust_tier = :trust_tier)
+      AND (:scope IS NULL OR e.scope = :scope)
 )
 SELECT
     e.entry_id,
@@ -172,6 +175,8 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     s.bm25_score,
     CAST(NULL AS DOUBLE) AS semantic_score,
     s.bm25_score AS rrf_score
@@ -179,7 +184,7 @@ FROM scored AS s
 INNER JOIN entries AS e
     ON e.entry_id = s.entry_id
 WHERE s.bm25_score IS NOT NULL
-ORDER BY s.bm25_score DESC, e.entry_id ASC
+ORDER BY s.bm25_score DESC, e.authority_rank ASC, e.entry_id ASC
 LIMIT :limit_rows;
 
 -- name: search-sql-bm25
@@ -223,6 +228,7 @@ scored AS (
     WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
       AND (:concept_type IS NULL OR e.concept_type = :concept_type)
       AND (:trust_tier IS NULL OR e.trust_tier = :trust_tier)
+      AND (:scope IS NULL OR e.scope = :scope)
     GROUP BY et.entry_id
 )
 SELECT
@@ -237,13 +243,15 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     s.bm25_score,
     CAST(NULL AS DOUBLE) AS semantic_score,
     s.bm25_score AS rrf_score
 FROM scored AS s
 INNER JOIN entries AS e
     ON e.entry_id = s.entry_id
-ORDER BY s.bm25_score DESC, e.entry_id ASC
+ORDER BY s.bm25_score DESC, e.authority_rank ASC, e.entry_id ASC
 LIMIT :limit_rows;
 
 -- name: search-semantic
@@ -268,6 +276,8 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     CAST(NULL AS DOUBLE) AS bm25_score,
     v.semantic_score,
     v.semantic_score AS rrf_score
@@ -277,7 +287,8 @@ INNER JOIN entries AS e
 WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
   AND (:concept_type IS NULL OR e.concept_type = :concept_type)
   AND (:trust_tier IS NULL OR e.trust_tier = :trust_tier)
-ORDER BY v.semantic_score DESC, e.entry_id ASC
+  AND (:scope IS NULL OR e.scope = :scope)
+ORDER BY v.semantic_score DESC, e.authority_rank ASC, e.entry_id ASC
 LIMIT :limit_rows;
 
 -- name: search-hybrid-fts-rrf
@@ -290,6 +301,7 @@ WITH filtered_entries AS (
     WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
       AND (:concept_type IS NULL OR e.concept_type = :concept_type)
       AND (:trust_tier IS NULL OR e.trust_tier = :trust_tier)
+      AND (:scope IS NULL OR e.scope = :scope)
 ),
 bm25_raw AS (
     SELECT
@@ -350,13 +362,15 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     f.bm25_score,
     f.semantic_score,
     f.rrf_score
 FROM fused AS f
 INNER JOIN entries AS e
     ON e.entry_id = f.entry_id
-ORDER BY f.rrf_score DESC, e.entry_id ASC
+ORDER BY f.rrf_score DESC, e.authority_rank ASC, e.entry_id ASC
 LIMIT :limit_rows;
 
 -- name: search-hybrid-sql-rrf
@@ -370,6 +384,7 @@ WITH filtered_entries AS (
     WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
       AND (:concept_type IS NULL OR e.concept_type = :concept_type)
       AND (:trust_tier IS NULL OR e.trust_tier = :trust_tier)
+      AND (:scope IS NULL OR e.scope = :scope)
 ),
 query_tokens AS (
     SELECT DISTINCT
@@ -457,13 +472,15 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     f.bm25_score,
     f.semantic_score,
     f.rrf_score
 FROM fused AS f
 INNER JOIN entries AS e
     ON e.entry_id = f.entry_id
-ORDER BY f.rrf_score DESC, e.entry_id ASC
+ORDER BY f.rrf_score DESC, e.authority_rank ASC, e.entry_id ASC
 LIMIT :limit_rows;
 
 -- name: find-provenance
@@ -491,6 +508,8 @@ SELECT
     e.truth_block,
     e.status,
     e.state,
+    e.scope,
+    e.authority_rank,
     CAST(NULL AS DOUBLE) AS bm25_score,
     CAST(NULL AS DOUBLE) AS semantic_score,
     me.citation_count AS rrf_score
@@ -498,7 +517,7 @@ FROM matched_entries AS me
 INNER JOIN entries AS e
     ON e.entry_id = me.entry_id
 WHERE (:workspace_id IS NULL OR e.workspace_id = :workspace_id)
-ORDER BY me.citation_count DESC, e.title ASC
+ORDER BY me.citation_count DESC, e.authority_rank ASC, e.title ASC
 LIMIT :limit_rows;
 
 -- name: select-entry-by-id
@@ -522,7 +541,9 @@ SELECT
     frontmatter_json,
     content_sha256,
     mtime_ms,
-    file_size
+    file_size,
+    scope,
+    authority_rank
 FROM entries
 WHERE entry_id = :entry_id;
 
@@ -589,6 +610,15 @@ SELECT
     COUNT(*)::INTEGER AS count
 FROM entries
 GROUP BY trust_tier
+ORDER BY count DESC, value ASC;
+
+-- name: select-scope-facets
+-- dialect: duckdb
+SELECT
+    scope AS value,
+    COUNT(*)::INTEGER AS count
+FROM entries
+GROUP BY scope
 ORDER BY count DESC, value ASC;
 
 -- name: select-broken-links

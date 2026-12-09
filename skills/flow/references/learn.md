@@ -6,7 +6,7 @@ It combines four operations into one workflow that can run **at any point**:
 
 - **`refresh`**: Cross-machine (`git pull`) and cross-harness catch-up.
 - **`sync`**: Projecting `tasks/*.md`, `chapters/<ch_id>/spec.md`, and Git commits into `chapters/index.md`, root `spec.md` checklists, and `## 6. Current State & Remaining Plan Snapshot` in present tense.
-- **`knowledge`**: Parallel OKF v0.2 knowledge updates across namespaces, domain glossary sharpening, and `.agents/skills/` updates.
+- **`knowledge`**: Parallel OKF v0.3 knowledge updates across namespaces, domain glossary sharpening, and `.agents/skills/` updates.
 - **`docs`**: Updating user-facing docs (`README.md`, `docs/`) to match current code via [`../../flow-docs/SKILL.md`](../../flow-docs/SKILL.md).
 
 ## Phase 1: Catch-Up & Drift Assessment
@@ -41,7 +41,7 @@ It combines four operations into one workflow that can run **at any point**:
      - **Idiomatic Patterns & Anti-Patterns (`knowledge/patterns/<topic>.md`)**: Document reusable patterns anchored to `path/to/file::Symbol`, paired with anti-patterns and `Reason:` notes.
      - **Verification & Testing (`knowledge/testing/<topic>.md` & `knowledge/workflow.md`)**: Document canonical test file mappings, local test doubles vs. external boundary mocks, real-code test rules, and fast inner-loop commands.
      - **Operational Gotchas & ADRs (`knowledge/gotchas/<area>.md` & `knowledge/decisions/adr-NNN-<slug>.md`)**: Document non-obvious footguns and apply the **ADR Filter** (*hard to reverse + surprising without context + genuine trade-off*).
-2. **Enforce `OKF v0.2` & Current-State Rules ([`../../flow-docs/references/agent-context.md`](../../flow-docs/references/agent-context.md))**:
+2. **Enforce `OKF v0.3` & Current-State Rules ([`../../flow-docs/references/agent-context.md`](../../flow-docs/references/agent-context.md))**:
    - **Codebase Truth Only**: Delete claims whose files or symbols no longer exist.
    - **Single-Sentence Scope Test**: If a chapter needs more than one sentence in `description:` or exceeds `~200` lines, split it into sub-chapters under `knowledge/<namespace>/<subsystem>/<topic>.md` with a frontmatter-free `index.md`.
    - **Current State Only**: Rewrite drifted sections in place in present tense. Delete chronological narrative (`"added in flow X"`), `Revision History` sections, standalone `---` body rules, and filler prose.
@@ -61,7 +61,7 @@ It combines four operations into one workflow that can run **at any point**:
 
 ## Phase 4: Index Rebuild, Log & Status Summary
 
-1. Rebuild root `.agents/bundles/index.md` (`okf_version: "0.2"`) and frontmatter-free subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `specs/<flow_id>/chapters/index.md`), verifying every relative link resolves.
+1. Rebuild root `.agents/bundles/index.md` (`okf_version: "0.3"`) and frontmatter-free subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `research/index.md`, `specs/index.md`, `specs/<flow_id>/chapters/index.md`), verifying every relative link resolves.
 2. Prepend an ISO-dated `synthesize` or `verify` entry to `.agents/bundles/log.md`.
 3. Present a scannable **Status Summary**:
    - **Flow & Environment**: Active `flow_id`, `state`, `current_chapter` (`k/N chapters`), `plan_revision`, `branch @ HEAD`, and working tree status.

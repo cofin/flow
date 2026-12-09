@@ -17,6 +17,7 @@ import {
   writeJsonAtomic,
 } from "../core/fs-io.mjs";
 import { resolveGitIdentity } from "../core/git.mjs";
+import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { DEFAULT_FEEDBACK_STORE_DIR, findCommonGitDir, resolveWorktreeContext } from "../core/worktree.mjs";
 
 export const VALID_COMMENT_KINDS = new Set(["feedback", "change_request", "question", "approval"]);
@@ -765,13 +766,14 @@ export class SpecFeedbackStore {
   }
 
   /**
-   * Format an actionable `/flow:revise` prompt from open review items.
+   * Format an actionable `flow-planning` revision prompt from open review items.
    *
    * @param {string} relPathOrFlowId
    * @param {string | null} [flowIdHint]
    * @param {any[] | null} [preloadedComments]
+   * @param {{ harness?: string | null }} [options]
    */
-  buildRevisePrompt(relPathOrFlowId, flowIdHint = null, preloadedComments = null) {
+  buildRevisePrompt(relPathOrFlowId, flowIdHint = null, preloadedComments = null, { harness = null } = {}) {
     const inferredFlow = flowIdHint || this.inferFlowId(relPathOrFlowId);
     const targetId = inferredFlow || relPathOrFlowId;
     const rawComments =
@@ -779,7 +781,7 @@ export class SpecFeedbackStore {
       (relPathOrFlowId.includes("/") ? this.list(relPathOrFlowId) : this.listForFlow(targetId));
     const unresolved = rawComments.filter((c) => c.state === "open" && c.commentKind !== "approval");
     const lines = [
-      `/flow:revise ${targetId}`,
+      formatFlowOperationPrompt("revise", { harness, target: targetId }),
       "",
       relPathOrFlowId.includes("/")
         ? `Apply the following line-anchored review notes on \`${relPathOrFlowId}\`:`

@@ -58,7 +58,7 @@ When dispatching reviewers, enforce these isolation rules:
 
 - **Spec & Roadmap Sync**: Verify `chapters/<ch_id>/spec.md`, `chapters/index.md`, and root `specs/<flow_id>/spec.md` match implemented types, signatures, and behavior in present tense.
 - **Downstream Chapter Impact Check**: Flag `Important` or `Critical` if a shared cross-chapter type or signature changed without updating root `specs/<flow_id>/spec.md` and syncing (or marking `empirical_dependent` for `/flow:revise`) impacted chapters `chK..chNN`.
-- **Snapshot & Documentation Truth**: Verify `## 6. Current State & Remaining Plan Snapshot` matches current reality and remaining work, and every `knowledge/**` and `README.md` / `docs/**` file in `## 3. Documentation & OKF Knowledge Plan` (`[k/N files documented]`) is updated and OKF v0.2 compliant.
+- **Snapshot & Documentation Truth**: Verify `## 6. Current State & Remaining Plan Snapshot` matches current reality and remaining work, and every `knowledge/**` and `README.md` / `docs/**` file in `## 3. Documentation & OKF Knowledge Plan` (`[k/N files documented]`) is updated and OKF v0.3 compliant.
 
 ### Repository Standards & Structural Code Smells (`@code-reviewer`)
 

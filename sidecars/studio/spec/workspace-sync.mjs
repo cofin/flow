@@ -9,6 +9,7 @@ import { isClosedState, readTextSafe, writeTextAtomic } from "../core/fs-io.mjs"
 import { GitRunner } from "../core/git.mjs";
 import { DEFAULT_SPEC_BRANCH } from "../core/worktree.mjs";
 import { AgentsBranchSync, OrphanSpecBranchSync } from "./git-spec-branch.mjs";
+import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { SpecActivity } from "./spec-activity.mjs";
 import { SpecEngine, taskRefPath, writeTaskUpdates } from "./spec-engine.mjs";
 
@@ -77,8 +78,8 @@ export class WorkspaceSync {
     report.attention = attention;
 
     if (count(report.looks_done) > 0) report.next = "flow sync";
-    else if (report.next_runnable_flow) report.next = `/flow:implement ${report.next_runnable_flow}`;
-    else if (report.finishable_flow) report.next = `/flow:finish ${report.finishable_flow}`;
+    else if (report.next_runnable_flow) report.next = formatFlowOperationPrompt("implement", { target: report.next_runnable_flow });
+    else if (report.finishable_flow) report.next = formatFlowOperationPrompt("finish", { target: report.finishable_flow });
     else report.next = null;
     return report;
   }

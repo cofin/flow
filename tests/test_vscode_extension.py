@@ -396,7 +396,9 @@ process.stdout.write(JSON.stringify({
     api_resp = next(m for m in out["postedWebviewMessages"] if m.get("type") == "apiResponse" and m.get("id") == 42)
     assert api_resp["result"]["specs"][0]["flowId"] == "studio-ui"
     assert any(
-        cmd["id"] == "workbench.action.chat.open" and "/flow:revise studio-ui" in cmd["args"][0]["query"]
+        cmd["id"] == "workbench.action.chat.open"
+        and "/flow:flow-planning" in cmd["args"][0]["query"]
+        and "studio-ui" in cmd["args"][0]["query"]
         for cmd in out["executedHostCommands"]
     )
 

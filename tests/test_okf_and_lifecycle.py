@@ -1969,7 +1969,7 @@ def test_workspace_sync_bundle_migrator_and_closeout(tmp_path: Path) -> None:
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["syncRes"]["closed_tasks"][0]["task_id"] == "demo-flow:t01"
     assert out["closeRes"]["ok"] is True
-    assert out["closeRes"]["verified"]["by"].startswith("human:")
+    assert out["closeRes"]["verified"]["by"] == "agent:flow-closeout"
     assert (bundle / "log.md").is_file()
     assert (bundle / "specs" / "index.md").is_file()
 

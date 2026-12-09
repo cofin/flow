@@ -9,7 +9,7 @@ description: "Use when a repository has .agents, or when routing Flow lifecycle 
 
 ## Trigger
 
-Use Flow when `.agents/` exists (in the workspace or linked primary Git worktree), spec bundles live under `.agents/bundles/specs/`, or the user requests a Flow action. Pair interactive `/flow:*` skills with the `flow` CLI (`bin/flow.mjs`, or install to `~/.local/bin/flow` via `flow install-cli`) for sync, multi-branch spec discovery, review notes, setup alignment, and catalog linting.
+Use Flow when `.agents/` exists, specs live under `.agents/bundles/specs/`, or the user requests a Flow action. Trigger skills natively (`/flow-*` in Antigravity and Cursor, `/flow:flow-*` in Claude and VS Code, `$flow:flow-*` in Codex, `flow-*` in OpenCode) and run `bin/flow.mjs` or `flow-okf` for sync and OKF v0.3 validation.
 
 ## Workflow
 
@@ -35,7 +35,7 @@ flow sync --dry-run --json
 ## Guardrails
 
 - Load only the selected lifecycle skill and its reference procedure so unrelated prompt budgets stay free.
-- Keep root specifications (`specs/<flow_id>/spec.md`), chapter catalogs (`chapters/index.md`), chapter specs (`chapters/<ch_id>/spec.md`), and task worksheets (`tasks/<id>-<slug>.md`) synchronized in place in present tense ([`references/state.md`](references/state.md)). This prevents spec drift from live Git state; validate OKF writes with `/flow:validate`.
+- Keep root specifications (`specs/<flow_id>/spec.md`), chapter catalogs (`chapters/index.md`), chapter specs (`chapters/<ch_id>/spec.md`), and task worksheets (`tasks/<id>-<slug>.md`) synchronized in place in present tense ([`references/state.md`](references/state.md)). This prevents spec drift from live Git state; validate OKF v0.3 writes with `flow okf validate`.
 - Scale process and models proportionally ([`orchestration.md`](references/orchestration.md), [`skills-subagents-and-mcp-limits.md`](../multi-harness-plugins/references/skills-subagents-and-mcp-limits.md)). Call shipped workflows (`flow-scout`, `flow-spec-planning`, `flow-chapter-pipeline`, `flow-dual-review`) with `type_name="self"` on Google Antigravity so tools stay active.
 - Keep planning and spec review on the `strong` model role and warn when `planning_quality: degraded`. Use briefs and let `flow sync` update checklists between steps. Never mark chapters or tasks `deferred` without `deferred_by: "user"`.
 - In linked `git worktree` checkouts, reuse the symlinked `.venv` via `uv run --no-sync` to avoid redundant environment builds. Edit worktree `.agents/` when `ignore_policy` is `shared`, and edit the primary checkout's `.agents/` when `local-only`.

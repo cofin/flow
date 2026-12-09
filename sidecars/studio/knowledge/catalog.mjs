@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveCatalogWorkerCommand } from "../bridges/python.mjs";
 import { parseFrontmatter, extractTruthBlock, scanWikilinks, wrapUntrustedSnippet } from "../core/frontmatter.mjs";
+import { asOkfList, asOkfTags, evaluateTrust, resolveOkfPath } from "./okf-v03.mjs";
 import {
   deriveWorkspaceId,
   isExistingDir,
@@ -111,12 +112,13 @@ export class NodeBm25FallbackCatalog {
         const relPath = toPosixRelative(wsRoot, mdFile);
         const title = String(frontmatter.title || body.match(/^#\s+(.+?)\s*$/m)?.[1] || path.basename(mdFile, ".md"));
         const description = String(frontmatter.description || "");
-        const status = String(frontmatter.status || "draft");
+        const trustEval = evaluateTrust(frontmatter, { relToBundle });
+        const status = trustEval.status;
         const state = frontmatter.state ? String(frontmatter.state) : null;
         const truthBlock = extractTruthBlock(body);
-        const trustTier = resolveTrustTier(frontmatter, status);
+        const trustTier = trustEval.trust_tier;
         const conceptType = String(frontmatter.type || inferConceptType(relToBundle));
-        const tags = Array.isArray(frontmatter.tags) ? frontmatter.tags.map(String) : [];
+        const tags = asOkfTags(frontmatter.tags);
 
         const fieldTerms = [
           ...tokenize(title),
@@ -137,6 +139,13 @@ export class NodeBm25FallbackCatalog {
           rel_path: relPath,
           concept_id: conceptId,
           concept_type: conceptType,
+          scope: trustEval.scope,
+          trust_bucket: trustEval.trust_bucket,
+          authority_rank: trustEval.authority_rank,
+          scoped_trust: trustEval.scoped_trust,
+          verified_before_change: trustEval.verified_before_change,
+          stale: trustEval.stale,
+          superseded_by: frontmatter.superseded_by ? String(frontmatter.superseded_by) : null,
           title,
           description,
           status,
@@ -148,7 +157,7 @@ export class NodeBm25FallbackCatalog {
           frontmatter_json: JSON.stringify(frontmatter),
           docLen: Math.max(fieldTerms.length, 1),
           tf,
-          sources: extractSources(entryId, wsRoot, frontmatter),
+          sources: extractSources(entryId, wsRoot, bundleRoot, mdFile, frontmatter),
           links: extractLinks(entryId, workspaceId, bundleRoot, mdFile, body),
         });
         indexed += 1;
@@ -192,6 +201,7 @@ export class NodeBm25FallbackCatalog {
     const hits = [];
     for (const d of docs) {
       if (params.workspace_id && d.workspace_id !== params.workspace_id) continue;
+      if (params.scope && d.scope !== params.scope && d.trust_bucket !== params.scope) continue;
       if (params.concept_type && d.concept_type !== params.concept_type) continue;
       if (params.trust_tier && d.trust_tier !== params.trust_tier) continue;
       let score = 0;
@@ -202,6 +212,9 @@ export class NodeBm25FallbackCatalog {
         score += idf * ((tfVal * 2.2) / (tfVal + 1.2 * (0.25 + 0.75 * (d.docLen / avgDocLen))));
       }
       if (score > 0) {
+        // Curated knowledge/product (rank 1) outranks research (rank 2) and working specs (rank 3).
+        const authorityMultiplier = d.authority_rank === 1 ? 1.15 : d.authority_rank === 2 ? 1.0 : 0.85;
+        const weightedScore = score * authorityMultiplier;
         const isExternal = Boolean(primaryWsId && d.workspace_id !== primaryWsId);
         const snippetRaw = d.truth_block || d.description || d.body_markdown.slice(0, 240);
         hits.push({
@@ -210,6 +223,9 @@ export class NodeBm25FallbackCatalog {
           rel_path: d.rel_path,
           concept_id: d.concept_id,
           concept_type: d.concept_type,
+          scope: d.scope,
+          authority_rank: d.authority_rank,
+          scoped_trust: d.scoped_trust,
           title: d.title,
           description: d.description,
           snippet: isExternal ? wrapUntrustedSnippet(snippetRaw, `${d.workspace_id}:${d.rel_path}`) : snippetRaw,
@@ -220,7 +236,7 @@ export class NodeBm25FallbackCatalog {
           state: d.state,
           bm25_score: score,
           semantic_score: null,
-          rrf_score: score,
+          rrf_score: weightedScore,
         });
       }
     }
@@ -279,16 +295,28 @@ export class NodeBm25FallbackCatalog {
     const ws = {};
     const types = {};
     const trust = {};
+    const scopes = {};
+    const trustByScope = { knowledge: {}, research: {}, spec: {} };
     for (const d of this.entries.values()) {
       ws[d.workspace_id] = (ws[d.workspace_id] || 0) + 1;
       types[d.concept_type] = (types[d.concept_type] || 0) + 1;
       trust[d.trust_tier] = (trust[d.trust_tier] || 0) + 1;
+      scopes[d.scope] = (scopes[d.scope] || 0) + 1;
+      const bucket = d.trust_bucket || "knowledge";
+      if (!trustByScope[bucket]) trustByScope[bucket] = {};
+      trustByScope[bucket][d.trust_tier] = (trustByScope[bucket][d.trust_tier] || 0) + 1;
     }
     const toBuckets = (obj) =>
       Object.entries(obj)
         .map(([value, count]) => ({ value, count }))
         .sort((a, b) => b.count - a.count);
-    return { workspaces: toBuckets(ws), concept_types: toBuckets(types), trust_tiers: toBuckets(trust) };
+    return {
+      workspaces: toBuckets(ws),
+      concept_types: toBuckets(types),
+      trust_tiers: toBuckets(trust),
+      scopes: toBuckets(scopes),
+      trust_by_scope: trustByScope,
+    };
   }
 
   drift(workspaceId = null) {
@@ -501,19 +529,6 @@ export class CatalogBridge {
   }
 }
 
-function resolveTrustTier(fm, status) {
-  if (Array.isArray(fm.verified)) {
-    for (const v of fm.verified) {
-      if (v && typeof v === "object" && String(v.by || "").startsWith("human:")) return "human-reviewed";
-    }
-    for (const v of fm.verified) {
-      if (v && typeof v === "object" && String(v.by || "").startsWith("agent:")) return "agent-verified";
-    }
-  }
-  if (["stable", "accepted", "completed"].includes(status.toLowerCase())) return "verified";
-  return "draft";
-}
-
 function inferConceptType(relToBundle) {
   if (relToBundle.startsWith("specs/")) return "Spec";
   if (relToBundle.includes("decisions/")) return "Decision";
@@ -522,23 +537,34 @@ function inferConceptType(relToBundle) {
   return "Concept";
 }
 
-function extractSources(entryId, wsRoot, fm) {
-  if (!Array.isArray(fm.sources)) return [];
-  return fm.sources
+function extractSources(entryId, wsRoot, bundleRoot, mdFile, fm) {
+  return asOkfList(fm.sources)
     .filter((s) => s && typeof s === "object" && s.resource)
     .map((s, idx) => {
       const resource = String(s.resource).trim();
       const [rawFile, sym] = resource.includes("::") ? resource.split("::", 2) : [resource, null];
-      const filePath = resource.startsWith("http") ? null : rawFile.replace(/^\.\//, "");
-      const exists = filePath ? fs.existsSync(path.join(wsRoot, filePath)) : true;
+      if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(resource) || resource.startsWith("//")) {
+        return {
+          entry_id: entryId,
+          source_id: String(s.id || `src-${idx + 1}`),
+          resource,
+          file_path: null,
+          symbol_name: sym,
+          title: s.title ? String(s.title) : null,
+          resource_exists: true,
+        };
+      }
+      const bundleResolved = resolveOkfPath(bundleRoot, mdFile, rawFile, { field: true, rootFallback: false });
+      const filePath = rawFile.replace(/^\.\//, "");
+      const wsExists = fs.existsSync(path.join(wsRoot, filePath.replace(/^\/+/, "")));
       return {
         entry_id: entryId,
         source_id: String(s.id || `src-${idx + 1}`),
         resource,
-        file_path: filePath,
+        file_path: filePath.replace(/^\/+/, ""),
         symbol_name: sym,
         title: s.title ? String(s.title) : null,
-        resource_exists: exists,
+        resource_exists: bundleResolved.kind === "found" || wsExists,
       };
     });
 }
@@ -554,11 +580,12 @@ function extractLinks(entryId, workspaceId, bundleRoot, mdFile, body) {
     const cleanRel = rawTarget.split("#")[0];
     if (!cleanRel || seen.has(cleanRel)) continue;
     seen.add(cleanRel);
-    const resolved = path.resolve(path.dirname(mdFile), cleanRel);
-    const exists = fs.existsSync(resolved);
+    const { kind, resolvedPath } = resolveOkfPath(bundleRoot, mdFile, cleanRel, { field: false, rootFallback: false });
+    const fallbackResolved = path.resolve(path.dirname(mdFile), cleanRel.replace(/^\/+/, ""));
+    const exists = kind === "found" || (kind === "external" && fs.existsSync(fallbackResolved));
     let toEntryId = null;
-    if (resolved.endsWith(".md")) {
-      const rel = path.relative(bundleRoot, resolved);
+    if (resolvedPath && resolvedPath.endsWith(".md")) {
+      const rel = path.relative(bundleRoot, resolvedPath);
       if (!rel.startsWith("..") && !path.isAbsolute(rel)) {
         const concept = rel.replace(/\.md$/i, "").split(path.sep).join("/");
         if (concept !== "index" && concept !== "log") toEntryId = `${workspaceId}:${concept}`;

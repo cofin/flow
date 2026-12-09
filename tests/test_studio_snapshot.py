@@ -175,7 +175,9 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         assert spec["flowId"] == "idempotent-webhooks"
         assert spec["completedTasks"] == 1
         assert spec["totalTasks"] == 2
-        assert spec["recommendedAction"]["command"] == "/flow:implement idempotent-webhooks ch01-dedup-store"
+        assert spec["recommendedAction"]["command"] == (
+            "Use the flow-execution skill to implement idempotent-webhooks ch01-dedup-store."
+        )
 
         spec_rel = ".agents/bundles/specs/idempotent-webhooks/spec.md"
         doc = _post_json(
@@ -199,7 +201,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         )
         assert added["comment"]["startLine"] == 12
         assert "Specify a 7-day TTL" in added["revisePrompt"]
-        assert "/flow:revise idempotent-webhooks" in added["revisePrompt"]
+        assert "Use the flow-planning skill to revise idempotent-webhooks in present tense." in added["revisePrompt"]
 
         created = _post_json(
             f"{base_url}/api/create-spec",
@@ -213,7 +215,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
             },
         )
         assert created["flowId"] == "ledger-reconciliation"
-        assert created["dispatchCommand"].startswith("/flow:spec ledger-reconciliation")
+        assert "Use the flow-planning skill to plan specification ledger-reconciliation" in created["dispatchCommand"]
         assert (ws / created["relPath"]).is_file()
 
         cat_hits = _post_json(
@@ -836,7 +838,8 @@ def test_mcp_server_and_claude_mod_hooks(tmp_path: Path) -> None:
     assert "flow_tasks" in tool_names
     assert "<!doctype html>" in out["resRead"]["result"]["contents"][0]["text"].lower()
     assert out["tasksRes"]["result"]["structuredContent"]["steps"]
-    assert out["modInput"]["subagent_type"].startswith("flow-model-")
+    assert out["modInput"]["subagent_type"] == "executor"
+    assert isinstance(out["modInput"].get("model"), str) and out["modInput"]["model"]
     assert "FLOW TASK BRIEF" in out["modInput"]["prompt"]
     assert (ws / ".claude" / "agents" / "flow-model-strong.md").is_file()
     assert "idempotent-webhooks" in out["banner"]["c"][0]

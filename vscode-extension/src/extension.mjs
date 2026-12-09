@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildEntrypointCommand, detectWorkspacePython } from "../../sidecars/studio/bridges/python.mjs";
 import { toPosixRelative } from "../../sidecars/studio/core/fs-io.mjs";
+import { adaptPromptForHarness, formatFlowOperationPrompt } from "../../sidecars/studio/core/harness-skills.mjs";
 import { StudioApiService } from "../../sidecars/studio/router.mjs";
 import { BundleSnapshotBuilder } from "../../sidecars/studio/snapshot.mjs";
 import { SpecFeedbackStore } from "../../sidecars/studio/spec/feedback.mjs";
@@ -172,14 +173,15 @@ class SpecsTreeProvider {
     const ws = resolveWorkspaceRoot(this.vscode);
     const snap = getCachedSnapshot(ws);
     if (!snap.bundleInitialized) {
+      const setupPrompt = formatFlowOperationPrompt("setup");
       const empty = new this.vscode.TreeItem(
-        "No .agents/bundles found — run /flow:setup",
+        "No .agents/bundles found — initialize Flow",
         this.vscode.TreeItemCollapsibleState.None,
       );
       empty.command = {
         command: "flow.dispatchTask",
-        title: "Run /flow:setup",
-        arguments: [{ prompt: "/flow:setup", workspacePath: ws }],
+        title: "Initialize Flow (flow-setup)",
+        arguments: [{ prompt: setupPrompt, workspacePath: ws }],
       };
       return [empty];
     }
@@ -297,8 +299,8 @@ class SpecCodeLensProvider {
 
     const implCmd =
       curChapter && curChapter !== "null"
-        ? `/flow:implement ${flowId} ${curChapter}`
-        : `/flow:implement ${flowId}`;
+        ? formatFlowOperationPrompt("implement", { target: `${flowId} ${curChapter}` })
+        : formatFlowOperationPrompt("implement", { target: flowId });
 
     let openNoteCount = 0;
     try {
@@ -320,7 +322,7 @@ class SpecCodeLensProvider {
       new this.vscode.CodeLens(topRange, {
         title: "Review Flow",
         command: "flow.dispatchTask",
-        arguments: [{ prompt: `/flow:review ${flowId}`, workspacePath: docWorkspace }],
+        arguments: [{ prompt: formatFlowOperationPrompt("review", { target: flowId }), workspacePath: docWorkspace }],
       }),
       new this.vscode.CodeLens(topRange, {
         title: "Sync",
@@ -518,6 +520,8 @@ function buildWebviewHtml(vscode, webview, initialWorkspace = "") {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${cspSource} data: blob:; media-src ${cspSource} data: blob:; font-src ${cspSource} data:;">`;
   const themeBridgeStyle = `<style id="flow-vscode-theme-bridge">
 :root,
+:root[data-theme="dark"],
+:root[data-theme="light"],
 body.vscode-light,
 body.vscode-dark,
 body.vscode-high-contrast,
@@ -530,11 +534,16 @@ body.vscode-high-contrast-light {
   --flow-line: var(--vscode-panel-border, var(--vscode-widget-border, var(--vscode-editorWidget-border, var(--border))));
   --flow-primary: var(--vscode-button-background, var(--primary));
   --flow-primary-fg: var(--vscode-button-foreground, var(--primary-foreground));
-  --flow-highlight: var(--vscode-focusBorder, var(--brand-gold));
-  --flow-accent-soft: var(--vscode-list-activeSelectionBackground, rgba(0, 122, 204, 0.18));
+  --flow-primary-hover: var(--vscode-button-hoverBackground, color-mix(in srgb, var(--flow-primary) 88%, var(--flow-fg)));
+  --flow-highlight: var(--vscode-focusBorder, var(--vscode-button-background, var(--ring)));
+  --flow-accent-soft: var(--vscode-list-activeSelectionBackground, color-mix(in srgb, var(--flow-highlight) 14%, transparent));
   --flow-accent-text: var(--vscode-textLink-foreground, var(--vscode-editor-foreground));
-  --flow-ok: var(--vscode-testing-iconPassed, #3fb950);
-  --flow-warn: var(--vscode-editorWarning-foreground, #cca700);
+  --flow-ok: var(--vscode-testing-iconPassed, #22c55e);
+  --flow-ok-soft: color-mix(in srgb, var(--flow-ok) 14%, transparent);
+  --flow-warn: var(--vscode-editorWarning-foreground, #d97706);
+  --flow-warn-soft: color-mix(in srgb, var(--flow-warn) 14%, transparent);
+  --flow-danger: var(--vscode-errorForeground, #ef4444);
+  --flow-danger-soft: color-mix(in srgb, var(--flow-danger) 14%, transparent);
   --font-sans: var(--vscode-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   --font-mono: var(--vscode-editor-font-family, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
 }
@@ -556,9 +565,10 @@ async function routePromptToHostHarness(vscode, workspacePath, prompt, overrideM
   const cfg = vscode.workspace.getConfiguration("flow");
   const defaultHarness = cfg.get("defaultHarness", "copilot");
   const executionMode = overrideMode || cfg.get("executionMode", "direct-workspace");
+  const adaptedPrompt = adaptPromptForHarness(prompt, defaultHarness);
 
   if (defaultHarness === "copilot" || defaultHarness === "cursor") {
-    await vscode.commands.executeCommand("workbench.action.chat.open", { query: prompt });
+    await vscode.commands.executeCommand("workbench.action.chat.open", { query: adaptedPrompt });
     return;
   }
 
@@ -566,7 +576,7 @@ async function routePromptToHostHarness(vscode, workspacePath, prompt, overrideM
     workspacePath,
     harness: defaultHarness,
     executionMode,
-    prompt,
+    prompt: adaptedPrompt,
   });
 }
 
@@ -755,6 +765,10 @@ export async function activateWithVscode(context, vscode) {
         localResourceRoots: [vscode.Uri.file(STUDIO_WEB_DIR)],
       },
     );
+    const extLogoPath = fs.existsSync(path.join(EXT_DIR, "..", "logo.svg"))
+      ? path.join(EXT_DIR, "..", "logo.svg")
+      : path.join(STUDIO_WEB_DIR, "logo.svg");
+    panel.iconPath = vscode.Uri.file(extLogoPath);
     activePanel = panel;
     panel.onDidDispose(() => {
       activePanel = null;
@@ -918,7 +932,9 @@ export async function activateWithVscode(context, vscode) {
     vscode.commands.registerCommand("flow.dispatchTask", async (arg) => {
       let prompt = arg?.prompt || "";
       if (!prompt && arg?.flowChapter && arg?.flowId) {
-        prompt = `/flow:implement ${arg.flowId} ${arg.flowChapter.chapterId}`;
+        prompt = formatFlowOperationPrompt("implement", {
+          target: `${arg.flowId} ${arg.flowChapter.chapterId}`,
+        });
       } else if (!prompt && arg?.flowSpec?.recommendedAction?.command) {
         prompt = arg.flowSpec.recommendedAction.command;
       }
@@ -937,14 +953,15 @@ export async function activateWithVscode(context, vscode) {
       const ws = resolveWorkspaceRoot(vscode);
       const snap = getCachedSnapshot(ws);
       const active = snap.specs.find((s) => s.flowId === snap.activeFlowId) || snap.specs[0] || null;
+      const reviewPrompt = active ? formatFlowOperationPrompt("review", { target: active.flowId }) : "";
       const items = [
         { label: "$(sync) Sync Spec Checklists", action: "sync" },
         ...(active?.recommendedAction
           ? [{ label: `$(play) ${active.recommendedAction.label}`, description: active.recommendedAction.command, action: "recommended" }]
           : []),
-        ...(active ? [{ label: `$(checklist) Review ${active.flowId}`, description: `/flow:review ${active.flowId}`, action: "review" }] : []),
+        ...(active ? [{ label: `$(checklist) Review ${active.flowId}`, description: reviewPrompt, action: "review" }] : []),
         ...(active && snap.counts.unresolvedComments > 0
-          ? [{ label: `$(comment-discussion) Send ${snap.counts.unresolvedComments} Note(s) to /flow:revise`, action: "revise" }]
+          ? [{ label: `$(comment-discussion) Send ${snap.counts.unresolvedComments} Note(s) to Agent`, action: "revise" }]
           : []),
         { label: "$(search) Search Bundle Notes & Specs", action: "search" },
         { label: "$(layout-panel) Open Flow Studio", action: "studio" },
@@ -959,7 +976,7 @@ export async function activateWithVscode(context, vscode) {
         });
       } else if (picked.action === "review") {
         await vscode.commands.executeCommand("flow.dispatchTask", {
-          prompt: `/flow:review ${active.flowId}`,
+          prompt: reviewPrompt,
           workspacePath: ws,
         });
       } else if (picked.action === "revise") {

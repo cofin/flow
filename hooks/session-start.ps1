@@ -336,10 +336,15 @@ if ($IsSubagent) {
         }
         if (-not (Get-Command flow -ErrorAction SilentlyContinue)) {
             $CliScript = Join-Path (Split-Path -Parent $PSScriptRoot) "bin/flow.mjs"
-            $BaseMsg = "$BaseMsg CLI not on PATH: run node `"$CliScript`" install-cli."
+            $BaseMsg = "$BaseMsg Zero-install CLI: run node `"$CliScript`" <cmd> (or npx --yes --package github:cofin/flow flow-okf validate; optional PATH shim: node `"$CliScript`" install-cli)."
         }
     } else {
-        $BaseMsg = "Flow plugin loaded (no .agents/ bundle in this workspace; run /flow:setup to initialize)."
+        $SetupTrigger = switch -Regex ($Harness) {
+            '^codex$' { '$flow:flow-setup' }
+            '^(claude|vscode|copilot)$' { '/flow:flow-setup' }
+            default { '/flow-setup' }
+        }
+        $BaseMsg = "Flow plugin loaded (no .agents/ bundle in this workspace; run $SetupTrigger to initialize)."
     }
 }
 

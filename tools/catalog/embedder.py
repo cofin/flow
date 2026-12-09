@@ -1,4 +1,4 @@
-"""Embedding provider abstractions and EmbeddingGemma-300m ONNX integration."""
+"""Embedding provider abstractions backed by Vertebra (`vertebra.embeddings`)."""
 
 from __future__ import annotations
 
@@ -13,32 +13,36 @@ from typing import Any, Protocol, runtime_checkable
 __all__ = (
     "DEFAULT_EMBEDDING_DIMENSIONS",
     "DEFAULT_GEMMA_MODEL",
+    "DEFAULT_STATIC_MODEL",
     "DeterministicHashEmbedder",
     "EmbeddingGemmaProvider",
     "EmbeddingProvider",
     "FastEmbedProvider",
     "NullEmbeddingProvider",
+    "VertebraEmbeddingProvider",
     "resolve_embedding_provider",
     "truncate_and_normalize",
 )
 
 DEFAULT_GEMMA_MODEL = "google/embeddinggemma-300m"
+DEFAULT_VERTEBRA_GEMMA_MODEL = "embeddinggemma-2-270m"
+DEFAULT_STATIC_MODEL = "minishlab/potion-base-8M"
 DEFAULT_EMBEDDING_DIMENSIONS = 256
 _TOKEN_RE = re.compile(r"[a-z0-9_]{2,}")
 
 
 @runtime_checkable
 class EmbeddingProvider(Protocol):
-    """Protocol implemented by local and test-time text embedding backends."""
+    """Protocol implemented by local, Vertebra, and test-time text embedding backends."""
 
     @property
     def model_name(self) -> str:
-        """Return the canonical model identifier recorded in DuckDB."""
+        """Return the canonical model identifier recorded in the catalog."""
         ...
 
     @property
     def dimensions(self) -> int:
-        """Return the output vector width stored in ``FLOAT[D]`` columns."""
+        """Return the output vector width stored in catalog vector columns."""
         ...
 
     @property
@@ -144,8 +148,61 @@ class DeterministicHashEmbedder:
         return truncate_and_normalize(vec, self._dimensions)
 
 
+class VertebraEmbeddingProvider:
+    """Adapter bridging any ``vertebra.embeddings.Embedder`` into synchronous ``EmbeddingProvider`` calls."""
+
+    def __init__(
+        self,
+        embedder: Any,
+        *,
+        dimensions: int | None = None,
+        model_label: str | None = None,
+    ) -> None:
+        self._embedder = embedder
+        self._dimensions = int(dimensions or embedder.dimensions)
+        self._model_label = model_label or f"{embedder.model}:{self._dimensions}"
+
+    @property
+    def model_name(self) -> str:
+        """Return canonical Vertebra embedder model identifier."""
+        return self._model_label
+
+    @property
+    def dimensions(self) -> int:
+        """Return target vector dimensionality."""
+        return self._dimensions
+
+    @property
+    def enabled(self) -> bool:
+        """Return True because Vertebra embedders emit dense vectors."""
+        return True
+
+    @property
+    def inner(self) -> Any:
+        """Return the underlying ``vertebra.embeddings.Embedder`` instance."""
+        return self._embedder
+
+    def embed_documents(self, items: Sequence[tuple[str, str]]) -> list[list[float]]:
+        """Embed ``(title, text)`` pairs via ``embed_many_sync`` and L2-normalize to ``dimensions``."""
+        if not items:
+            return []
+        titles: list[str | None] = [title.strip() or None for title, _ in items]
+        texts: list[str] = [body.strip() or (title.strip() or " ") for title, body in items]
+        batch = self._embedder.embed_many_sync(texts, task="document", titles=titles)
+        rows: list[list[float]] = batch.to_list()
+        return [truncate_and_normalize(row, self._dimensions) for row in rows]
+
+    def embed_query(self, query: str) -> list[float]:
+        """Embed ``query`` via ``embed_query_sync`` and L2-normalize to ``dimensions``."""
+        cleaned = query.strip()
+        if not cleaned:
+            return [0.0] * self._dimensions
+        view = self._embedder.embed_query_sync(cleaned)
+        return truncate_and_normalize(view.to_list(), self._dimensions)
+
+
 class EmbeddingGemmaProvider:
-    """Local EmbeddingGemma-300m ONNX embedder with asymmetric retrieval prefixes and MRL."""
+    """Local EmbeddingGemma ONNX embedder pooled via ``vertebra.embeddings.GemmaEmbedder``."""
 
     QUANTIZED_MODEL_NAME = "google/embeddinggemma-300m-q8"
     NATIVE_DIMENSIONS = 768
@@ -156,6 +213,7 @@ class EmbeddingGemmaProvider:
         dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS,
         quantized: bool = False,
         cache_dir: str | None = None,
+        model: str | None = None,
     ) -> None:
         if dimensions not in (128, 256, 512, 768):
             msg = f"EmbeddingGemma Matryoshka dimensions must be one of 128, 256, 512, or 768; got {dimensions}"
@@ -163,11 +221,14 @@ class EmbeddingGemmaProvider:
         self._dimensions = dimensions
         self._quantized = quantized
         self._cache_dir = cache_dir
-        self._model: Any = None
+        self._requested_model = model
+        self._delegate: VertebraEmbeddingProvider | None = None
 
     @property
     def model_name(self) -> str:
         """Return model identifier scoped by quantization variant and MRL dimension."""
+        if self._requested_model:
+            return f"{self._requested_model}:mrl-{self._dimensions}"
         base = self.QUANTIZED_MODEL_NAME if self._quantized else DEFAULT_GEMMA_MODEL
         return f"{base}:mrl-{self._dimensions}"
 
@@ -194,55 +255,38 @@ class EmbeddingGemmaProvider:
         return f"title: {clean_title} | text: {text.strip()}"
 
     def embed_documents(self, items: Sequence[tuple[str, str]]) -> list[list[float]]:
-        """Embed ``(title, text)`` documents with title prefixes and MRL normalization."""
+        """Embed ``(title, text)`` documents via Vertebra ``GemmaEmbedder``."""
         if not items:
             return []
-        prompts = [self.format_document(title, body) for title, body in items]
-        return self._encode_batch(prompts)
+        return self._ensure_delegate().embed_documents(items)
 
     def embed_query(self, query: str) -> list[float]:
-        """Embed ``query`` with the retrieval task prefix and MRL normalization."""
-        encoded = self._encode_batch([self.format_query(query)])
-        return encoded[0] if encoded else [0.0] * self._dimensions
+        """Embed ``query`` via Vertebra ``GemmaEmbedder``."""
+        return self._ensure_delegate().embed_query(query)
 
-    def _encode_batch(self, prompts: list[str]) -> list[list[float]]:
-        """Run ONNX inference via fastembed and truncate/re-normalize each output vector."""
-        model = self._ensure_model()
-        raw_vectors = list(model.embed(prompts))
-        return [truncate_and_normalize([float(x) for x in vec], self._dimensions) for vec in raw_vectors]
-
-    def _ensure_model(self) -> Any:
-        """Lazily initialize the fastembed TextEmbedding session on first vector computation."""
-        if self._model is not None:
-            return self._model
-        fastembed_mod = importlib.import_module("fastembed")
-        text_embedding_cls = fastembed_mod.TextEmbedding
-        common_types = importlib.import_module("fastembed.common.types")
-        pooling_type = common_types.PoolingType
-
-        target_name = DEFAULT_GEMMA_MODEL
-        if self._quantized:
-            target_name = self.QUANTIZED_MODEL_NAME
-            supported = {entry["model"] for entry in text_embedding_cls.list_supported_models()}
-            if target_name not in supported:
-                text_embedding_cls.add_custom_model(
-                    model=target_name,
-                    pooling=pooling_type.MEAN,
-                    normalization=True,
-                    sources={"hf": "onnx-community/embeddinggemma-300m-ONNX"},
-                    dim=self.NATIVE_DIMENSIONS,
-                    model_file="onnx/model_quantized.onnx",
-                    additional_files=["onnx/model_quantized.onnx_data"],
-                )
-        kwargs: dict[str, Any] = {"model_name": target_name}
-        if self._cache_dir:
-            kwargs["cache_dir"] = self._cache_dir
-        self._model = text_embedding_cls(**kwargs)
-        return self._model
+    def _ensure_delegate(self) -> VertebraEmbeddingProvider:
+        """Lazily construct the Vertebra ``GemmaEmbedder`` delegate on first inference."""
+        if self._delegate is not None:
+            return self._delegate
+        ve = importlib.import_module("vertebra.embeddings")
+        target_model = self._requested_model or DEFAULT_VERTEBRA_GEMMA_MODEL
+        precision = "int8" if self._quantized else "fp32"
+        gemma = ve.GemmaEmbedder(
+            model=target_model,
+            dimensions=self._dimensions,
+            precision=precision,
+            source=self._cache_dir,
+        )
+        self._delegate = VertebraEmbeddingProvider(
+            gemma,
+            dimensions=self._dimensions,
+            model_label=self.model_name,
+        )
+        return self._delegate
 
 
 class FastEmbedProvider:
-    """Generic fastembed ONNX provider for models such as ``BAAI/bge-small-en-v1.5``."""
+    """Local ONNX ``FastEmbedder`` provider pooled through Vertebra's ``EmbeddingBroker``."""
 
     def __init__(
         self,
@@ -254,7 +298,7 @@ class FastEmbedProvider:
         self._raw_model_name = model_name
         self._dimensions = dimensions
         self._cache_dir = cache_dir
-        self._model: Any = None
+        self._delegate: VertebraEmbeddingProvider | None = None
 
     @property
     def model_name(self) -> str:
@@ -268,36 +312,35 @@ class FastEmbedProvider:
 
     @property
     def enabled(self) -> bool:
-        """Return True because fastembed produces dense vectors."""
+        """Return True because FastEmbedder produces dense vectors."""
         return True
 
     def embed_documents(self, items: Sequence[tuple[str, str]]) -> list[list[float]]:
-        """Embed ``(title, text)`` pairs via ``passage_embed``."""
+        """Embed ``(title, text)`` pairs via Vertebra ``FastEmbedder``."""
         if not items:
             return []
-        model = self._ensure_model()
-        texts = [f"{title}\n\n{body}".strip() for title, body in items]
-        raw = list(model.passage_embed(texts))
-        return [truncate_and_normalize([float(x) for x in vec], self._dimensions) for vec in raw]
+        return self._ensure_delegate().embed_documents(items)
 
     def embed_query(self, query: str) -> list[float]:
-        """Embed ``query`` via ``query_embed``."""
-        model = self._ensure_model()
-        raw = list(model.query_embed([query]))
-        if not raw:
-            return [0.0] * self._dimensions
-        return truncate_and_normalize([float(x) for x in raw[0]], self._dimensions)
+        """Embed ``query`` via Vertebra ``FastEmbedder``."""
+        return self._ensure_delegate().embed_query(query)
 
-    def _ensure_model(self) -> Any:
-        """Lazily construct the underlying fastembed TextEmbedding instance."""
-        if self._model is not None:
-            return self._model
-        fastembed_mod = importlib.import_module("fastembed")
-        kwargs: dict[str, Any] = {"model_name": self._raw_model_name}
-        if self._cache_dir:
-            kwargs["cache_dir"] = self._cache_dir
-        self._model = fastembed_mod.TextEmbedding(**kwargs)
-        return self._model
+    def _ensure_delegate(self) -> VertebraEmbeddingProvider:
+        """Lazily construct the underlying Vertebra ``FastEmbedder`` instance."""
+        if self._delegate is not None:
+            return self._delegate
+        ve = importlib.import_module("vertebra.embeddings")
+        fe = ve.FastEmbedder(
+            model=self._raw_model_name,
+            dimensions=self._dimensions,
+            cache_dir=self._cache_dir,
+        )
+        self._delegate = VertebraEmbeddingProvider(
+            fe,
+            dimensions=self._dimensions,
+            model_label=self._raw_model_name,
+        )
+        return self._delegate
 
 
 def resolve_embedding_provider(
@@ -306,7 +349,7 @@ def resolve_embedding_provider(
     dimensions: int | None = None,
 ) -> EmbeddingProvider:
     """Resolve an ``EmbeddingProvider`` from CLI flags or ``FLOW_CATALOG_*`` environment variables."""
-    chosen = (backend or os.environ.get("FLOW_CATALOG_EMBEDDER") or "gemma").strip().lower()
+    chosen = (backend or os.environ.get("FLOW_CATALOG_EMBEDDER") or "static").strip().lower()
     raw_dim = dimensions or int(os.environ.get("FLOW_CATALOG_EMBED_DIM", str(DEFAULT_EMBEDDING_DIMENSIONS)))
     cache_dir = os.environ.get("FLOW_CATALOG_MODEL_CACHE")
     quantized = os.environ.get("FLOW_CATALOG_GEMMA_QUANTIZED", "0").strip().lower() in {"1", "true", "yes"}
@@ -315,8 +358,25 @@ def resolve_embedding_provider(
         return NullEmbeddingProvider(dimensions=raw_dim)
     if chosen in {"deterministic", "hash"}:
         return DeterministicHashEmbedder(dimensions=raw_dim)
-    if chosen in {"gemma", "embeddinggemma", DEFAULT_GEMMA_MODEL.lower()}:
-        return EmbeddingGemmaProvider(dimensions=raw_dim, quantized=quantized, cache_dir=cache_dir)
+    if chosen in {"static", "potion", DEFAULT_STATIC_MODEL.lower()}:
+        ve = importlib.import_module("vertebra.embeddings")
+        static_emb = ve.StaticEmbedder(model=DEFAULT_STATIC_MODEL, dimensions=raw_dim)
+        return VertebraEmbeddingProvider(
+            static_emb,
+            dimensions=raw_dim,
+            model_label=f"{DEFAULT_STATIC_MODEL}:{raw_dim}",
+        )
+    if chosen in {"vertex", "gemini-embedding-001"}:
+        ve = importlib.import_module("vertebra.embeddings")
+        vertex_emb = ve.VertexEmbedder(dimensions=raw_dim)
+        return VertebraEmbeddingProvider(vertex_emb, dimensions=raw_dim)
+    if chosen in {"gemini"}:
+        ve = importlib.import_module("vertebra.embeddings")
+        gemini_emb = ve.GeminiEmbedder(dimensions=raw_dim)
+        return VertebraEmbeddingProvider(gemini_emb, dimensions=raw_dim)
+    if chosen in {"gemma", "embeddinggemma", DEFAULT_GEMMA_MODEL.lower(), DEFAULT_VERTEBRA_GEMMA_MODEL}:
+        req_model = DEFAULT_VERTEBRA_GEMMA_MODEL if chosen == DEFAULT_VERTEBRA_GEMMA_MODEL else None
+        return EmbeddingGemmaProvider(dimensions=raw_dim, quantized=quantized, cache_dir=cache_dir, model=req_model)
     if chosen in {"bge", "bge-small", "baai/bge-small-en-v1.5"}:
         bge_dim = dimensions or int(os.environ.get("FLOW_CATALOG_EMBED_DIM", "384"))
         return FastEmbedProvider("BAAI/bge-small-en-v1.5", dimensions=bge_dim, cache_dir=cache_dir)

@@ -1,0 +1,70 @@
+{
+  "description": "Flow session priming, Turn-0 handoffs, pre-tool safety guards, and chapter stop checks for OpenAI Codex CLI.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/session-start.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CODEX_PLUGIN_ROOT}/hooks/session-start.ps1\" --harness codex",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/pre-invocation.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CODEX_PLUGIN_ROOT}/hooks/pre-invocation.ps1\" --harness codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell|shell|exec_command|apply_patch|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/pre-tool-guard.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CODEX_PLUGIN_ROOT}/hooks/pre-tool-guard.ps1\" --harness codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "apply_patch|Write|Edit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/post-tool-telemetry.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CODEX_PLUGIN_ROOT}/hooks/post-tool-telemetry.ps1\" --harness codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CODEX_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/stop-check.sh\" --harness codex",
+            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CODEX_PLUGIN_ROOT}/hooks/stop-check.ps1\" --harness codex",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

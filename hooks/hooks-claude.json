@@ -1,5 +1,5 @@
 {
-  "description": "Flow session priming, Turn-0 handoffs, pre-tool safety guards, and chapter stop checks for Claude Code, Codex CLI, and VS Code Agent Plugins.",
+  "description": "Flow session priming, Turn-0 handoffs, pre-tool safety guards, and chapter stop checks for Claude Code and VS Code Agent Plugins.",
   "hooks": {
     "SessionStart": [
       {
@@ -8,8 +8,6 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/session-start.sh\" --harness claude",
-            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1\" --harness claude",
-            "powershell": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/session-start.ps1\" --harness claude",
             "timeout": 15
           }
         ]
@@ -17,13 +15,11 @@
     ],
     "UserPromptSubmit": [
       {
-        "matcher": "*",
+        "matcher": "",
         "hooks": [
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/pre-invocation.sh\" --harness claude",
-            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-invocation.ps1\" --harness claude",
-            "powershell": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-invocation.ps1\" --harness claude",
             "timeout": 10
           }
         ]
@@ -31,13 +27,11 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|Agent",
+        "matcher": "Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Agent",
         "hooks": [
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/pre-tool-guard.sh\" --harness claude",
-            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-guard.ps1\" --harness claude",
-            "powershell": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/pre-tool-guard.ps1\" --harness claude",
             "timeout": 10
           }
         ]
@@ -50,8 +44,6 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/post-tool-telemetry.sh\" --harness claude",
-            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-telemetry.ps1\" --harness claude",
-            "powershell": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/post-tool-telemetry.ps1\" --harness claude",
             "timeout": 10
           }
         ]
@@ -59,13 +51,11 @@
     ],
     "Stop": [
       {
-        "matcher": "*",
+        "matcher": "",
         "hooks": [
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT:-${PLUGIN_ROOT:-.}}/hooks/stop-check.sh\" --harness claude",
-            "commandWindows": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-check.ps1\" --harness claude",
-            "powershell": "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"${CLAUDE_PLUGIN_ROOT}/hooks/stop-check.ps1\" --harness claude",
             "timeout": 10
           }
         ]

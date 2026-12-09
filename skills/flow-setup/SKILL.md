@@ -1,6 +1,6 @@
 ---
 name: flow-setup
-description: "Use when initializing or aligning Flow in a repository, migrating legacy .agents/ layouts, or scaffolding OKF v0.2 bundles and project skills. Don't use for feature planning (use flow-planning), task execution, or routine knowledge refreshes (use flow-learn)."
+description: "Use when initializing or aligning Flow in a repository, migrating legacy .agents/ layouts, or scaffolding OKF v0.3 bundles and project skills. Don't use for feature planning (use flow-planning), task execution, or routine knowledge refreshes (use flow-learn)."
 ---
 
 # Flow Setup
@@ -9,7 +9,7 @@ description: "Use when initializing or aligning Flow in a repository, migrating 
 
 ## Trigger
 
-Use for `/flow:setup`. Follow [`../flow/references/setup.md`](../flow/references/setup.md).
+Use for Flow `setup` (`/flow-setup` in Antigravity and Cursor, `/flow:flow-setup` in Claude Code and VS Code, `$flow:flow-setup` in Codex CLI, and `flow-setup` in OpenCode). Follow [`../flow/references/setup.md`](../flow/references/setup.md).
 
 ## Workflow
 
@@ -17,8 +17,8 @@ Use for `/flow:setup`. Follow [`../flow/references/setup.md`](../flow/references
    - Inspect `.agents/setup-state.json` and `.agents/bundles/index.md`. If `.agents/` already exists, offer **Align & Sync (Recommended)**, **Full Re-Setup**, or **Exit**.
    - Inventory legacy layouts (`.beads/`, `.agents/specs/`, `.agents/tracks/`, `.agents/transactions/`, flat `knowledge/patterns.md`, un-promoted `bundles/research/`). Ensure subdirectory `index.md` files and `log.md` have no YAML frontmatter or standalone `---` body rules. Inspect fragmented specs via `flow setup audit` (or `flow status --json`) and migrate active work with `flow setup apply --migrate-specs` after user confirmation.
    - Probe installed host binaries (`uv`, `python3`, `cargo`, `go`, `bun`, `pnpm`, `npm`, `make`, `just`, `pwsh`, `powershell`) alongside repository manifests. Fan out parallel read-only `@researcher` workers (`type_name="self"` with `agents/researcher.md` on Google Antigravity; `model="inherit"`).
-2. **Scaffold Core Context Chapters & OKF v0.2 Bundle (`.agents/bundles/`)**:
-   - Initialize `.agents/bundles/index.md` (`okf_version: "0.2"`) and frontmatter-free `.agents/bundles/log.md`, `product/index.md`, `knowledge/index.md`, `research/index.md`, and `specs/index.md`.
+2. **Scaffold Core Context Chapters & OKF v0.3 Bundle (`.agents/bundles/`)**:
+   - Initialize `.agents/bundles/index.md` (`okf_version: "0.3"`, `title`, `description`) and frontmatter-free `.agents/bundles/log.md` (`## YYYY-MM-DD`), `product/index.md`, `knowledge/index.md`, `research/index.md`, and `specs/index.md`.
    - Create core context chapters with `<= 40`-line `<!-- truth: start -->` blocks and zero body `---` separators. Include `product/product.md`, `product/product-guidelines.md`, `product/tech-stack.md`, and `knowledge/workflow.md` using verified host commands from [`../../templates/agent/workflow.md`](../../templates/agent/workflow.md).
    - Write evidence-backed nested chapters across `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/` with `sources: [{ id, resource, title }]`, `[^id]:` footnotes, and `verified: [{ by, at }]`. Use parallel domain workers when `>= 2` domains exist.
 3. **Seed Engineering Disciplines, Project Skills, & Subagents**:
@@ -44,8 +44,8 @@ flow setup apply --migrate-specs --policy shared
 
 ## Output
 
-Return the initialized or aligned `.agents/bundles/` tree, generated `.agents/skills/` and `.agents/agents/` inventory, verified host commands, and next command (`/flow:spec` or `/flow:prd`).
+Return the initialized or aligned `.agents/bundles/` tree, generated `.agents/skills/` and `.agents/agents/` inventory, verified host commands, and next planning step (`flow-planning`).
 
 ## Validation
 
-Confirm root `index.md` declares `okf_version: "0.2"`, all links in `index.md` and `.agents/skills/index.md` resolve on disk, every non-reserved `.md` file has valid OKF frontmatter, and `.agents/setup-state.json` records `setup_status: "complete"`.
+Confirm root `index.md` declares `okf_version: "0.3"`, `flow okf validate` passes, all links in `index.md` and `.agents/skills/index.md` resolve on disk, and `.agents/setup-state.json` records `setup_status: "complete"`.

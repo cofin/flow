@@ -264,7 +264,7 @@ export function readSetupConfig(workspaceRoot) {
     main_worktree: ctx.mainWorktree,
     root_directory: ctx.rootDirectory,
     bundle_root: ctx.bundleRel,
-    okf_version: String(setup.okf_version || "0.2"),
+    okf_version: String(setup.okf_version || "0.3"),
     ignore_policy: ignorePolicy,
     chapter_check: prefs.chapter_gate === "full" ? "full" : "targeted",
     stop_check: String(setup.stop_gate ?? prefs.stop_gate ?? "enforce").trim().toLowerCase(),

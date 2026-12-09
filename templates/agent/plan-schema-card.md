@@ -4,7 +4,7 @@ Self-contained reference for authoring Flow specs, chapter specs, task worksheet
 Read only this card, root `specs/<flow_id>/spec.md`, and the source files for your chapter.
 Never browse plugin reference docs.
 
-## 1. OKF v0.2 and Present-Tense Rules
+## 1. OKF v0.3 and Present-Tense Rules
 
 - **Status vs. State**: `status` tracks document maturity (`draft | stable | deprecated`). Workflow state belongs in `state` (`draft | planned | active | completed` on `Spec`; `pending | open | in_progress | completed | closed | blocked | deferred | skipped` on `Task`).
 - **Degraded Planning**: Set `planning_quality: standard` on the `strong` model role (`flow_plan_strong`). On quota fallback, model downgrade, or timeout recovery, set `planning_quality: degraded` and record the cause in `planning_degraded_reason` and `planned_with_model`.

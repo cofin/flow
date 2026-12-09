@@ -44,8 +44,15 @@ class CatalogCliDispatcher:
                 workspace_id=params.get("workspace_id"),
                 concept_type=params.get("concept_type"),
                 trust_tier=params.get("trust_tier"),
+                scope=params.get("scope"),
                 limit=int(params.get("limit") or 20),
             )
+        if method == "export-snapshot":
+            target_uri = str(params.get("uri") or "")
+            return {"uri": self._service.export_snapshot(target_uri)}
+        if method == "import-snapshot":
+            source_uri = str(params.get("uri") or "")
+            return {"db_path": str(self._service.import_snapshot(source_uri))}
         if method == "provenance":
             return self._service.find_provenance(
                 str(params.get("file_path") or ""),
@@ -103,7 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--embedder",
         default=None,
-        help="Embedding backend ('gemma', 'bge', 'deterministic', or 'none').",
+        help="Embedding backend ('static', 'gemma', 'bge', 'vertex', 'gemini', 'deterministic', or 'none').",
+    )
+    parser.add_argument(
+        "--backend",
+        choices=("duckdb", "sqlite"),
+        default=None,
+        help="Embedded catalog database engine (default: inferred from --db suffix or duckdb).",
     )
     parser.add_argument(
         "--dim",
@@ -123,6 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--workspace", default=None, dest="workspace_id")
     p_search.add_argument("--type", default=None, dest="concept_type")
     p_search.add_argument("--trust", default=None, dest="trust_tier")
+    p_search.add_argument("--scope", default=None, dest="scope")
     p_search.add_argument("--limit", type=int, default=20)
 
     p_prov = sub.add_parser("provenance", help="Find OKF concepts citing a source file path.")
@@ -150,7 +164,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     embedder = resolve_embedding_provider(args.embedder, dimensions=args.dim)
-    service = CatalogService(db_path=Path(args.db), embedder=embedder)
+    service = CatalogService(db_path=Path(args.db), embedder=embedder, backend=args.backend)
     dispatcher = CatalogCliDispatcher(service)
 
     if args.command == "serve-stdio":
@@ -166,6 +180,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "workspace_id": args.workspace_id,
             "concept_type": args.concept_type,
             "trust_tier": args.trust_tier,
+            "scope": args.scope,
             "limit": args.limit,
         }
     elif args.command == "provenance":

@@ -147,7 +147,7 @@ function readBundleSummary(workspaceDir) {
   const effectiveRoot = wt.effectiveAgentsRoot;
   const agentsDir = path.join(effectiveRoot, ".agents");
   if (!fs.existsSync(agentsDir)) {
-    return "Flow plugin loaded (no .agents/ bundle in this workspace; run /flow:setup to initialize).";
+    return "Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).";
   }
 
   const bundleRel = wt.bundleRel || ".agents/bundles";
@@ -287,6 +287,20 @@ const flowPlugin = {
           if (!editor.get(skill.id)) editor.add(skill);
         }
       });
+      if (typeof ctx.command?.transform === "function") {
+        await ctx.command.transform((editor) => {
+          for (const skill of skills) {
+            if (!editor.get(skill.id)) {
+              editor.add({
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
+                template: `Use the ${skill.name} skill. $ARGUMENTS`,
+              });
+            }
+          }
+        });
+      }
     }
 
     if (typeof ctx.mcp?.transform === "function") {
@@ -328,7 +342,7 @@ const flowPlugin = {
             if (decision?.model) item.model = decision.model;
             if (decision?.effort && decision.effort !== "default") item.variant = decision.effort;
             if (agent.readonly) {
-              item.permissions.push({ action: "edit", resource: "*", effect: "deny" });
+              (item.permissions ??= []).push({ action: "edit", resource: "*", effect: "deny" });
             }
           });
         }

@@ -4,19 +4,21 @@ build-backend = "hatchling.build"
 
 [project]
 name = "flow"
-version = "0.37.0"
+version = "0.38.0"
 description = "Unified toolkit for Spec-Driven Development"
 authors = [
   { name = "cofin" },
 ]
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
 flow-catalog = "tools.catalog.cli:main"
 flow-health = "tools.health.cli:main"
+flow-okf = "tools.okf.cli:main"
+flow-validate = "tools.validate:main"
 
 [dependency-groups]
 dev = [
@@ -26,9 +28,8 @@ dev = [
   { include-group = "build" },
 ]
 catalog = [
-  "fastembed>=0.6.0",
-  "msgspec>=0.19.0",
-  "sqlspec[duckdb,msgspec]>=0.38.0",
+  "sqlspec[mypyc]>=0.75.1",
+  "vertebra-core[duckdb,sqlite,storage,embeddings]>=0.11.0",
 ]
 lint = [
   "mypy>=1.11",
@@ -47,7 +48,7 @@ build = [
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "0.37.0"
+current_version = "0.38.0"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to v{new_version}"
@@ -108,7 +109,7 @@ replace = '"version": "{new_version}"'
 search = '"version": "{current_version}"'
 
 [[tool.bumpversion.files]]
-filename = ".agents/plugins/marketplace.json"
+filename = "mods/claude-flow/.claude-plugin/plugin.json"
 replace = '"version": "{new_version}"'
 search = '"version": "{current_version}"'
 
@@ -130,21 +131,27 @@ search = "\"name\": \"flow-studio\",\n      \"version\": \"{current_version}\""
 [tool.hatch.build.targets.wheel]
 packages = ["tools"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"bin/flow-okf.mjs" = "tools/okf/_bundle/bin/flow-okf.mjs"
+"sidecars/studio/core/yaml.bundle.mjs" = "tools/okf/_bundle/core/yaml.bundle.mjs"
+"sidecars/studio/knowledge/kc-sync.mjs" = "tools/okf/_bundle/knowledge/kc-sync.mjs"
+"sidecars/studio/knowledge/okf-v03.mjs" = "tools/okf/_bundle/knowledge/okf-v03.mjs"
+
 [tool.pytest.ini_options]
 pythonpath = ["."]
 
 [tool.ruff]
 line-length = 120
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.mypy]
-python_version = "3.11"
+python_version = "3.12"
 warn_unused_configs = true
 disallow_untyped_defs = true
 
 [tool.pyright]
-pythonVersion = "3.11"
+pythonVersion = "3.12"
 include = ["tools", "tests"]

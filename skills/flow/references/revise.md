@@ -16,7 +16,7 @@ Use this before execution (`/flow:refine`), when promoting an `empirical_depende
 ### Phase 2: Present-Tense Rewrite & Roadmap Sync
 
 1. Rewrite affected `chapters/<ch_id>/spec.md` and `tasks/<id>-<slug>.md` (`compact` or `full` per [`plan-schema-card.md`](../../../templates/agent/plan-schema-card.md)) in place in present tense.
-2. Include OKF v0.2 `sources:` + `[^id]:` footnotes, `<= 40`-line `<!-- truth: start -->` truth blocks, and zero standalone `---` body rules.
+2. Include OKF v0.3 `sources:` + `[^id]:` footnotes, `<= 40`-line `<!-- truth: start -->` truth blocks, and zero standalone `---` body rules.
 3. If a `completed` chapter is reopened, reset `state: planned | active` and clear `last_reviewed_commit: null`.
 4. Rewrite root `specs/<flow_id>/spec.md` and `specs/<flow_id>/chapters/index.md` in place in present tense (`chapters:`, `current_chapter`, shared contracts, `[k/N files documented]`, checklist, and `## 6. Current State & Remaining Plan Snapshot`).
 5. Sync any impacted downstream chapters `chK..chNN` without leaving `Revision History` sections or struck-through `~~` items.

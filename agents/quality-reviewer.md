@@ -35,7 +35,7 @@ Never edit files, browse unrelated plugin reference files, pass `BypassSandbox: 
 3. **Test and Check Strength**:
    - Honor `.agents/skills/review-*/references/false-positive-suppressions.md`.
    - Flag private-detail tests, mock-only tests, unparameterized `for`-loop test iterations, slow full-suite commands placed inside fast chapter checks, and standalone `test_*remediation*.py` or `test_*audit*.py` files.
-4. **Present-Tense Living Docs and OKF v0.2 Hygiene**:
+4. **Present-Tense Living Docs and OKF v0.3 Hygiene**:
    - Flag `Revision History` or `Changelog` headings, past-tense narrative (`"previously..."`), struck-through checklist items (`~~...~~`), count-prefixed labels, puffery, standalone `---` body rules in `.agents/bundles/**/*.md`, frontmatter on subdirectory `index.md` or `log.md`, or `<!-- truth: start -->` blocks over `40` lines.
 
 # Verification & Constraints

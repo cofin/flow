@@ -209,11 +209,19 @@ export function buildEntrypointCommand(workspaceDir, entrypointOrScript, extraAr
 function canImportCatalogDeps(command, prefixArgs, cwd) {
   const resolved = path.isAbsolute(command) ? command : whichSync(command);
   if (!resolved) return false;
-  const probe = spawnSync(resolved, [...prefixArgs, "-c", "import duckdb, msgspec, sqlspec"], {
-    cwd,
-    encoding: "utf8",
-    timeout: 4000,
-  });
+  const probe = spawnSync(
+    resolved,
+    [
+      ...prefixArgs,
+      "-c",
+      "import msgspec, sqlspec\ntry:\n import vertebra\nexcept ImportError:\n import duckdb",
+    ],
+    {
+      cwd,
+      encoding: "utf8",
+      timeout: 5000,
+    },
+  );
   return probe.status === 0;
 }
 

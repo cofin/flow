@@ -61,7 +61,7 @@ def _bundle(root: Path, setup: dict[str, Any] | None = None) -> Path:
     state = setup or {
         "setup_status": "complete",
         "bundle_root": ".agents/bundles",
-        "okf_version": "0.2",
+        "okf_version": "0.3",
         "stop_check": "enforce",
         "workflow_preferences": {
             "ignore_policy": "shared",
@@ -71,7 +71,7 @@ def _bundle(root: Path, setup: dict[str, Any] | None = None) -> Path:
         },
     }
     (root / ".agents" / "setup-state.json").write_text(json.dumps(state), encoding="utf-8")
-    (bundle / "index.md").write_text('---\nokf_version: "0.2"\n---\n\n# Root\n', encoding="utf-8")
+    (bundle / "index.md").write_text('---\nokf_version: "0.3"\n---\n\n# Root\n', encoding="utf-8")
     return bundle
 
 

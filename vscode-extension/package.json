@@ -1,13 +1,13 @@
 {
   "name": "flow-studio",
   "displayName": "Flow Studio",
-  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to /flow:revise, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and an optional Studio dashboard. Specs are read straight from your working tree.",
-  "version": "0.37.0",
+  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to flow-planning, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and an optional Studio dashboard. Specs are read straight from your working tree.",
+  "version": "0.38.0",
   "publisher": "cofin",
   "license": "Apache-2.0",
   "icon": "icon.png",
   "galleryBanner": {
-    "color": "#202235",
+    "color": "#18181b",
     "theme": "dark"
   },
   "main": "./extension.js",
@@ -66,7 +66,7 @@
       },
       {
         "command": "flow.reviseSpec",
-        "title": "Flow: Send Review Notes to /flow:revise",
+        "title": "Flow: Send Review Notes to Agent",
         "category": "Flow",
         "icon": "$(comment-discussion)"
       },
