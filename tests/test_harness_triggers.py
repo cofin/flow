@@ -57,7 +57,13 @@ const ops = Object.fromEntries(
 
 process.stdout.write(JSON.stringify({{ skills: FLOW_SKILLS, triggers, adapted, ops }}));
 """
-    proc = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True)
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
     data = json.loads(proc.stdout)
 
     assert set(data["skills"]) == set(registered)

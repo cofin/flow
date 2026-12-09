@@ -14,7 +14,8 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+from urllib.request import url2pathname
 
 from sqlspec import SQLFileLoader, SQLSpec
 from sqlspec.utils.serializers import from_json, to_json
@@ -1376,7 +1377,7 @@ class CatalogService:
         if "://" in raw_target:
             parsed = urlparse(raw_target)
             if parsed.scheme in {"file", "local"}:
-                dest_path = Path(parsed.path).expanduser().resolve()
+                dest_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
                 store = store_cls(dest_path.parent)
                 try:
@@ -1408,7 +1409,7 @@ class CatalogService:
         if "://" in raw_source:
             parsed = urlparse(raw_source)
             if parsed.scheme in {"file", "local"}:
-                src_path = Path(parsed.path).expanduser().resolve()
+                src_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
                 store = store_cls(src_path.parent)
                 try:
                     payload = bytes(store.read_bytes_sync(src_path.name))

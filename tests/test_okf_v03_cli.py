@@ -31,6 +31,7 @@ def _run_okf_cli(*args: str, env_overrides: dict[str, str] | None = None) -> sub
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 
@@ -196,7 +197,11 @@ def test_okf_v03_spec_vs_knowledge_trust_separation_and_closeout(tmp_path: Path)
         "process.stdout.write(JSON.stringify(res));\n"
     )
     close_proc = subprocess.run(
-        ["node", "--input-type=module", "-e", script], capture_output=True, text=True, check=True
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
     )
     close_res = json.loads(close_proc.stdout)
     assert close_res["ok"] is True
