@@ -1358,7 +1358,7 @@ class CatalogService:
         finally:
             cfg.close_pool()
 
-    def export_snapshot(self, target_uri: str | Path) -> str:
+    def export_snapshot(self, target_uri: str | Path, *, store: Any | None = None) -> str:
         """Export the local catalog database file to ``target_uri`` via Vertebra ``ObjectStoreBackend``."""
         if not self._db_path.is_file():
             msg = f"Catalog database does not exist: {self._db_path}"
@@ -1372,6 +1372,11 @@ class CatalogService:
                     session.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             finally:
                 cfg.close_pool()
+        raw_bytes = self._db_path.read_bytes()
+        if store is not None:
+            key = str(target_uri).lstrip("/") or self._db_path.name
+            store.write_bytes_sync(key, raw_bytes)
+            return str(target_uri)
         store_cls = importlib.import_module("vertebra.extensions.sqlspec.storage").ObjectStoreBackend
         raw_target = str(target_uri)
         if "://" in raw_target:
@@ -1379,57 +1384,75 @@ class CatalogService:
             if parsed.scheme in {"file", "local"}:
                 dest_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
                 dest_path.parent.mkdir(parents=True, exist_ok=True)
-                store = store_cls(dest_path.parent)
-                try:
-                    store.write_bytes_sync(dest_path.name, self._db_path.read_bytes())
-                finally:
-                    store.close()
+                if os.name == "nt":
+                    dest_path.write_bytes(raw_bytes)
+                else:
+                    local_store = store_cls(dest_path.parent)
+                    try:
+                        local_store.write_bytes_sync(dest_path.name, raw_bytes)
+                    finally:
+                        local_store.close()
                 return dest_path.as_uri()
             base_uri = f"{parsed.scheme}://{parsed.netloc}"
             object_key = parsed.path.lstrip("/") or self._db_path.name
-            store = store_cls(base_uri)
+            remote_store = store_cls(base_uri)
             try:
-                store.write_bytes_sync(object_key, self._db_path.read_bytes())
+                remote_store.write_bytes_sync(object_key, raw_bytes)
             finally:
-                store.close()
+                remote_store.close()
             return raw_target
         dest = Path(raw_target).expanduser().resolve()
         dest.parent.mkdir(parents=True, exist_ok=True)
-        store = store_cls(dest.parent)
-        try:
-            store.write_bytes_sync(dest.name, self._db_path.read_bytes())
-        finally:
-            store.close()
+        if os.name == "nt":
+            dest.write_bytes(raw_bytes)
+        else:
+            local_store = store_cls(dest.parent)
+            try:
+                local_store.write_bytes_sync(dest.name, raw_bytes)
+            finally:
+                local_store.close()
         return str(dest)
 
-    def import_snapshot(self, source_uri: str | Path) -> Path:
+    def import_snapshot(self, source_uri: str | Path, *, store: Any | None = None) -> Path:
         """Import a catalog database snapshot from ``source_uri`` via Vertebra ``ObjectStoreBackend``."""
+        if store is not None:
+            key = str(source_uri).lstrip("/")
+            payload = bytes(store.read_bytes_sync(key))
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._db_path.write_bytes(payload)
+            return self._db_path
         store_cls = importlib.import_module("vertebra.extensions.sqlspec.storage").ObjectStoreBackend
         raw_source = str(source_uri)
         if "://" in raw_source:
             parsed = urlparse(raw_source)
             if parsed.scheme in {"file", "local"}:
                 src_path = Path(url2pathname(unquote(parsed.path))).expanduser().resolve()
-                store = store_cls(src_path.parent)
-                try:
-                    payload = bytes(store.read_bytes_sync(src_path.name))
-                finally:
-                    store.close()
+                if os.name == "nt":
+                    payload = src_path.read_bytes()
+                else:
+                    local_store = store_cls(src_path.parent)
+                    try:
+                        payload = bytes(local_store.read_bytes_sync(src_path.name))
+                    finally:
+                        local_store.close()
             else:
                 base_uri = f"{parsed.scheme}://{parsed.netloc}"
                 object_key = parsed.path.lstrip("/")
-                store = store_cls(base_uri)
+                remote_store = store_cls(base_uri)
                 try:
-                    payload = bytes(store.read_bytes_sync(object_key))
+                    payload = bytes(remote_store.read_bytes_sync(object_key))
                 finally:
-                    store.close()
+                    remote_store.close()
         else:
             src_path = Path(raw_source).expanduser().resolve()
-            store = store_cls(src_path.parent)
-            try:
-                payload = bytes(store.read_bytes_sync(src_path.name))
-            finally:
-                store.close()
+            if os.name == "nt":
+                payload = src_path.read_bytes()
+            else:
+                local_store = store_cls(src_path.parent)
+                try:
+                    payload = bytes(local_store.read_bytes_sync(src_path.name))
+                finally:
+                    local_store.close()
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._db_path.write_bytes(payload)
         return self._db_path

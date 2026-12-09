@@ -539,7 +539,7 @@ def test_vertebra_static_embedder_sqlite_catalog_and_snapshot_storage(tmp_path: 
     assert legacy_detail.entry.trust_tier == "unverified"
     assert legacy_detail.entry.tags == ("scalar, ignored",)
 
-    # Snapshot export & import via vertebra.extensions.sqlspec.storage.ObjectStoreBackend
+    # Snapshot export & import via local file URI + Vertebra ObjectStoreBackend("memory://")
     snap_file = tmp_path / "snapshots" / "catalog-backup.sqlite"
     exported = service.export_snapshot(snap_file)
     assert Path(exported).is_file()
@@ -548,3 +548,14 @@ def test_vertebra_static_embedder_sqlite_catalog_and_snapshot_storage(tmp_path: 
     restored_service = CatalogService(db_path=restored_db, embedder=embedder)
     restored_service.import_snapshot(snap_file.as_uri())
     assert restored_service.get_status().entry_count == 3
+
+    from vertebra.extensions.sqlspec.storage import ObjectStoreBackend
+
+    mem_store = ObjectStoreBackend("memory://")
+    try:
+        service.export_snapshot("snapshots/catalog.sqlite", store=mem_store)
+        mem_restored = CatalogService(db_path=tmp_path / "mem-restored.sqlite", embedder=embedder)
+        mem_restored.import_snapshot("snapshots/catalog.sqlite", store=mem_store)
+        assert mem_restored.get_status().entry_count == 3
+    finally:
+        mem_store.close()
