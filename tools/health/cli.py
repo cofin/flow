@@ -6,7 +6,13 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tools.health.catalog import write_markdown_reference
-from tools.health.config import DEFAULT_BASELINE_FILENAME, load_health_config, save_baseline
+from tools.health.config import (
+    DEFAULT_BASELINE_FILENAME,
+    BaselinePathError,
+    load_health_config,
+    resolve_baseline_path,
+    save_baseline,
+)
 from tools.health.inspect_ops import (
     DEFAULT_MAX_BYTES,
     inspect_api,
@@ -58,13 +64,18 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--min-score", type=int, default=None, help="Fail if composite score is below this threshold.")
     scan.add_argument("--fail-on-required", action="store_true", default=None, help="Exit 1 on required failures.")
     scan.add_argument("--no-fail-on-required", action="store_true", help="Do not exit 1 on required failures.")
-    scan.add_argument("--baseline", default=None, help="Path to ratchet baseline JSON file.")
+    scan.add_argument(
+        "--baseline",
+        default=None,
+        help="Ratchet baseline JSON file. Relative paths must stay inside the workspace; an absolute path outside "
+        "the workspace is allowed, but a path inside it must not resolve outside through a symlink.",
+    )
     scan.add_argument(
         "--write-baseline",
         nargs="?",
         const=DEFAULT_BASELINE_FILENAME,
         default=None,
-        help="Save current findings to a baseline JSON file.",
+        help="Save current findings to a baseline JSON file (same path rules as --baseline).",
     )
     scan.add_argument("--show-findings", action="store_true", help="Print detailed findings list.")
     scan.add_argument("--show-advisory", action="store_true", help="Include zero-penalty advisory findings.")
@@ -241,6 +252,18 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 def _cmd_scan(args: argparse.Namespace, workspace: Path, *, allow_ephemeral: bool) -> int:
     """Run ``scan`` or merge saved JSON reports and write output."""
+    try:
+        return _scan_and_render(args, workspace, allow_ephemeral=allow_ephemeral)
+    except BaselinePathError as exc:
+        sys.stderr.write(f"flow health: {exc}\n")
+        return 2
+
+
+def _scan_and_render(args: argparse.Namespace, workspace: Path, *, allow_ephemeral: bool) -> int:
+    """Scan or merge reports, update the baseline when requested, and write the rendered report."""
+    given_ws = Path(args.workspace)
+    baseline = resolve_baseline_path(given_ws, args.baseline, explicit=True) if args.baseline else None
+    out_base = resolve_baseline_path(given_ws, args.write_baseline, explicit=True) if args.write_baseline else None
     if args.from_json:
         json_paths = [Path(p) if Path(p).is_absolute() else workspace / p for p in args.from_json]
         report = merge_json_reports(json_paths)
@@ -250,9 +273,6 @@ def _cmd_scan(args: argparse.Namespace, workspace: Path, *, allow_ephemeral: boo
             fail_req = False
         elif args.fail_on_required:
             fail_req = True
-        baseline = Path(args.baseline) if args.baseline else None
-        if baseline is not None and not baseline.is_absolute():
-            baseline = workspace / baseline
         report = run_scan(
             workspace,
             args.paths,
@@ -273,10 +293,7 @@ def _cmd_scan(args: argparse.Namespace, workspace: Path, *, allow_ephemeral: boo
             run_import_probe=args.import_probe,
         )
 
-    if args.write_baseline:
-        out_base = Path(args.write_baseline)
-        if not out_base.is_absolute():
-            out_base = workspace / out_base
+    if out_base is not None:
         count = save_baseline(out_base, report.findings)
         sys.stderr.write(f"Wrote {count} baseline fingerprint(s) to {out_base.as_posix()}\n")
 

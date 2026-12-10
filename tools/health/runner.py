@@ -23,7 +23,7 @@ from tools.health.analyzers import (
     probe_eager_optional_imports,
 )
 from tools.health.catalog import RULES, RULES_BY_CODE, effective_level
-from tools.health.config import DEFAULT_BASELINE_FILENAME, load_baseline, load_health_config
+from tools.health.config import DEFAULT_BASELINE_FILENAME, load_baseline, load_health_config, resolve_baseline_path
 from tools.health.inspect_ops import classify_narrowing, open_oracle
 from tools.health.lsp import byte_col_to_utf16
 from tools.health.models import (
@@ -266,7 +266,7 @@ def run_scan(
     changed_map = collect_changed_lines(root, diff_base=diff_base) if changed_only else {}
     target_files = _discover_files(root, paths, cfg, lang_filter=lang_filter)
     if changed_only:
-        target_files = [p for p in target_files if p.resolve().relative_to(root).as_posix() in changed_map]
+        target_files = [p for p in target_files if _workspace_rel(p, root) in changed_map]
 
     analyses: list[FileAnalysis] = []
     python_sources: list[tuple[Path, str, str]] = []
@@ -274,7 +274,7 @@ def run_scan(
         lang = detect_language(fpath)
         if lang is None:
             continue
-        rel = fpath.resolve().relative_to(root).as_posix()
+        rel = _workspace_rel(fpath, root)
         try:
             source = fpath.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -330,12 +330,13 @@ def run_scan(
             native_findings = [f for f in native_findings if f.line in changed_map.get(f.file_path, set())]
         extra_findings.extend(native_findings)
 
-    resolved_baseline = baseline_path
-    if resolved_baseline is None and cfg.baseline_path:
-        cand = Path(cfg.baseline_path)
-        resolved_baseline = cand if cand.is_absolute() else root / cand
-    elif resolved_baseline is None and (root / DEFAULT_BASELINE_FILENAME).is_file():
-        resolved_baseline = root / DEFAULT_BASELINE_FILENAME
+    resolved_baseline: Path | None = None
+    if baseline_path is not None:
+        resolved_baseline = resolve_baseline_path(workspace, baseline_path, explicit=True)
+    elif cfg.baseline_path:
+        resolved_baseline = resolve_baseline_path(workspace, cfg.baseline_path)
+    elif (root / DEFAULT_BASELINE_FILENAME).is_file():
+        resolved_baseline = resolve_baseline_path(workspace, DEFAULT_BASELINE_FILENAME)
     baseline_fps = load_baseline(resolved_baseline) if resolved_baseline is not None else set()
 
     return build_report(
@@ -432,6 +433,12 @@ def _apply_pragmas(analysis: FileAnalysis, pragmas: dict[int, list[tuple[str, st
     )
 
 
+def _workspace_rel(path: Path, root: Path) -> str:
+    """Return ``path`` relative to the resolved ``root``, or its absolute POSIX form when outside."""
+    resolved = path.resolve()
+    return resolved.relative_to(root).as_posix() if resolved.is_relative_to(root) else resolved.as_posix()
+
+
 def _discover_files(
     root: Path,
     paths: Sequence[str],
@@ -461,10 +468,7 @@ def _discover_files(
                 if lang is None or (lang_filter and lang not in lang_filter):
                     continue
                 resolved = full.resolve()
-                try:
-                    rel = resolved.relative_to(root).as_posix()
-                except ValueError:
-                    rel = resolved.as_posix()
+                rel = _workspace_rel(resolved, root)
                 if any(_match_glob(rel, pat) for pat in config.exclude):
                     continue
                 if resolved not in seen:
@@ -486,7 +490,7 @@ def _check_conftest_sprawl(root: Path, files: Sequence[Path], config: HealthConf
     )
     if level is None:
         return []
-    conftests = sorted(p.resolve().relative_to(root).as_posix() for p in files if p.name == "conftest.py")
+    conftests = sorted(_workspace_rel(p, root) for p in files if p.name == "conftest.py")
     findings: list[Finding] = []
     if config.allowed_conftest:
         allowed = {item.replace("\\", "/").lstrip("./") for item in config.allowed_conftest}

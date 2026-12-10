@@ -1,5 +1,6 @@
 """Workspace configuration and ratchet baseline I/O for Flow code-health checks."""
 
+import os
 import tomllib
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
@@ -12,12 +13,18 @@ from tools.health.serialization import decode_json, encode_json
 
 __all__ = (
     "DEFAULT_BASELINE_FILENAME",
+    "BaselinePathError",
     "load_baseline",
     "load_health_config",
+    "resolve_baseline_path",
     "save_baseline",
 )
 
 DEFAULT_BASELINE_FILENAME = ".flow-health-baseline.json"
+
+
+class BaselinePathError(ValueError):
+    """A baseline path escapes the workspace."""
 
 
 def load_health_config(
@@ -60,6 +67,26 @@ def load_baseline(path: Path) -> set[str]:
     if not isinstance(entries, list):
         return set()
     return {str(item).strip() for item in entries if str(item).strip()}
+
+
+def resolve_baseline_path(workspace: Path, raw: str | Path, *, explicit: bool = False) -> Path:
+    """Resolve a baseline path, keeping it inside ``workspace`` after symlink resolution.
+
+    Relative paths resolve against the workspace. An ``explicit`` absolute path outside the workspace is
+    accepted; a path that sits inside the workspace but resolves outside it through a symlink, or a
+    non-explicit path outside the workspace, raises ``BaselinePathError``.
+    """
+    root = workspace.resolve()
+    anchors = (root, Path(os.path.abspath(workspace)))
+    given = Path(raw).expanduser()
+    lexical = Path(os.path.abspath(given if given.is_absolute() else root / given))
+    resolved = lexical.resolve()
+    if resolved.is_relative_to(root):
+        return resolved
+    if explicit and given.is_absolute() and not any(lexical.is_relative_to(anchor) for anchor in anchors):
+        return resolved
+    msg = f"Baseline path `{raw}` resolves outside the workspace ({resolved.as_posix()})."
+    raise BaselinePathError(msg)
 
 
 def save_baseline(path: Path, findings: Iterable[Finding]) -> int:
