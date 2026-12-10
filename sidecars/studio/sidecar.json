@@ -6,7 +6,17 @@
   "description": "Live Flow Studio dashboard for OKF v0.3 specs, chapters, review notes, and bundle search.",
   "has_web_ui": true,
   "sandbox": {
-    "disable_sandbox": true
+    "read_only_paths": [],
+    "read_write_paths": ["/tmp"],
+    "allowed_http_hosts": [
+      "127.0.0.1",
+      "localhost",
+      "dataplex.googleapis.com",
+      "oauth2.googleapis.com",
+      "models.dev",
+      "github.com",
+      "api.github.com"
+    ]
   },
   "ui_config": {
     "views": [

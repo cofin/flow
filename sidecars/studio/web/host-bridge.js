@@ -39,6 +39,9 @@
 
   const urlParams = new URLSearchParams(window.location.search);
   const urlToken = urlParams.get("token") || "";
+  const standaloneToken =
+    window.document?.querySelector?.('meta[name="flow-studio-token"]')?.getAttribute("content") || "";
+  const trustedHostOrigins = resolveTrustedHostOrigins();
   let reqSeq = 1;
   /** @type {Map<number, { resolve: Function, reject: Function }>} */
   const pendingVsCode = new Map();
@@ -58,6 +61,50 @@
     canWrite: true,
     pushesSnapshots: Boolean(vscodeApi),
   };
+
+  /**
+   * Origins allowed to message this page: its own origin, plus the embedding frame's origin when framed
+   * (`location.ancestorOrigins`, else `document.referrer`).
+   *
+   * @returns {Set<string>}
+   */
+  function resolveTrustedHostOrigins() {
+    /** @type {Set<string>} */
+    const origins = new Set();
+    const addOrigin = (value) => {
+      const origin = String(value || "");
+      if (origin && origin !== "null") origins.add(origin);
+    };
+    addOrigin(window.location?.origin);
+    if (window.parent && window.parent !== window) {
+      const ancestors = window.location?.ancestorOrigins;
+      if (ancestors && ancestors.length > 0) {
+        addOrigin(ancestors[0]);
+      } else if (window.document?.referrer) {
+        try {
+          addOrigin(new URL(window.document.referrer).origin);
+        } catch {
+          // Unparseable referrer adds no origin.
+        }
+      }
+    }
+    return origins;
+  }
+
+  /**
+   * Accept a `message` event only from the embedding host: `window.parent` when framed (the page itself
+   * otherwise), at a pinned host origin. VS Code webviews accept any `vscode-webview://` host origin.
+   *
+   * @param {MessageEvent} event
+   */
+  function isTrustedHostMessage(event) {
+    if (!event || typeof event !== "object") return false;
+    const framed = Boolean(window.parent) && window.parent !== window;
+    if (event.source !== (framed ? window.parent : window)) return false;
+    const origin = String(event.origin || "");
+    if (trustedHostOrigins.has(origin)) return true;
+    return Boolean(vscodeApi) && framed && origin.startsWith("vscode-webview://");
+  }
 
   /**
    * Normalize a `file://` URI or filesystem path for comparison.
@@ -110,6 +157,7 @@
 
   if (vscodeApi) {
     window.addEventListener("message", (event) => {
+      if (!isTrustedHostMessage(event)) return;
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       if (msg.type === "apiResponse" && pendingVsCode.has(msg.id)) {
@@ -245,7 +293,7 @@
 
     const resp = await fetch(routePath, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "X-Flow-Studio-Token": standaloneToken },
       body: JSON.stringify(enrichedPayload),
     });
     const data = await resp.json().catch(() => ({}));
@@ -475,6 +523,7 @@
     getActiveWorkspaceUris() {
       return [...activeWorkspaceUris];
     },
+    isTrustedHostMessage,
     isWorkspaceMatchingActiveChat,
   };
 })();

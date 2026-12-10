@@ -69,6 +69,7 @@
 
   syncHostTheme();
   window.addEventListener("message", async (event) => {
+    if (!host.isTrustedHostMessage(event)) return;
     if (event.data?.type === "theme-change") queueMicrotask(syncHostTheme);
     if (event.data?.type === "navigateHome") {
       state.tab = "home";
