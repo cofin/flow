@@ -1510,15 +1510,15 @@ def test_flow_chapter_pipeline_lease_writes_v1_two_line_metadata(
     monkeypatch.setenv("FLOW_RUNTIME_DIR", str(runtime_dir))
     monkeypatch.chdir(tmp_path)
 
-    lease_path = acquire_runtime_lease(
+    lease = acquire_runtime_lease(
         tmp_path,
         flow_id="payments-v2",
         chapter_id="ch02-webhooks",
         task_ids=["t01", "t02"],
     )
-    assert lease_path is not None
+    assert lease is not None
     try:
-        lines = lease_path.read_text(encoding="utf-8").splitlines()
+        lines = lease.path.read_text(encoding="utf-8").splitlines()
         assert len(lines) == 2
         assert lines[0].isdigit()
         meta = json.loads(lines[1])
@@ -1530,6 +1530,7 @@ def test_flow_chapter_pipeline_lease_writes_v1_two_line_metadata(
         assert meta["task_ids"] == ["t01", "t02"]
         assert meta["workspace"] == tmp_path.as_posix()
         assert meta["worktree"] == tmp_path.as_posix()
+        assert meta["holder"] == lease.holder
     finally:
-        release_runtime_lease(lease_path)
-    assert not lease_path.exists()
+        release_runtime_lease(lease)
+    assert not lease.path.exists()

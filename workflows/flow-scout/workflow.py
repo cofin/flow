@@ -19,6 +19,7 @@ from flow_common import (
     resolve_dynamic_route,
     resolve_plugin_root,
     run_node_cli,
+    run_with_lease_heartbeat,
 )
 
 DIGEST_SCHEMA = {
@@ -100,12 +101,17 @@ async def _run_scout(item: dict) -> dict:
     return {"subsystem": name, "status": "completed", "agent_used": selected_agent, "model_used": active_model, "digest": digest}
 
 
+async def _run_all_scouts() -> list:
+    """Run every subsystem scout through the runtime parallel primitive."""
+    return await parallel(subsystems, _run_scout)
+
+
 before_status = git_porcelain()
 phase("Parallel Subsystem Research")
 log(f"Dispatching {len(subsystems)} read-only researcher(s) across planes {planes}")
 _wf_lease = acquire_runtime_lease()
 try:
-    results = await parallel(subsystems, _run_scout) if subsystems else []
+    results = await run_with_lease_heartbeat(_wf_lease, _run_all_scouts()) if subsystems else []
 finally:
     release_runtime_lease(_wf_lease)
 

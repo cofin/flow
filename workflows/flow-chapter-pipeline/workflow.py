@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,8 @@ from flow_common import (
     resolve_workspace_commands,
     run_node_cli,
     run_parallel_bounded,
+    run_with_lease_heartbeat,
+    runtime_lease_lost,
 )
 
 EXECUTION_SCHEMA = {
@@ -264,7 +267,8 @@ execution_receipts: list[dict] = []
 scheduler_summary: dict = {}
 okf_errors: list[str] = []
 reviews: list[dict] = []
-_wf_lease = acquire_runtime_lease()
+review_skipped_reason: str | None = None
+_wf_lease = acquire_runtime_lease(Path.cwd(), harness=harness, flow_id=flow_id, chapter_id=chapter_id)
 try:
     _emit_run_phase("workers", scope_label)
     if execution_mode == "parallel_tasks":
@@ -275,8 +279,9 @@ try:
             workers=workers,
             chapter_id=chapter_id or None,
             all_ready_chapters=all_ready_chapters and not single_chapter,
+            lease=_wf_lease,
         )
-        scheduler_summary = await pool.run(_execute_task_group)
+        scheduler_summary = await run_with_lease_heartbeat(_wf_lease, pool.run(_execute_task_group))
         execution_receipts.extend(scheduler_summary.get("receipts", []))
     elif execution_mode == "chapter_batch":
         resolved_batch_cmds = resolve_workspace_commands(Path.cwd(), [{"path": p} for p in task_paths])
@@ -288,41 +293,59 @@ try:
                 f"Workspace-resolved verification commands: {json.dumps(resolved_batch_cmds['recommended'], ensure_ascii=False)}\n"
                 "Apply edits directly, validate once with targeted tests, commit owned files, and sync checklists."
             )
-            receipt, model_used = await _run_exec_turn(batch_prompt, f"Batch {chunk_idx}/{len(chunks)}")
+            receipt, model_used = await run_with_lease_heartbeat(
+                _wf_lease, _run_exec_turn(batch_prompt, f"Batch {chunk_idx}/{len(chunks)}")
+            )
             execution_receipts.append({"mode": "chapter_batch", "batch_index": chunk_idx, "tasks": chunk_paths, "model_used": model_used, **receipt})
+            if runtime_lease_lost(_wf_lease):
+                break
             _sync_checklists_cli()
             if receipt.get("status") == "blocked":
                 break
     else:
-        per_task_out = await pipeline(
-            task_paths,
-            lambda task_path: _run_exec_turn(
-                f"Follow `{exec_card}` to execute single Flow worksheet `{task_path}` for `{flow_id}/{scope_label}` (`{target_spec}`).",
-                f"Execute {Path(task_path).name}",
-            ),
-        )
+
+        async def _run_per_task() -> list:
+            """Execute each worksheet through the runtime pipeline primitive."""
+            return await pipeline(
+                task_paths,
+                lambda task_path: _run_exec_turn(
+                    f"Follow `{exec_card}` to execute single Flow worksheet `{task_path}` for `{flow_id}/{scope_label}` (`{target_spec}`).",
+                    f"Execute {Path(task_path).name}",
+                ),
+            )
+
+        per_task_out = await run_with_lease_heartbeat(_wf_lease, _run_per_task())
         for task_path, (receipt, model_used) in zip(task_paths, per_task_out):
             execution_receipts.append({"task_path": task_path, "model_used": model_used, **receipt})
-        _sync_checklists_cli()
+        if not runtime_lease_lost(_wf_lease):
+            _sync_checklists_cli()
 
-    if validator_script.is_file():
+    if validator_script.is_file() and not runtime_lease_lost(_wf_lease):
         _emit_run_phase("check", scope_label)
         defer_commits = allow_uncommitted_arg or any(bool(r.get("commit_deferred_to_coordinator")) for r in execution_receipts)
         val_argv = [sys.executable, str(validator_script), "--bundle", str(bundle_root), "--flow", flow_id]
         if defer_commits:
             val_argv.append("--allow-uncommitted")
-        val_proc = subprocess.run(
-            val_argv,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
+        val_proc = await run_with_lease_heartbeat(
+            _wf_lease,
+            asyncio.to_thread(subprocess.run, val_argv, capture_output=True, text=True, encoding="utf-8", check=False),
         )
         if val_proc.returncode != 0:
             okf_errors = [ln.strip() for ln in (val_proc.stderr + "\n" + val_proc.stdout).splitlines() if ln.strip().startswith("ERROR:")]
+            if not okf_errors:
+                okf_errors = [f"ERROR: validator exited with code {val_proc.returncode}"]
 
-    any_blocked = any(r.get("status") == "blocked" for r in execution_receipts)
-    if not any_blocked:
+    if runtime_lease_lost(_wf_lease):
+        review_skipped_reason = "runtime_lease_lost"
+    elif scheduler_summary.get("plan_error"):
+        review_skipped_reason = "status_lookup_failed"
+    elif scheduler_summary.get("claim_failures"):
+        review_skipped_reason = "claim_failed"
+    elif any(r.get("status") == "blocked" for r in execution_receipts):
+        review_skipped_reason = "verification_failed"
+    elif okf_errors:
+        review_skipped_reason = "okf_validation_failed"
+    if review_skipped_reason is None:
         phase("Closeout Review")
         git_range = f"{base_commit}..HEAD"
         _, roster, _, _ = run_node_cli(
@@ -332,10 +355,13 @@ try:
         effective_mode = str(roster.get("mode", review_mode)) if isinstance(roster, dict) else review_mode
         if effective_mode == "single":
             try:
-                out = await _run_review_turn(
-                    f"Follow `{code_rev_card}` and `{qual_rev_card}` in strictly read-only mode across `{git_range}` for `{target_spec}`.",
-                    f"Combined Review ({scope_label})",
-                    preferred_rev_model,
+                out = await run_with_lease_heartbeat(
+                    _wf_lease,
+                    _run_review_turn(
+                        f"Follow `{code_rev_card}` and `{qual_rev_card}` in strictly read-only mode across `{git_range}` for `{target_spec}`.",
+                        f"Combined Review ({scope_label})",
+                        preferred_rev_model,
+                    ),
                 )
                 reviews.append({"reviewer": "combined", **out})
             except Exception as exc:
@@ -399,12 +425,15 @@ try:
                 )
                 return {"reviewer": seat_id, **out}
 
-            raw_reviews = await run_parallel_bounded(
-                seats,
-                _run_seat,
-                parallel_fn=parallel,
-                max_concurrency=workers,
-                return_exceptions=True,
+            raw_reviews = await run_with_lease_heartbeat(
+                _wf_lease,
+                run_parallel_bounded(
+                    seats,
+                    _run_seat,
+                    parallel_fn=parallel,
+                    max_concurrency=workers,
+                    return_exceptions=True,
+                ),
             )
             for seat, item in zip(seats, raw_reviews):
                 if isinstance(item, Exception):
@@ -418,7 +447,8 @@ try:
                 else:
                     reviews.append(item)
 finally:
-    _emit_run_phase("idle", scope_label)
+    if _wf_lease is None or _wf_lease.owned():
+        _emit_run_phase("idle", scope_label)
     release_runtime_lease(_wf_lease)
 
 executed_chapters = sorted({cid for r in execution_receipts for cid in (r.get("chapter_ids") or ([chapter_id] if chapter_id else [])) if cid})
@@ -434,6 +464,8 @@ print(
             "executions": execution_receipts,
             "scheduler": scheduler_summary,
             "okf_validation_errors": okf_errors,
+            "runtime_lease_lost": _wf_lease is not None and _wf_lease.lost,
+            "review_skipped_reason": review_skipped_reason,
             "reviews": reviews,
             "tokens": tokens_used(),
         }
