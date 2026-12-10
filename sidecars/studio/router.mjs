@@ -13,6 +13,7 @@ import { ActivityMonitor } from "./activity-monitor.mjs";
 import { AntigravityBridge } from "./bridges/antigravity.mjs";
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { buildEntrypointCommand, detectWorkspacePython } from "./bridges/python.mjs";
+import { resolveContainedPath } from "./core/containment.mjs";
 import { isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
 import { readCurrentBranch } from "./core/worktree.mjs";
 import { CatalogBridge, DEFAULT_PLUGIN_ROOT } from "./knowledge/catalog.mjs";
@@ -58,14 +59,26 @@ const ASSET_MIME_MAP = new Map([
   [".md", "text/markdown; charset=utf-8"],
 ]);
 
+const READ_DEADLINE_MS = 20_000;
+
 export class StudioRequestError extends Error {}
+
+/** A shared read did not settle within its deadline; the computation keeps running for the next request. */
+export class StudioBusyError extends Error {
+  constructor() {
+    super("Flow Studio is still computing this view; retry shortly.");
+  }
+}
 
 export class StudioApiService {
   /**
-   * @param {{ env?: NodeJS.ProcessEnv, pluginRoot?: string, onEvent?: (event: any) => void }} [options]
+   * @param {{ env?: NodeJS.ProcessEnv, pluginRoot?: string, onEvent?: (event: any) => void, readDeadlineMs?: number }} [options]
    */
   constructor(options = {}) {
     this.env = options.env || process.env;
+    this.readDeadlineMs = Number(options.readDeadlineMs) > 0 ? Number(options.readDeadlineMs) : READ_DEADLINE_MS;
+    /** @type {Map<string, Promise<any>>} */
+    this.inflightReads = new Map();
     this.pluginRoot = path.resolve(options.pluginRoot || DEFAULT_PLUGIN_ROOT);
     this.onEvent = options.onEvent || (() => {});
 
@@ -275,25 +288,31 @@ export class StudioApiService {
       if (data.registerWorkspace && fs.existsSync(ws)) {
         this.workspaceRegistry.addWorkspace(ws, { setActive: data.setActive !== false });
       }
-      const snap = BundleSnapshotBuilder.build(ws);
-      const scanner = new GitBranchSpecScanner(ws, { env: this.env });
-      const localIds = new Set(snap.specs.map((s) => s.flowId));
-      const otherBranchSpecs = scanner
-        .readConfiguredBranch({ includeArchived: Boolean(data.includeArchived) })
-        .filter((s) => !localIds.has(s.flow_id));
-      const contentEtag = sha1Hex(
-        JSON.stringify({ specs: snap.specs, otherBranchSpecs, knowledge: snap.knowledge, counts: snap.counts, live: snap.liveEtag }),
-      );
-      if (data.etag && data.etag === contentEtag) {
-        return { unchanged: true, contentEtag };
+      const includeArchived = Boolean(data.includeArchived);
+      const snapshot = await this.#singleFlight(`bundle-snapshot\n${ws}\n${includeArchived}`, () => {
+        const snap = BundleSnapshotBuilder.build(ws);
+        const scanner = new GitBranchSpecScanner(ws, { env: this.env });
+        const localIds = new Set(snap.specs.map((s) => s.flowId));
+        const otherBranchSpecs = scanner
+          .readConfiguredBranch({ includeArchived })
+          .filter((s) => !localIds.has(s.flow_id));
+        const contentEtag = sha1Hex(
+          JSON.stringify({ specs: snap.specs, otherBranchSpecs, knowledge: snap.knowledge, counts: snap.counts, live: snap.liveEtag }),
+        );
+        return { ...snap, currentBranch: readCurrentBranch(ws), specBranch: scanner.specBranch, otherBranchSpecs, contentEtag };
+      });
+      if (data.etag && data.etag === snapshot.contentEtag) {
+        return { unchanged: true, contentEtag: snapshot.contentEtag };
       }
-      return { ...snap, currentBranch: readCurrentBranch(ws), specBranch: scanner.specBranch, otherBranchSpecs, contentEtag };
+      return snapshot;
     }
 
     if (routePath === "/api/portfolio-snapshot") {
       const workspaces = this.workspaceRegistry.listWorkspaces();
-      const snapshots = workspaces.map((ws) => BundleSnapshotBuilder.build(ws));
-      return { generatedAt: new Date().toISOString(), workspaces: snapshots };
+      return this.#singleFlight(`portfolio-snapshot\n${workspaces.join("\n")}`, () => ({
+        generatedAt: new Date().toISOString(),
+        workspaces: workspaces.map((ws) => BundleSnapshotBuilder.build(ws)),
+      }));
     }
 
     if (routePath === "/api/spec-document") {
@@ -384,7 +403,7 @@ export class StudioApiService {
           const refResult = await scanner.buildDagFromRef(String(data.flowId), cleanRef);
           const dag = refResult?.dag || refResult;
           const specDoc = await scanner.readDocumentFromRef(
-            `.agents/bundles/specs/${String(data.flowId)}/spec.md`,
+            `${engine.bundleRel}/specs/${String(data.flowId)}/spec.md`,
             cleanRef,
           );
           if (!dag || !specDoc) {
@@ -700,7 +719,7 @@ export class StudioApiService {
 
     if (routePath === "/api/okf-validate") {
       const ws = this.resolveWorkspace(data);
-      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const bundleDir = this.#bundleDir(ws, data);
       return validateOkfBundle(bundleDir, {
         strict: Boolean(data.strict),
         now: data.now,
@@ -709,7 +728,7 @@ export class StudioApiService {
 
     if (routePath === "/api/okf-scan") {
       const ws = this.resolveWorkspace(data);
-      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const bundleDir = this.#bundleDir(ws, data);
       return scanOkfBundle(bundleDir, {
         scope: data.scope || null,
         type: data.type || null,
@@ -725,7 +744,7 @@ export class StudioApiService {
 
     if (routePath === "/api/okf-migrate") {
       const ws = this.resolveWorkspace(data);
-      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const bundleDir = this.#bundleDir(ws, data);
       const res = migrateOkfBundle(bundleDir, {
         dryRun: Boolean(data.dryRun),
         defaultOffset: data.offset ? String(data.offset) : "Z",
@@ -740,11 +759,11 @@ export class StudioApiService {
 
     if (routePath === "/api/okf-kc") {
       const ws = this.resolveWorkspace(data);
-      const bundleDir = data.bundleDir ? path.resolve(ws, String(data.bundleDir)) : new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+      const bundleDir = this.#bundleDir(ws, data);
       const action = String(data.action || "push").toLowerCase();
       const common = {
         bundleDir,
-        catalogYamlPath: data.manifestPath ? path.resolve(ws, String(data.manifestPath)) : null,
+        catalogYamlPath: data.manifestPath ? this.#containedPath(ws, data.manifestPath, "manifestPath") : null,
         project: data.project ? String(data.project) : null,
         location: data.location ? String(data.location) : null,
         entryGroup: data.entryGroup ? String(data.entryGroup) : undefined,
@@ -764,7 +783,7 @@ export class StudioApiService {
       }
       return pushBundleToKnowledgeCatalog({
         ...common,
-        includeSpecs: Boolean(data.includeSpecs),
+        includeSpecs: data.includeSpecs === undefined || data.includeSpecs === null ? undefined : Boolean(data.includeSpecs),
       });
     }
 
@@ -908,8 +927,60 @@ export class StudioApiService {
   async #ensureWorkspaceIndexed(ws) {
     if (this.indexedWorkspaces.has(ws)) return;
     if (!fs.existsSync(path.join(ws, ".agents", "bundles"))) return;
-    await this.catalog.index([ws]);
-    this.indexedWorkspaces.add(ws);
+    await this.#singleFlight(`catalog-index\n${ws}`, async () => {
+      await this.catalog.index([ws]);
+      this.indexedWorkspaces.add(ws);
+    });
+  }
+
+  /**
+   * Share one in-flight computation per key between concurrent callers. Callers reject with
+   * `StudioBusyError` once the deadline passes; the entry clears on settle or deadline.
+   *
+   * @template T
+   * @param {string} key
+   * @param {() => T | Promise<T>} compute
+   * @returns {Promise<T>}
+   */
+  #singleFlight(key, compute) {
+    const existing = this.inflightReads.get(key);
+    if (existing) return existing;
+    /** @type {NodeJS.Timeout | undefined} */
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new StudioBusyError()), this.readDeadlineMs);
+    });
+    const work = Promise.resolve().then(compute);
+    work.catch(() => {});
+    /** @type {Promise<T>} */
+    const shared = Promise.race([work, deadline]).finally(() => {
+      clearTimeout(timer);
+      if (this.inflightReads.get(key) === shared) this.inflightReads.delete(key);
+    });
+    this.inflightReads.set(key, shared);
+    return shared;
+  }
+
+  /**
+   * @param {string} ws
+   * @param {Record<string, any>} data
+   */
+  #bundleDir(ws, data) {
+    if (!data.bundleDir) return new SpecEngine({ workspacePath: ws, env: this.env }).bundleDir;
+    return this.#containedPath(ws, data.bundleDir, "bundleDir");
+  }
+
+  /**
+   * @param {string} ws
+   * @param {unknown} value
+   * @param {string} label
+   */
+  #containedPath(ws, value, label) {
+    const resolved = resolveContainedPath(ws, String(value), { env: this.env });
+    if (!resolved) {
+      throw new StudioRequestError(`${label} must stay inside the workspace or one of its linked worktrees`);
+    }
+    return resolved;
   }
 }
 

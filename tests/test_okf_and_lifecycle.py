@@ -293,17 +293,17 @@ def _seed_valid_multichapter_bundle(tmp_path: Path) -> Path:
     return bundle_dir
 
 
-def _mutate_missing_footnote(bundle_dir: Path) -> None:
-    """Write a knowledge chapter whose declared source id has no matching footnote."""
+def _mutate_source_without_resource(bundle_dir: Path) -> None:
+    """Write a knowledge chapter whose sources entry has no resource."""
     (bundle_dir / "knowledge" / "patterns" / "serialization.md").write_text(
         "---\n"
         "type: Pattern\n"
         "title: Serialization\n"
         "description: Centralized msgspec JSON helpers.\n"
         "sources:\n"
-        "  - id: missing-fn\n"
-        "    resource: src/ser.py\n"
-        "---\n\nBody without footnote definition.\n",
+        "  - id: missing-res\n"
+        "    title: Serializer notes\n"
+        "---\n\nBody citing the serializer.[^missing-res]\n",
         encoding="utf-8",
     )
 
@@ -601,7 +601,7 @@ def _mutate_unauthorized_deferred_chapter(bundle_dir: Path) -> None:
 
 
 BUNDLE_REJECTION_CASES: tuple[tuple[str, Callable[[Path], None], str], ...] = (
-    ("missing-footnote", _mutate_missing_footnote, "source id 'missing-fn' missing matching [^missing-fn]: footnote"),
+    ("source-without-resource", _mutate_source_without_resource, "sources[0] must declare 'resource'"),
     ("subdir-index-frontmatter", _mutate_subdir_index_frontmatter, "index.md must not contain YAML frontmatter"),
     ("log-frontmatter", _mutate_log_frontmatter, "log.md: log.md must not contain YAML frontmatter"),
     ("body-hr", _mutate_body_hr, "standalone '---' horizontal rule forbidden in bundle Markdown body"),

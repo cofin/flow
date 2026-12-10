@@ -2,8 +2,8 @@
  * Canonical OKF v0.3 Specification Engine for Flow.
  *
  * Owns spec status, scaffolding, markdown document reading, plan import,
- * dependency ordering, preflight checks, direct checklist and frontmatter sync,
- * claim release, and spec closeout across CLI, workflows, MCP, and Studio UI.
+ * dependency ordering, preflight checks, and lock-serialized checklist, claim, and
+ * completion mutations across CLI, workflows, MCP, and Studio UI.
  */
 
 import { execFileSync } from "node:child_process";
@@ -36,10 +36,14 @@ import {
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
+import { computeConceptContentHash } from "../knowledge/okf-v03.mjs";
 import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedback.mjs";
+import { SpecMutationLock } from "./spec-lock.mjs";
 
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
 const HEX_SHA_RE = /^[0-9a-fA-F]{7,40}$/;
+const COMPLETION_STATUSES = new Set(["completed", "blocked"]);
+const DEFERRED_STATES = new Set(["deferred", "skipped"]);
 const CHECKLIST_LINE_RE = /^(\s*-\s*)\[([ xX~!>-])\](\s*)(?:\[([0-9a-fA-F]{6,40})\]\s*)?(.+)$/;
 const TRAILING_SHA_RE = /\s+\[([0-9a-fA-F]{7,40})\]\s*$/;
 const DEFAULT_SLOW_CHECK_TARGETS = Object.freeze(["check", "lint-all", "*-wheel-check", "db-conformance"]);
@@ -163,20 +167,91 @@ export function detectWorkspaceVerificationCommands(workspaceRoot) {
  * @returns {boolean}
  */
 function matchesTaskRef(task, targetRef) {
-  const ref = String(targetRef || "").trim();
+  const ref = String(targetRef || "")
+    .trim()
+    .replace(/^`(.*)`$/, "$1")
+    .replace(/^\.\//, "");
   if (!ref) return false;
   return (
     task.id === ref ||
     task.short_id === ref ||
     task.stem === ref ||
     task.rel_path === ref ||
-    (task.filename && (ref === `tasks/${task.filename}` || ref.endsWith(`/${task.filename}`)))
+    (task.filename && (ref === task.filename || ref === `tasks/${task.filename}` || ref.endsWith(`/${task.filename}`)))
   );
 }
 
 /**
- * Normalize a `files` / `tests` / `read_set` entry to a workspace-relative path by dropping
- * `::Symbol`, `#anchor`, a trailing `:start-end` line range, and a leading `./`.
+ * Rank how strongly a checklist label names `task`: `3` links its worksheet file, `2` starts with
+ * its id (optionally backticked), `1` mentions its id as a whole token (such as `` `t01` ``), `0`
+ * does not name it. Ids match on exact boundaries, so `t1` never matches `t10` or `t10-x.md`.
+ *
+ * @param {string} label
+ * @param {{ id?: string, short_id?: string, stem?: string, filename?: string | null }} task
+ * @returns {number}
+ */
+function taskLabelMatchRank(label, task) {
+  const text = String(label || "");
+  if (task.filename) {
+    const file = escapeRegExp(task.filename);
+    if (new RegExp(`(?:(?:^|[^\\w.-])tasks/|\\()${file}(?![\\w.-])`).test(text)) return 3;
+  }
+  const tokens = [...new Set([task.id, task.short_id, task.stem].filter(Boolean))].map(escapeRegExp);
+  if (tokens.length === 0) return 0;
+  const alt = tokens.join("|");
+  if (new RegExp(`^\\s*(?:\`(?:${alt})\`|(?:${alt})(?!\\w))`, "i").test(text)) return 2;
+  if (new RegExp(`(?<!\\w)(?:${alt})(?!\\w)`, "i").test(text)) return 1;
+  return 0;
+}
+
+/**
+ * Pick the chapter a root checklist label or `chapters/index.md` row cell names most strongly:
+ * a `chapters/<id>/spec.md`, `(<id>/spec.md)`, or `[<id>]` link first, then the id as the label's
+ * first token (`leading`) or as any whole token. `ch01-core` never matches `ch01-core-v2`.
+ *
+ * @template {{ chapter_id: string }} C
+ * @param {string} label
+ * @param {C[]} chapters
+ * @param {{ leading: boolean }} options
+ * @returns {C | null}
+ */
+function chapterForLabel(label, chapters, { leading }) {
+  const text = String(label || "").trim();
+  let found = null;
+  let best = 0;
+  for (const ch of chapters) {
+    const id = escapeRegExp(ch.chapter_id);
+    let rank = 0;
+    if (new RegExp(`(?:(?:^|[/(])${id}/spec\\.md|\\[${id}\\])`).test(text)) rank = 2;
+    else if (new RegExp(leading ? `^\`?${id}\`?(?![\\w-])` : `(?<![\\w-])${id}(?![\\w-])`).test(text)) rank = 1;
+    if (rank > best) {
+      best = rank;
+      found = ch;
+    }
+  }
+  return found;
+}
+
+/**
+ * Pick the task a checklist label names most strongly (earliest task wins ties).
+ *
+ * @template {{ id?: string, short_id?: string, stem?: string, filename?: string | null }} T
+ * @param {string} label
+ * @param {T[]} tasks
+ * @returns {{ task: T, rank: number } | null}
+ */
+function taskForChecklistLabel(label, tasks) {
+  let found = null;
+  for (const task of tasks) {
+    const rank = taskLabelMatchRank(label, task);
+    if (rank > (found?.rank ?? 0)) found = { task, rank };
+  }
+  return found;
+}
+
+/**
+ * Normalize a `files` / `tests` / `read_set` entry to a workspace-relative path by dropping a
+ * `repo:` scheme, `::Symbol`, `#anchor`, a trailing `:start-end` line range, and a leading `./`.
  *
  * @param {unknown} ref
  * @returns {string}
@@ -186,6 +261,7 @@ export function taskRefPath(ref) {
     .split("::")[0]
     .split("#")[0]
     .trim()
+    .replace(/^repo:/, "")
     .replace(/:\d+(?:-\d+)?$/, "")
     .replace(/^\.\//, "");
 }
@@ -468,16 +544,15 @@ function reconcileChecklistWithTasks(body, tasks, { flowId, chapterId = null, sp
     });
   }
 
+  const owners = checklistItems.map((item) => taskForChecklistLabel(item.label, tasks));
   for (const task of tasks) {
-    const hit = checklistItems.find((item) => {
-      if (task.filename && (item.label.includes(`tasks/${task.filename}`) || item.label.includes(`(${task.filename})`))) {
-        return true;
+    let hit = null;
+    let best = 0;
+    checklistItems.forEach((item, idx) => {
+      if (owners[idx]?.task === task && owners[idx].rank > best) {
+        best = owners[idx].rank;
+        hit = item;
       }
-      if (item.label.includes(task.id)) return true;
-      if (task.short_id && new RegExp(`\\b${task.short_id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(item.label)) {
-        return true;
-      }
-      return false;
     });
     if (hit) {
       if (task.state === "pending" && hit.state !== "pending") task.state = hit.state;
@@ -562,7 +637,7 @@ export function resolveTaskDependency(ownerTask, rawDep, allTasks, flowId) {
 
 export class SpecEngine {
   /**
-   * @param {string | { workspacePath: string, env?: NodeJS.ProcessEnv }} workspaceOrOpts
+   * @param {string | { workspacePath: string, env?: NodeJS.ProcessEnv, lockTimeoutMs?: number, lockStaleMs?: number }} workspaceOrOpts
    */
   constructor(workspaceOrOpts) {
     const isOpts = typeof workspaceOrOpts === "object" && workspaceOrOpts !== null;
@@ -574,6 +649,26 @@ export class SpecEngine {
     this.bundleDir = resolveConfinedPath(this.effectiveRoot, this.bundleRel);
     this.specsDir = path.join(this.bundleDir, "specs");
     this.feedback = new SpecFeedbackStore(this.workspace);
+    this.mutationLock = new SpecMutationLock(path.join(this.specsDir, ".flow-spec.lock"), {
+      ...(isOpts && Number.isFinite(workspaceOrOpts.lockTimeoutMs) ? { timeoutMs: workspaceOrOpts.lockTimeoutMs } : {}),
+      ...(isOpts && Number.isFinite(workspaceOrOpts.lockStaleMs) ? { staleMs: workspaceOrOpts.lockStaleMs } : {}),
+    });
+  }
+
+  /**
+   * Run `fn` under the bundle's exclusive spec mutation lock (`specs/.flow-spec.lock`), reading
+   * fresh file state once the lock is held. Nested calls reuse the held lock.
+   *
+   * @template T
+   * @param {() => T} fn
+   * @returns {T}
+   */
+  withLock(fn) {
+    if (!isExistingDir(this.specsDir)) return fn();
+    return this.mutationLock.run(() => {
+      sharedParseMemo.invalidate(this.effectiveRoot);
+      return fn();
+    });
   }
 
   /**
@@ -645,7 +740,8 @@ export class SpecEngine {
   }
 
   /**
-   * Directories under `specs/` that `listSpecs` skips because they hold no `spec.md`.
+   * Directories under `specs/` that `listSpecs` skips because they hold no `spec.md`
+   * (`archive/` and dot-directories are not spec folders and are never reported).
    *
    * @returns {Array<{ flow_id: string, rel_path: string, reason: "prd_only" | "no_spec" }>}
    */
@@ -653,7 +749,13 @@ export class SpecEngine {
     if (!isExistingDir(this.specsDir)) return [];
     return fs
       .readdirSync(this.specsDir, { withFileTypes: true })
-      .filter((ent) => ent.isDirectory() && !fs.existsSync(path.join(this.specsDir, ent.name, "spec.md")))
+      .filter(
+        (ent) =>
+          ent.isDirectory() &&
+          ent.name !== "archive" &&
+          !ent.name.startsWith(".") &&
+          !fs.existsSync(path.join(this.specsDir, ent.name, "spec.md")),
+      )
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((ent) => ({
         flow_id: ent.name,
@@ -1529,6 +1631,8 @@ export class SpecEngine {
       const selfCreated = new Set(task.files.map((f) => taskRefPath(f)));
       const depCreated = upstreamCreatedPaths(task);
       for (const ref of [...task.read_set, ...task.symbol_refs]) {
+        // `localhost:3000`, `127.0.0.1:8080`, and `[::1]:8080` are network endpoints, not file anchors.
+        if (/^(?:localhost|[\w.-]+\.localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:.]+\]):\d{1,5}(?:\/\S*)?$/i.test(String(ref).trim())) continue;
         const rawSym = String(ref).split("::")[1];
         const cleanPath = taskRefPath(ref);
         if (!cleanPath || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(cleanPath)) continue;
@@ -1593,7 +1697,16 @@ export class SpecEngine {
     const changed = this.#git(["diff", "--name-only", `${spec.plan_commit}..HEAD`]);
     if (!changed) return;
     const changedSet = new Set(changed.split("\n").map((l) => l.trim()).filter(Boolean));
-    const stale = [...new Set(openTasks.flatMap((t) => t.read_set.map(taskRefPath)))].filter((p) => changedSet.has(p)).sort();
+    // A Markdown concept whose OKF ContentHash is unchanged only moved YAML layout or `generated`.
+    const factualChange = (relPath) => {
+      if (!/\.md$/i.test(relPath)) return true;
+      const before = this.#git(["show", `${spec.plan_commit}:${relPath}`]);
+      const after = this.#git(["show", `HEAD:${relPath}`]);
+      return before === null || after === null || computeConceptContentHash(before) !== computeConceptContentHash(after);
+    };
+    const stale = [...new Set(openTasks.flatMap((t) => t.read_set.map(taskRefPath)))]
+      .filter((p) => changedSet.has(p) && factualChange(p))
+      .sort();
     if (stale.length > 0) {
       const shown = stale.slice(0, 5).join(", ");
       const more = stale.length > 5 ? ` (+${stale.length - 5} more)` : "";
@@ -1645,7 +1758,11 @@ export class SpecEngine {
    *
    * @param {{ flowId: string, chapterId?: string | null, dryRun?: boolean, releaseStaleClaims?: boolean, staleAfterSeconds?: number }} params
    */
-  syncChecklists({ flowId, chapterId = null, dryRun = false, releaseStaleClaims = true, staleAfterSeconds = 900 }) {
+  syncChecklists(params) {
+    return params?.dryRun ? this.#syncChecklists(params) : this.withLock(() => this.#syncChecklists(params));
+  }
+
+  #syncChecklists({ flowId, chapterId = null, dryRun = false, releaseStaleClaims = true, staleAfterSeconds = 900 }) {
     const initial = this.status(flowId);
     let spec = initial.spec;
     const updatedFiles = [];
@@ -1690,13 +1807,13 @@ export class SpecEngine {
         spec = this.status(flowId).spec;
       }
       const allTasks = spec.chapters.flatMap((c) => c.tasks);
-      const rootChanged = this.#syncMultiChapterRoot(
-        spec.spec_path,
-        path.join(spec.spec_dir, "chapters", "index.md"),
-        spec.chapters,
-        { dryRun, allTasks },
-      );
+      const chIndexPath = path.join(spec.spec_dir, "chapters", "index.md");
+      const { rootChanged, indexChanged } = this.#syncMultiChapterRoot(spec.spec_path, chIndexPath, spec.chapters, {
+        dryRun,
+        allTasks,
+      });
       if (rootChanged) updatedFiles.push(spec.rel_path);
+      if (indexChanged) updatedFiles.push(toPosixRelative(this.effectiveRoot, chIndexPath));
     } else {
       const { changed } = this.#syncOwnerSpecTasks(spec.spec_path, spec.tasks, { dryRun });
       if (changed) updatedFiles.push(spec.rel_path);
@@ -1718,7 +1835,11 @@ export class SpecEngine {
    *
    * @param {{ flowId: string, taskIds: string[], chapterId?: string | null, claimedBy?: string, claimedAt?: string | null, sync?: boolean, releaseStaleClaims?: boolean }} params
    */
-  claimTasks({
+  claimTasks(params) {
+    return this.withLock(() => this.#claimTasks(params));
+  }
+
+  #claimTasks({
     flowId,
     taskIds = [],
     chapterId = null,
@@ -1759,9 +1880,27 @@ export class SpecEngine {
   /**
    * Deterministically complete or block tasks from coordinator receipts without releasing sibling claims.
    *
+   * Each receipt's `status` is `completed` (default) or `blocked`; any other value throws before
+   * any file is written.
+   *
    * @param {{ flowId: string, completions: Array<string | Record<string, any>>, sync?: boolean, releaseStaleClaims?: boolean, dryRun?: boolean }} params
    */
-  completeTasks({ flowId, completions = [], sync = true, releaseStaleClaims = false, dryRun = false }) {
+  completeTasks(params) {
+    return params?.dryRun ? this.#completeTasks(params) : this.withLock(() => this.#completeTasks(params));
+  }
+
+  #completeTasks({ flowId, completions = [], sync = true, releaseStaleClaims = false, dryRun = false }) {
+    const items = completions.map((entry) => {
+      const item = typeof entry === "string" ? { taskId: entry } : entry || {};
+      const nextStatus = String(item.status ?? "completed").trim().toLowerCase();
+      if (!COMPLETION_STATUSES.has(nextStatus)) {
+        const ref = item.taskId || item.task_id || item.id || item.task_rel_path || "";
+        throw new Error(
+          `Unsupported completion status '${item.status}' for task '${ref}'; expected one of: ${[...COMPLETION_STATUSES].join(", ")}.`,
+        );
+      }
+      return { item, nextStatus };
+    });
     const { spec } = this.status(flowId);
     const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
     const completed = [];
@@ -1769,15 +1908,13 @@ export class SpecEngine {
     const missing = [];
     const verifiedAt = new Date().toISOString();
 
-    for (const entry of completions) {
-      const item = typeof entry === "string" ? { taskId: entry } : entry || {};
+    for (const { item, nextStatus } of items) {
       const ref = String(item.taskId || item.task_id || item.id || item.task_rel_path || "").trim();
       const task = allTasks.find((t) => matchesTaskRef(t, ref));
       if (!task) {
         if (ref) missing.push(ref);
         continue;
       }
-      const nextStatus = String(item.status || "completed").trim().toLowerCase();
       if (nextStatus === "blocked") {
         blocked.push(task.id);
         if (!dryRun) {
@@ -1832,12 +1969,16 @@ export class SpecEngine {
    *
    * @param {{ flowId: string, taskId: string, chapterId?: string | null }} params
    */
-  releaseClaim({ flowId, taskId, chapterId = null }) {
+  releaseClaim(params) {
+    return this.withLock(() => this.#releaseClaim(params));
+  }
+
+  #releaseClaim({ flowId, taskId, chapterId = null }) {
     const { spec } = this.status(flowId);
     const pool = spec.has_chapters
       ? spec.chapters.filter((c) => !chapterId || c.chapter_id === chapterId).flatMap((c) => c.tasks)
       : spec.tasks;
-    const match = pool.find((t) => t.id === taskId || t.short_id === taskId || t.stem === taskId);
+    const match = pool.find((t) => matchesTaskRef(t, taskId));
     if (!match) throw new Error(`Task '${taskId}' not found in spec '${flowId}'.`);
     writeTaskUpdates(match, {
       claimed_by: null,
@@ -1846,55 +1987,6 @@ export class SpecEngine {
     });
     this.syncChecklists({ flowId: spec.flow_id, chapterId: match.chapter_id || null });
     return { released: true, flow_id: spec.flow_id, task_id: match.id, path: match.rel_path };
-  }
-
-  /**
-   * Stamp completion metadata with `{ by, at }` provenance and evaluate closeout readiness.
-   *
-   * @param {{ flowId: string, apply?: boolean, verifiedBy?: string | null }} params
-   */
-  closeout({ flowId, apply = false, verifiedBy = null } = {}) {
-    const { spec } = this.status(flowId);
-    const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
-    const openTasks = allTasks.filter((t) => !isClosedState(t.state));
-    const headSha = this.#headSha() || spec.last_reviewed_commit || null;
-    const identity = resolveAuthorIdentity(this.workspace);
-    const by = verifiedBy || `human:${identity.email}`;
-    const at = new Date().toISOString();
-
-    if (openTasks.length > 0) {
-      return {
-        ok: false,
-        flow_id: spec.flow_id,
-        open_tasks: openTasks.map((t) => t.id),
-        message: `${openTasks.length} task(s) remain open before closeout.`,
-      };
-    }
-
-    const updated = [];
-    if (apply) {
-      const rawSpec = readTextSafe(spec.spec_path) || "";
-      const next = FrontmatterCodec.updateKeys(rawSpec, {
-        state: "completed",
-        status: "stable",
-        last_reviewed_commit: headSha,
-        verified_by: by,
-        verified_at: at,
-      });
-      if (next !== rawSpec) {
-        writeTextAtomic(spec.spec_path, next);
-        updated.push(spec.rel_path);
-      }
-      this.syncChecklists({ flowId: spec.flow_id });
-    }
-    return {
-      ok: true,
-      flow_id: spec.flow_id,
-      verified: { by, at },
-      last_reviewed_commit: headSha,
-      updated_files: updated,
-      spec_sha256: sha256Hex(readTextSafe(spec.spec_path) || ""),
-    };
   }
 
   /**
@@ -2160,16 +2252,7 @@ export class SpecEngine {
       const m = line.match(CHECKLIST_LINE_RE);
       if (!m) return line;
       const [, prefix, , spacing, , rest] = m;
-      const task = tasks.find(
-        (t) =>
-          (t.filename && (rest.includes(`tasks/${t.filename}`) || rest.includes(`(${t.filename})`))) ||
-          rest.startsWith(`${t.id} `) ||
-          rest.startsWith(`${t.id}:`) ||
-          rest.startsWith(`${t.short_id} `) ||
-          rest.startsWith(`${t.short_id}:`) ||
-          rest.startsWith(`${t.stem} `) ||
-          rest.startsWith(`${t.stem}:`),
-      );
+      const task = taskForChecklistLabel(rest.replace(TRAILING_SHA_RE, ""), tasks)?.task;
       if (!task) return line;
       matched.add(task.filename || task.id);
       const mark = expectedMarkerForState(task.state);
@@ -2194,7 +2277,9 @@ export class SpecEngine {
     const anyStarted = tasks.some((t) => t.state === "in_progress" || isClosedState(t.state));
     const curState = (doc.text("state") || "planned").toLowerCase();
     let nextState = curState;
-    if (allClosed) {
+    if (DEFERRED_STATES.has(curState) || tasks.length === 0) {
+      nextState = curState;
+    } else if (allClosed) {
       nextState = curState === "closed" ? "closed" : "completed";
     } else if (isClosedState(curState)) {
       nextState = anyStarted ? "active" : "planned";
@@ -2218,16 +2303,6 @@ export class SpecEngine {
     let inFm = false;
     let inFence = false;
 
-    const matchChapterChecklist = (restText, chId) => {
-      const escaped = escapeRegExp(chId);
-      return (
-        restText.includes(`chapters/${chId}/spec.md`) ||
-        restText.includes(`(${chId}/spec.md)`) ||
-        restText.includes(`[${chId}]`) ||
-        new RegExp(`^${escaped}(?:[\\s:—–-]|$)`).test(restText.trim())
-      );
-    };
-
     const rewritten = original.split("\n").map((line, idx) => {
       if (idx === 0 && line.trim() === "---") {
         inFm = true;
@@ -2245,7 +2320,7 @@ export class SpecEngine {
       const m = line.match(CHECKLIST_LINE_RE);
       if (!m) return line;
       const [, prefix, , spacing, , rest] = m;
-      const ch = chStatuses.find((c) => matchChapterChecklist(rest, c.chapter_id));
+      const ch = chapterForLabel(rest, chStatuses, { leading: true });
       if (!ch) return line;
       const mark = expectedMarkerForState(ch.state);
       const sha = mark === "x" && ch.last_reviewed_commit && HEX_SHA_RE.test(ch.last_reviewed_commit) ? `[${ch.last_reviewed_commit.slice(0, 7)}] ` : "";
@@ -2258,7 +2333,9 @@ export class SpecEngine {
     const anyActive = chStatuses.some((c) => c.state === "active" || isClosedState(c.state));
     const curState = (doc.text("state") || "planned").toLowerCase();
     let nextState = curState;
-    if (allClosed) {
+    if (DEFERRED_STATES.has(curState) || chStatuses.length === 0) {
+      nextState = curState;
+    } else if (allClosed) {
       nextState = curState === "closed" ? "closed" : "completed";
     } else if (isClosedState(curState)) {
       nextState = anyActive ? "active" : "planned";
@@ -2279,6 +2356,7 @@ export class SpecEngine {
     const changed = updated !== original;
     if (changed && !dryRun) writeTextAtomic(rootSpecPath, updated);
 
+    let indexChanged = false;
     if (fs.existsSync(chIndexPath)) {
       const idxOrig = readTextSafe(chIndexPath) || "";
       const idxLines = idxOrig.split("\n");
@@ -2298,23 +2376,16 @@ export class SpecEngine {
             return line;
           }
           if (stateColIdx <= 0 || stateColIdx >= cells.length - 1) return line;
-          const cell1 = cells[1] || "";
-          const ch = chStatuses.find((c) => {
-            const escaped = escapeRegExp(c.chapter_id);
-            return (
-              cell1.includes(`${c.chapter_id}/spec.md`) ||
-              cell1.includes(`[${c.chapter_id}]`) ||
-              new RegExp(`\\b${escaped}\\b`).test(cell1)
-            );
-          });
+          const ch = chapterForLabel(cells[1] || "", chStatuses, { leading: false });
           if (!ch) return line;
           cells[stateColIdx] = ` ${ch.state} `;
           return cells.join("|");
         })
         .join("\n");
-      if (idxNext !== idxOrig && !dryRun) writeTextAtomic(chIndexPath, idxNext);
+      indexChanged = idxNext !== idxOrig;
+      if (indexChanged && !dryRun) writeTextAtomic(chIndexPath, idxNext);
     }
-    return changed;
+    return { rootChanged: changed, indexChanged };
   }
 
   #headSha() {

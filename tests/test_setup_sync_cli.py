@@ -414,3 +414,110 @@ def test_default_verification_skips_slow_targets_and_closeout_never_stamps_fake_
     closed = _flow(tmp_path, "spec", "closeout", "done", "--apply", "--keep", "--verified-by", "human:dev")
     assert closed["last_reviewed_commit"] is None
     assert "0000000" not in (spec_dir / "spec.md").read_text(encoding="utf-8")
+
+
+def _parse_flow_flags(*argv: str) -> dict[str, Any]:
+    assert NODE_BIN is not None
+    js = (
+        f"import {{ parseFlowFlags }} from {json.dumps(FLOW_BIN.as_uri())};"
+        f"const opts = parseFlowFlags({json.dumps(list(argv))});"
+        "process.stdout.write(JSON.stringify({ ...opts, _at: opts._at }));"
+    )
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    parsed: dict[str, Any] = json.loads(proc.stdout)
+    return parsed
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (["agent", "list", "--status", "running"], {"_": ["agent", "list"], "status": "running"}),
+        (["agent", "list", "--status=idle"], {"_": ["agent", "list"], "status": "idle"}),
+        (["install-cli", "--status", "extra"], {"_": ["install-cli", "extra"], "status": True}),
+        (["git", "stack-check", "--branches", "a,b"], {"_": ["git", "stack-check"], "branches": "a,b"}),
+        (["status", "--branches", "demo"], {"_": ["status", "demo"], "branches": True}),
+        (["okf", "scan", "--grep", "-h"], {"_": ["okf", "scan"], "grep": "-h"}),
+        (["okf", "scan", "--grep=--help"], {"_": ["okf", "scan"], "grep": "--help"}),
+        (["sync", "--json=false", "--flow=a=b"], {"_": ["sync"], "json": False, "flow": "a=b"}),
+        (
+            ["spec", "activity", "--parent-conv", "--file", "x.py"],
+            {"_": ["spec", "activity"], "parent-conv": "", "file": "x.py"},
+        ),
+        (["spec", "claim", "--", "--tasks", "-h"], {"_": ["spec", "claim", "--tasks", "-h"]}),
+        (["sync", "-h"], {"_": ["sync"], "help": True}),
+    ],
+)
+def test_flow_flags_follow_per_command_schemas(argv: list[str], expected: dict[str, Any]) -> None:
+    parsed = _parse_flow_flags(*argv)
+    parsed.pop("_at")
+    assert parsed == expected
+
+
+def test_flow_okf_grep_value_is_not_help_and_group_may_follow_flags(tmp_path: Path) -> None:
+    (tmp_path / "index.md").write_text('---\nokf_version: "0.3"\ntitle: Demo\n---\n\n# Demo\n', encoding="utf-8")
+    assert _parse_flow_flags("--json", "okf", "scan")["_at"] == [1, 2]
+    scanned = json.loads(_flow_raw(tmp_path, "--json", "okf", "scan", str(tmp_path), "--grep", "-h"))
+    assert scanned["bundle"]["path"] == str(tmp_path)
+    assert _flow_raw(tmp_path, "okf", "scan", "--help").startswith("flow okf scan")
+
+
+def _linked_worktree(tmp_path: Path, policy: str, *, track_agents: bool) -> tuple[Path, Path]:
+    main = tmp_path / "main"
+    wt = tmp_path / "wt"
+    main.mkdir()
+    _init_repo(main)
+    (main / "app.py").write_text("X = 1\n", encoding="utf-8")
+    (main / ".tool-cache").mkdir()
+    agents = main / ".agents"
+    (agents / "bundles").mkdir(parents=True)
+    (agents / "setup-state.json").write_text(
+        json.dumps({"workflow_preferences": {"ignore_policy": policy}}), encoding="utf-8"
+    )
+    (agents / "bundles" / "index.md").write_text("# Demo\n", encoding="utf-8")
+    _git(main, "add", "app.py", *([".agents"] if track_agents else []))
+    _git(main, "commit", "-q", "-m", "chore: seed")
+    _git(main, "worktree", "add", "-q", "-b", "feat/wt", str(wt))
+    return main, wt
+
+
+@pytest.mark.parametrize("name", ["..", ".", "../escape", "a/b", "a\\b", "/abs", "C:evil", ".agents", "a\x00b"])
+def test_worktree_bootstrap_rejects_unsafe_link_names(tmp_path: Path, name: str) -> None:
+    assert NODE_BIN is not None
+    _, wt = _linked_worktree(tmp_path, "local-only", track_agents=False)
+    worktree_uri = (REPO_ROOT / "sidecars" / "studio" / "core" / "worktree.mjs").as_uri()
+    js = (
+        f"import {{ inspectOrBootstrapWorktree }} from {json.dumps(worktree_uri)};"
+        f"const opts = {{ createLinks: true, extraLinks: [{json.dumps(name)}] }};"
+        f"try {{ inspectOrBootstrapWorktree({json.dumps(str(wt))}, opts); }}"
+        "catch (err) { process.stdout.write(err.message); }"
+    )
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    assert "Invalid worktree link entry" in proc.stdout
+    assert not (wt / ".agents").is_symlink()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["main", "wt"]
+
+
+def test_worktree_bootstrap_links_custom_entries(tmp_path: Path) -> None:
+    main, wt = _linked_worktree(tmp_path, "local-only", track_agents=False)
+    data = _flow(wt, "worktree", "bootstrap", "--link", ".tool-cache")
+    assert ".tool-cache" in data["linked_artifacts"]
+    link = wt / ".tool-cache"
+    assert link.is_symlink() or link.is_junction()
+    assert (wt / ".agents").resolve() == (main / ".agents").resolve()
+
+
+@pytest.mark.parametrize("policy", ["shared", "local-only"])
+def test_worktree_bootstrap_never_links_over_tracked_agents(tmp_path: Path, policy: str) -> None:
+    _, wt = _linked_worktree(tmp_path, policy, track_agents=True)
+    _flow(wt, "worktree", "bootstrap")
+    assert not (wt / ".agents").is_symlink()
+    assert (wt / ".agents" / "bundles" / "index.md").is_file()
+
+    shutil.rmtree(wt / ".agents")
+    _flow(wt, "worktree", "bootstrap")
+    assert not (wt / ".agents").exists()
+    assert _git(wt, "status", "--porcelain", "--", ".agents").startswith("D")

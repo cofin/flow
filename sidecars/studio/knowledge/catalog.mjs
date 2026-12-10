@@ -11,10 +11,9 @@ import { fileURLToPath } from "node:url";
 
 import { resolveCatalogWorkerCommand } from "../bridges/python.mjs";
 import { parseFrontmatter, extractTruthBlock, scanWikilinks, wrapUntrustedSnippet } from "../core/frontmatter.mjs";
-import { asOkfList, asOkfTags, evaluateTrust, resolveOkfPath } from "./okf-v03.mjs";
+import { asOkfList, asOkfTags, evaluateTrust, findWorkspaceBundleRoot, resolveOkfPath, resolveRepoUri } from "./okf-v03.mjs";
 import {
   deriveWorkspaceId,
-  isExistingDir,
   StudioStateStore,
   toPosixRelative,
   uriToWorkspacePath,
@@ -76,7 +75,7 @@ export class NodeBm25FallbackCatalog {
           resolved &&
           resolved !== cur &&
           !siblings.includes(resolved) &&
-          isExistingDir(path.join(resolved, ".agents", "bundles"))
+          findWorkspaceBundleRoot(resolved)
         ) {
           siblings.push(resolved);
           if (siblings.length >= 8) break;
@@ -95,8 +94,8 @@ export class NodeBm25FallbackCatalog {
     let indexed = 0;
     for (const rawRoot of workspaceRoots) {
       const wsRoot = path.resolve(rawRoot);
-      const bundleRoot = path.join(wsRoot, ".agents", "bundles");
-      if (!fs.existsSync(bundleRoot)) continue;
+      const bundleRoot = findWorkspaceBundleRoot(wsRoot);
+      if (!bundleRoot) continue;
       const workspaceId = deriveWorkspaceId(wsRoot);
       this.workspaces.add(workspaceId);
 
@@ -543,6 +542,18 @@ function extractSources(entryId, wsRoot, bundleRoot, mdFile, fm) {
     .map((s, idx) => {
       const resource = String(s.resource).trim();
       const [rawFile, sym] = resource.includes("::") ? resource.split("::", 2) : [resource, null];
+      const repoRef = resolveRepoUri(wsRoot, resource);
+      if (repoRef) {
+        return {
+          entry_id: entryId,
+          source_id: String(s.id || `src-${idx + 1}`),
+          resource,
+          file_path: repoRef.path,
+          symbol_name: repoRef.symbol,
+          title: s.title ? String(s.title) : null,
+          resource_exists: repoRef.exists,
+        };
+      }
       if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(resource) || resource.startsWith("//")) {
         return {
           entry_id: entryId,

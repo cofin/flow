@@ -21,6 +21,7 @@ from flow_common import (
     resolve_plugin_root,
     run_node_cli,
     run_parallel_bounded,
+    run_with_lease_heartbeat,
 )
 
 REVIEW_SCHEMA = {
@@ -192,20 +193,26 @@ try:
             {"id": "quality-reviewer", "title": "Quality & Debloat Review", "card": str(qual_card), "model": preferred_review_model},
         ]
     if effective_mode == "simplify":
-        out, model_used = await _run_seat_with_fallback(
-            _build_simplify_prompt(git_range),
-            "Subtraction-Only Simplify Review",
-            quality_reviewer_agent,
-            preferred_review_model,
-            schema=SIMPLIFY_SCHEMA,
+        out, model_used = await run_with_lease_heartbeat(
+            _wf_lease,
+            _run_seat_with_fallback(
+                _build_simplify_prompt(git_range),
+                "Subtraction-Only Simplify Review",
+                quality_reviewer_agent,
+                preferred_review_model,
+                schema=SIMPLIFY_SCHEMA,
+            ),
         )
         reports = [{"reviewer": "simplify", "model_used": model_used, **out}]
     elif effective_mode == "single":
-        out, model_used = await _run_seat_with_fallback(
-            f"Follow `{code_card}` and `{qual_card}` in strictly read-only mode across `{git_range}`{spec_clause}.{suppression_clause}{feedback_clause}",
-            "Combined Correctness & Quality Review",
-            code_reviewer_agent,
-            preferred_review_model,
+        out, model_used = await run_with_lease_heartbeat(
+            _wf_lease,
+            _run_seat_with_fallback(
+                f"Follow `{code_card}` and `{qual_card}` in strictly read-only mode across `{git_range}`{spec_clause}.{suppression_clause}{feedback_clause}",
+                "Combined Correctness & Quality Review",
+                code_reviewer_agent,
+                preferred_review_model,
+            ),
         )
         reports = [{"reviewer": "combined", "model_used": model_used, **out}]
     else:
@@ -246,12 +253,15 @@ try:
             )
             return {"reviewer": seat_id, "model_used": model_used, **out}
 
-        raw_reports = await run_parallel_bounded(
-            seats,
-            _drive_seat,
-            parallel_fn=parallel,
-            max_concurrency=workers,
-            return_exceptions=True,
+        raw_reports = await run_with_lease_heartbeat(
+            _wf_lease,
+            run_parallel_bounded(
+                seats,
+                _drive_seat,
+                parallel_fn=parallel,
+                max_concurrency=workers,
+                return_exceptions=True,
+            ),
         )
         for seat, item in zip(seats, raw_reports):
             if isinstance(item, Exception):

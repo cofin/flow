@@ -14,7 +14,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { parse as parseYaml, stringify as stringifyYaml } from "../core/yaml.bundle.mjs";
-import { classifyBundleScope, isOkfBlank, splitOkfFrontmatter } from "./okf-v03.mjs";
+import { classifyBundleScope, splitOkfFrontmatter } from "./okf-v03.mjs";
+import { assertNoSecrets } from "./secret-scan.mjs";
 
 export const OVERVIEW_ASPECT_KEY = "dataplex-types.global.overview";
 export const OVERVIEW_ASPECT_TYPE = "projects/dataplex-types/locations/global/aspectTypes/overview";
@@ -23,6 +24,11 @@ export const DEFAULT_ENTRY_GROUP = "okf_bundle";
 export const ENTRY_GROUP_ID_RE = /^[a-z][a-z0-9_-]{0,61}[a-z0-9]$/;
 const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const GCP_LABEL_KEY_RE = /^[a-z][a-z0-9_-]{0,62}$/;
+const PROJECT_ID_RE = /^(?:[a-z0-9][a-z0-9.-]{0,61}[a-z0-9]:)?[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
+const LOCATION_ID_RE = /^[a-z][a-z0-9-]{0,62}$/;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+export const EXTRA_MAX_DEPTH = 16;
+export const EXTRA_MAX_ARRAY_ITEMS = 1024;
 
 /**
  * Dataplex `okf` AspectType metadataTemplate.
@@ -392,26 +398,305 @@ export function computeOverviewWireBytes(content) {
   return Buffer.byteLength(escaped, "utf8");
 }
 
+const hasOwn = (obj, key) => obj !== null && typeof obj === "object" && Object.prototype.hasOwnProperty.call(obj, key);
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function pick(obj, keys) {
   const out = {};
   for (const k of keys) {
-    if (obj && obj[k] !== undefined && obj[k] !== null) {
+    if (hasOwn(obj, k) && obj[k] !== undefined && obj[k] !== null) {
       out[k] = obj[k];
     }
   }
   return out;
 }
 
+function isWithin(root, target) {
+  const rel = path.relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * Reject Dataplex resource segments that could alter REST URL structure.
+ *
+ * @param {{ project?: string | null, location?: string | null, entryGroup?: string | null }} segments
+ */
+export function assertDataplexResourceSegments({ project, location, entryGroup }) {
+  if (project !== undefined && project !== null && !PROJECT_ID_RE.test(String(project))) {
+    throw new Error(`Invalid GCP project '${project}'; must match ${PROJECT_ID_RE}`);
+  }
+  if (location !== undefined && location !== null && !LOCATION_ID_RE.test(String(location))) {
+    throw new Error(`Invalid location '${location}'; must match ${LOCATION_ID_RE}`);
+  }
+  if (entryGroup !== undefined && entryGroup !== null && !ENTRY_GROUP_ID_RE.test(String(entryGroup))) {
+    throw new Error(`Invalid entry-group '${entryGroup}'; must match ${ENTRY_GROUP_ID_RE}`);
+  }
+}
+
+function encodeResourcePath(resourcePath) {
+  return String(resourcePath).split("/").map(encodeURIComponent).join("/");
+}
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FOOTNOTE_DEF_RE = /^ {0,3}\[\^[^\]\s]+\]:/;
+const FOOTNOTE_REF_RE = /[ \t]*(?<!\\)\[\^[^\]\s]+\](?!:)/g;
+const BLOCK_START_RE = /^ {0,3}(?:[#>|]|[-*+]\s|\d{1,9}[.)]\s|`{3,}|~{3,}|\[\^[^\]\s]+\]:)/;
+
+function stripInlineFootnoteRefs(line) {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    const tick = line.indexOf("`", i);
+    if (tick === -1) {
+      out += line.slice(i).replace(FOOTNOTE_REF_RE, "");
+      break;
+    }
+    out += line.slice(i, tick).replace(FOOTNOTE_REF_RE, "");
+    let runEnd = tick;
+    while (line[runEnd] === "`") runEnd += 1;
+    const run = line.slice(tick, runEnd);
+    let close = -1;
+    for (let j = line.indexOf(run, runEnd); j !== -1; j = line.indexOf(run, j + 1)) {
+      if (line[j - 1] !== "`" && line[j + run.length] !== "`") {
+        close = j;
+        break;
+      }
+    }
+    if (close === -1) {
+      out += run;
+      i = runEnd;
+    } else {
+      out += line.slice(tick, close + run.length);
+      i = close + run.length;
+    }
+  }
+  return out;
+}
+
+/**
+ * Remove `[^id]` footnote markers and footnote definitions (with continuation lines) from Markdown,
+ * leaving fenced code blocks and inline code spans untouched.
+ *
+ * @param {string} markdown
+ * @returns {string}
+ */
+export function stripMarkdownFootnotes(markdown) {
+  const lines = String(markdown ?? "").split(/\r?\n/);
+  const out = [];
+  /** @type {{ char: string, len: number } | null} */
+  let fence = null;
+  const isBlank = (line) => line.trim() === "";
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (fence) {
+      out.push(line);
+      const close = line.match(/^ {0,3}(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
+      continue;
+    }
+    const open = line.match(FENCE_OPEN_RE);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = { char: open[1][0], len: open[1].length };
+      out.push(line);
+      continue;
+    }
+    if (FOOTNOTE_DEF_RE.test(line)) {
+      // Continuation: indented lines, lazy paragraph lines, and blank gaps followed by 4-space/tab indentation.
+      let j = i + 1;
+      while (j < lines.length) {
+        const next = lines[j];
+        if (isBlank(next)) {
+          let k = j;
+          while (k < lines.length && isBlank(lines[k])) k += 1;
+          if (k < lines.length && /^(?: {4}|\t)/.test(lines[k])) {
+            j = k;
+            continue;
+          }
+          break;
+        }
+        if (!/^\s/.test(next) && BLOCK_START_RE.test(next)) break;
+        j += 1;
+      }
+      if (out.length === 0 || isBlank(out[out.length - 1])) {
+        while (j < lines.length && isBlank(lines[j])) j += 1;
+      }
+      i = j - 1;
+      continue;
+    }
+    out.push(stripInlineFootnoteRefs(line));
+  }
+  return out.join("\n");
+}
+
+/**
+ * Copy a remote `okf.extra` value, dropping prototype keys and non-primitive values nested past `EXTRA_MAX_DEPTH`.
+ */
+function sanitizeExtraValue(value, depth) {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (depth >= EXTRA_MAX_DEPTH) return undefined;
+  if (Array.isArray(value)) {
+    if (value.length > EXTRA_MAX_ARRAY_ITEMS) return undefined;
+    return value.map((item) => sanitizeExtraValue(item, depth + 1)).filter((item) => item !== undefined);
+  }
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      const item = sanitizeExtraValue(value[key], depth + 1);
+      if (item !== undefined) out[key] = item;
+    }
+    return out;
+  }
+  return undefined;
+}
+
+function isDateRestore(current, value) {
+  return typeof value === "string" && DATE_ONLY_RE.test(value) && typeof current === "string" && current.startsWith(`${value}T00:00:00`);
+}
+
+/**
+ * Validate one decoded `okf.extra` path. Modeled OKF fields accept only the shapes `toDataplexEntry`
+ * emits: unmodeled subfields of existing records, date-only restores of matching datetimes, and `tags`.
+ *
+ * @returns {string | null} rejection reason
+ */
+function checkExtraPath(clean, pathParts, value) {
+  if (!Array.isArray(pathParts) || pathParts.length === 0) return "path must be a non-empty array";
+  if (pathParts.length > EXTRA_MAX_DEPTH) return `path is deeper than ${EXTRA_MAX_DEPTH} segments`;
+  for (const seg of pathParts) {
+    if (typeof seg === "number") {
+      if (!Number.isInteger(seg) || seg < 0 || seg >= EXTRA_MAX_ARRAY_ITEMS) {
+        return `array index must be an integer in [0, ${EXTRA_MAX_ARRAY_ITEMS})`;
+      }
+    } else if (typeof seg !== "string" || seg === "") {
+      return "segments must be non-empty strings or array indices";
+    } else if (FORBIDDEN_KEYS.has(seg)) {
+      return `segment '${seg}' is not allowed`;
+    }
+  }
+  const [head] = pathParts;
+  if (typeof head !== "string") return "top-level segment must be a string";
+  if (!MODELED_KEYS.has(head)) return null;
+
+  if (head === "tags" && pathParts.length === 1) {
+    const ok =
+      typeof value === "string" ||
+      (Array.isArray(value) && value.length <= EXTRA_MAX_ARRAY_ITEMS && value.every((t) => ["string", "number", "boolean"].includes(typeof t)));
+    return ok ? null : "tags must be a string or a list of scalars";
+  }
+  if (head === "stale_after" && pathParts.length === 1) {
+    return isDateRestore(clean.stale_after, value) ? null : "cannot overwrite modeled field 'stale_after'";
+  }
+  const fields = RECORD_KEYS[head];
+  if (fields) {
+    const isList = LIST_KEYS.has(head);
+    const want = isList ? 3 : 2;
+    const record = isList ? (Array.isArray(clean[head]) && typeof pathParts[1] === "number" ? clean[head][pathParts[1]] : undefined) : clean[head];
+    const sub = pathParts[want - 1];
+    if (pathParts.length === want && isPlainObject(record) && typeof sub === "string") {
+      if (!fields.includes(sub)) return hasOwn(record, sub) ? `cannot overwrite '${head}.${sub}'` : null;
+      if (DATETIME_SUBFIELDS.has(sub) && isDateRestore(record[sub], value)) return null;
+    }
+  }
+  return `cannot overwrite modeled field '${head}'`;
+}
+
 function setAtPath(root, pathParts, value) {
   let node = root;
-  for (let i = 0; i < pathParts.length - 1; i += 1) {
+  for (let i = 0; i < pathParts.length; i += 1) {
     const seg = pathParts[i];
-    if (node[seg] === undefined || node[seg] === null) {
+    const last = i === pathParts.length - 1;
+    if (Array.isArray(node)) {
+      if (typeof seg !== "number") throw new Error("non-numeric key on an array");
+      if (seg > node.length) throw new Error("array index would leave holes");
+    } else if (typeof seg !== "string") {
+      throw new Error("numeric index on a mapping");
+    }
+    if (last) {
+      node[seg] = value;
+      return;
+    }
+    const existing = hasOwn(node, seg) ? node[seg] : undefined;
+    if (existing === undefined || existing === null) {
       node[seg] = typeof pathParts[i + 1] === "number" ? [] : {};
+    } else if (typeof existing !== "object") {
+      throw new Error("conflicts with an existing scalar value");
     }
     node = node[seg];
   }
-  node[pathParts[pathParts.length - 1]] = value;
+}
+
+const OKF_TEMPLATE_FIELDS = new Map(OKF_ASPECT_TEMPLATE.recordFields.map((f) => [f.name, f]));
+
+/**
+ * Validate remote aspect data against the `okf` AspectType template field shape.
+ */
+function readTemplateValue(field, value, where) {
+  switch (field.type) {
+    case "string":
+    case "datetime":
+      if (typeof value === "string") return value;
+      break;
+    case "int":
+      if (Number.isSafeInteger(value)) return value;
+      if (typeof value === "string" && /^-?\d{1,15}$/.test(value)) return Number(value);
+      break;
+    case "bool":
+      if (typeof value === "boolean") return value;
+      break;
+    case "record":
+      if (isPlainObject(value)) {
+        const out = {};
+        for (const sub of field.recordFields) {
+          if (hasOwn(value, sub.name) && value[sub.name] !== null && value[sub.name] !== undefined) {
+            out[sub.name] = readTemplateValue(sub, value[sub.name], `${where}.${sub.name}`);
+          }
+        }
+        return out;
+      }
+      break;
+    case "array":
+      if (Array.isArray(value) && value.length <= EXTRA_MAX_ARRAY_ITEMS) {
+        return value.map((item, idx) => readTemplateValue(field.arrayItems, item, `${where}[${idx}]`));
+      }
+      break;
+    default:
+      break;
+  }
+  throw new Error(`${where} must be ${field.type === "array" ? `a list of at most ${EXTRA_MAX_ARRAY_ITEMS} items` : `a ${field.type}`}`);
+}
+
+function readOptionalBoolean(value, where) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "boolean") throw new Error(`${where} must be true or false`);
+  return value;
+}
+
+function readOptionalString(value, where) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "string") throw new Error(`${where} must be a string`);
+  return value;
+}
+
+function safeRelPath(entryId, name) {
+  const relPath = entryId.endsWith(".md") ? entryId : `${entryId}.md`;
+  const parts = relPath.split("/");
+  if (
+    relPath.includes("\\") ||
+    relPath.includes("\0") ||
+    path.isAbsolute(relPath) ||
+    parts.some((p) => p === "" || p === "." || p === "..")
+  ) {
+    throw new Error(`Refusing unsafe Dataplex entry path: ${name}`);
+  }
+  return relPath;
 }
 
 function normalizeDatetimeForDataplex(val, pathParts, extras) {
@@ -435,6 +720,7 @@ function normalizeDatetimeForDataplex(val, pathParts, extras) {
  * @returns {{ entryId: string, entry: Record<string, any>, overviewBytes: number }}
  */
 export function toDataplexEntry(markdownContent, { relPath, project, location, entryGroup }) {
+  assertDataplexResourceSegments({ project, location, entryGroup });
   const cleanRel = String(relPath).replace(/\\/g, "/").replace(/^\/+/, "");
   const entryId = cleanRel.replace(/\.md$/i, "");
   const container = `projects/${project}/locations/${location}/entryGroups/${entryGroup}`;
@@ -443,7 +729,7 @@ export function toDataplexEntry(markdownContent, { relPath, project, location, e
   const okfAspectType = `projects/${project}/locations/${location}/aspectTypes/okf`;
 
   const { state, meta, body } = splitOkfFrontmatter(markdownContent);
-  const trimmedBody = body.trim();
+  const trimmedBody = stripMarkdownFootnotes(body).trim();
   const overviewBytes = computeOverviewWireBytes(trimmedBody);
   if (overviewBytes > OVERVIEW_MAX_BYTES) {
     throw new Error(
@@ -483,8 +769,11 @@ export function toDataplexEntry(markdownContent, { relPath, project, location, e
   const extras = [];
 
   const divert = (value, fields, basePath) => {
+    if (!isPlainObject(value)) {
+      throw new Error(`${cleanRel}: frontmatter '${basePath.join(".")}' must be a mapping to sync with Knowledge Catalog`);
+    }
     const kept = {};
-    for (const [key, item] of Object.entries(value || {})) {
+    for (const [key, item] of Object.entries(value)) {
       if (item === undefined || item === null) continue;
       if (fields.includes(key)) {
         kept[key] = DATETIME_SUBFIELDS.has(key)
@@ -592,24 +881,36 @@ export function fromDataplexEntry(entry, { project, location }) {
   if (idx === -1) {
     throw new Error(`Dataplex entry has no '/entries/' segment: ${name}`);
   }
-  const entryId = decodeURIComponent(name.slice(idx + marker.length));
-  const relPath = entryId.endsWith(".md") ? entryId : `${entryId}.md`;
+  let entryId;
+  try {
+    entryId = decodeURIComponent(name.slice(idx + marker.length));
+  } catch {
+    throw new Error(`Dataplex entry has a malformed entry id: ${name}`);
+  }
+  const relPath = safeRelPath(entryId, name);
 
-  const aspects = entry.aspects || {};
-  const overview = aspects[OVERVIEW_ASPECT_KEY] || Object.values(aspects).find((a) => String(a?.aspectType || "").endsWith("/aspectTypes/overview"));
+  const aspects = isPlainObject(entry.aspects) ? entry.aspects : {};
+  const aspectList = Object.values(aspects).filter(isPlainObject);
+  const overview = hasOwn(aspects, OVERVIEW_ASPECT_KEY)
+    ? aspects[OVERVIEW_ASPECT_KEY]
+    : aspectList.find((a) => String(a.aspectType || "").endsWith("/aspectTypes/overview"));
   const body = typeof overview?.data?.content === "string" ? overview.data.content.trim() : "";
 
   const okfKey = `${project}.${location}.okf`;
-  const okfAspect = aspects[okfKey] || Object.values(aspects).find((a) => String(a?.aspectType || "").endsWith("/aspectTypes/okf"));
-  const okf = okfAspect?.data || {};
-  const source = entry.entrySource || {};
+  const okfAspect = hasOwn(aspects, okfKey) ? aspects[okfKey] : aspectList.find((a) => String(a.aspectType || "").endsWith("/aspectTypes/okf"));
+  const okf = okfAspect?.data ?? {};
+  if (!isPlainObject(okf)) throw new Error(`${relPath}: okf aspect data must be a mapping`);
+  const source = entry.entrySource ?? {};
+  if (!isPlainObject(source)) throw new Error(`${relPath}: entrySource must be a mapping`);
+  const labels = source.labels ?? {};
+  if (!isPlainObject(labels)) throw new Error(`${relPath}: entrySource.labels must be a mapping`);
 
   const hasSignal =
     Object.keys(okf).length > 0 ||
     source.resource !== undefined ||
     source.displayName !== undefined ||
     source.description !== undefined ||
-    (source.labels && Object.keys(source.labels).length > 0);
+    Object.keys(labels).length > 0;
 
   if (!hasSignal) {
     return { relPath, markdown: body ? `${body}\n` : "" };
@@ -617,38 +918,57 @@ export function fromDataplexEntry(entry, { project, location }) {
 
   /** @type {Record<string, any>} */
   const clean = {};
-  if (okf.okf_type !== undefined) clean.type = okf.okf_type;
-  if (source.displayName !== undefined) clean.title = source.displayName;
-  if (source.description !== undefined) clean.description = source.description;
-  if (source.resource !== undefined) clean.resource = source.resource;
-  if (source.labels && typeof source.labels === "object") {
-    const labelTags = Object.entries(source.labels)
-      .filter(([, v]) => v === "true" || v === "")
-      .map(([k]) => k);
-    if (labelTags.length > 0) clean.tags = labelTags;
-  }
+  const type = readOptionalString(okf.okf_type, `${relPath}: okf.okf_type`);
+  if (type !== undefined) clean.type = type;
+  const title = readOptionalString(source.displayName, `${relPath}: entrySource.displayName`);
+  if (title !== undefined) clean.title = title;
+  const description = readOptionalString(source.description, `${relPath}: entrySource.description`);
+  if (description !== undefined) clean.description = description;
+  const resource = readOptionalString(source.resource, `${relPath}: entrySource.resource`);
+  if (resource !== undefined) clean.resource = resource;
+  const labelTags = Object.entries(labels)
+    .filter(([k, v]) => GCP_LABEL_KEY_RE.test(k) && (v === "true" || v === ""))
+    .map(([k]) => k);
+  if (labelTags.length > 0) clean.tags = labelTags;
 
-  for (const [key, value] of Object.entries(pick(okf, SIGNAL_KEYS))) {
-    const fields = RECORD_KEYS[key];
-    if (!fields) {
-      clean[key] = value;
-    } else if (LIST_KEYS.has(key) && Array.isArray(value)) {
-      clean[key] = value.map((item) => pick(item, fields));
-    } else {
-      clean[key] = pick(value, fields);
-    }
+  for (const key of SIGNAL_KEYS) {
+    if (!hasOwn(okf, key) || okf[key] === null || okf[key] === undefined) continue;
+    clean[key] = readTemplateValue(OKF_TEMPLATE_FIELDS.get(key), okf[key], `${relPath}: okf.${key}`);
   }
 
   /** @type {Set<string>} */
   const bareMappings = new Set();
-  if (typeof okf.extra === "string" && okf.extra.trim()) {
-    const parsedExtras = JSON.parse(okf.extra);
-    for (const [pathParts, val] of parsedExtras) {
-      if (Array.isArray(pathParts) && pathParts[0] === "__bare_mapping__" && typeof pathParts[1] === "string") {
+  const rawExtra = readOptionalString(okf.extra, `${relPath}: okf.extra`);
+  if (rawExtra && rawExtra.trim()) {
+    let parsedExtras;
+    try {
+      parsedExtras = JSON.parse(rawExtra);
+    } catch {
+      throw new Error(`${relPath}: okf.extra is not valid JSON`);
+    }
+    if (!Array.isArray(parsedExtras)) throw new Error(`${relPath}: okf.extra must be a JSON list of [path, value] pairs`);
+    for (const pair of parsedExtras) {
+      if (!Array.isArray(pair) || pair.length !== 2) {
+        throw new Error(`${relPath}: okf.extra entries must be [path, value] pairs`);
+      }
+      const [pathParts, val] = pair;
+      if (Array.isArray(pathParts) && pathParts[0] === "__bare_mapping__") {
+        if (pathParts.length !== 2 || !LIST_KEYS.has(pathParts[1]) || typeof val !== "boolean") {
+          throw new Error(`${relPath}: okf.extra has an invalid __bare_mapping__ marker`);
+        }
         if (val) bareMappings.add(pathParts[1]);
         continue;
       }
-      setAtPath(clean, pathParts, val);
+      const reason = checkExtraPath(clean, pathParts, val);
+      const shown = JSON.stringify(pathParts)?.slice(0, 200);
+      if (reason) throw new Error(`${relPath}: okf.extra path ${shown} rejected: ${reason}`);
+      const value = sanitizeExtraValue(val, pathParts.length);
+      if (value === undefined) continue;
+      try {
+        setAtPath(clean, pathParts, value);
+      } catch (err) {
+        throw new Error(`${relPath}: okf.extra path ${shown} rejected: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
@@ -679,8 +999,10 @@ export function readCatalogManifest(catalogYamlPath) {
     throw new Error(`catalog.yaml has invalid scope '${scope}' (expected 'kb.<project>.<location>.<entryGroup>')`);
   }
   const [, project, location, entryGroup] = match;
+  assertDataplexResourceSegments({ project, location, entryGroup });
   const exclude = Array.isArray(parsed.exclude) ? parsed.exclude.map(String) : [];
-  return { project, location, entryGroup, exclude, raw: parsed };
+  const includeSpecs = readOptionalBoolean(parsed.include_specs, `${catalogYamlPath}: include_specs`);
+  return { project, location, entryGroup, exclude, includeSpecs, raw: parsed };
 }
 
 /**
@@ -900,15 +1222,25 @@ export class DataplexRestClient {
   }
 }
 
-function shouldExcludeBundleFile(bundleRoot, filePath, relPosix, { includeSpecs = false, excludePatterns = [] } = {}) {
+function isCatalogPublishDisabled(meta) {
+  return ["catalog_publish", "x-catalog-publish"].some((key) => {
+    const raw = hasOwn(meta, key) ? meta[key] : undefined;
+    return raw === false || (typeof raw === "string" && raw.trim().toLowerCase() === "false");
+  });
+}
+
+/**
+ * @returns {string | null} skip reason
+ */
+function shouldExcludeBundleFile(bundleRoot, filePath, relPosix, raw, { includeSpecs = false, excludePatterns = [] } = {}) {
   const parts = relPosix.split("/");
   if (parts.some((p) => p.startsWith("."))) return "dot_path";
   if (path.basename(filePath) === "log.md") return "reserved_log";
 
-  // Check .kc-no-export sentinel in any directory from bundleRoot down to file's parent
-  let dir = path.dirname(filePath);
+  // .kc-no-export sentinel in any directory from bundleRoot down to the file's parent
   const resolvedRoot = path.resolve(bundleRoot);
-  while (dir.startsWith(resolvedRoot)) {
+  let dir = path.dirname(path.resolve(filePath));
+  while (isWithin(resolvedRoot, dir)) {
     if (fs.existsSync(path.join(dir, ".kc-no-export"))) return "kc_no_export";
     if (dir === resolvedRoot) break;
     const parent = path.dirname(dir);
@@ -931,12 +1263,21 @@ function shouldExcludeBundleFile(bundleRoot, filePath, relPosix, { includeSpecs 
     }
   }
 
+  const { state, meta } = splitOkfFrontmatter(raw);
+  if (state === "ok" && isCatalogPublishDisabled(meta)) return "catalog_publish_false";
+
   return null;
 }
 
+/**
+ * Walk publishable Markdown under `bundleRoot`. Every entry's real path must stay inside the bundle's
+ * real path; symlinks are never followed (in-bundle targets publish under their own paths), so
+ * symlink loops cannot recurse.
+ */
 function collectPublishableMarkdown(bundleRoot, { includeSpecs = false, excludePatterns = [] } = {}) {
   const root = path.resolve(bundleRoot);
-  /** @type {Array<{ absPath: string, relPath: string }>} */
+  const realRoot = fs.realpathSync(root);
+  /** @type {Array<{ absPath: string, relPath: string, raw: string }>} */
   const included = [];
   /** @type {Array<{ path: string, reason: string }>} */
   const skipped = [];
@@ -946,28 +1287,63 @@ function collectPublishableMarkdown(bundleRoot, { includeSpecs = false, excludeP
     for (const ent of entries) {
       if (ent.name.startsWith(".")) continue;
       const full = path.join(currentDir, ent.name);
+      const rel = path.relative(root, full).split(path.sep).join("/");
+      let real;
+      try {
+        real = fs.realpathSync(full);
+      } catch {
+        skipped.push({ path: rel, reason: "broken_symlink" });
+        continue;
+      }
+      if (!isWithin(realRoot, real)) {
+        skipped.push({ path: rel, reason: "symlink_escape" });
+        continue;
+      }
+      if (ent.isSymbolicLink()) {
+        skipped.push({ path: rel, reason: "symlink_alias" });
+        continue;
+      }
       if (ent.isDirectory()) {
         walk(full);
       } else if (ent.isFile() && ent.name.endsWith(".md")) {
-        const rel = path.relative(root, full).split(path.sep).join("/");
-        const reason = shouldExcludeBundleFile(root, full, rel, { includeSpecs, excludePatterns });
+        const raw = fs.readFileSync(full, "utf8");
+        const reason = shouldExcludeBundleFile(root, full, rel, raw, { includeSpecs, excludePatterns });
         if (reason) {
           skipped.push({ path: rel, reason });
           continue;
         }
-        const raw = fs.readFileSync(full, "utf8");
-        const { state, meta } = splitOkfFrontmatter(raw);
-        if (state === "ok" && (meta.catalog_publish === false || meta["x-catalog-publish"] === false)) {
-          skipped.push({ path: rel, reason: "catalog_publish_false" });
-          continue;
-        }
-        included.push({ absPath: full, relPath: rel });
+        included.push({ absPath: full, relPath: rel, raw });
       }
     }
   }
 
   walk(root);
   return { included, skipped };
+}
+
+/**
+ * Scan every field a push stages for credentials before any remote write.
+ */
+function assertStagedEntryHasNoSecrets(relPath, raw, entry) {
+  const { body } = splitOkfFrontmatter(raw);
+  const aspects = Object.values(entry.aspects || {});
+  const overview = aspects.find((a) => a?.aspectType === OVERVIEW_ASPECT_TYPE);
+  const okfAspect = aspects.find((a) => String(a?.aspectType || "").endsWith("/aspectTypes/okf"));
+  const { extra, ...signal } = okfAspect?.data || {};
+  const source = entry.entrySource || {};
+  assertNoSecrets(`Refusing to push ${relPath}`, [
+    ["body", body],
+    ["overview", overview?.data?.content],
+    // Whole source text: catches frontmatter values in any field, modeled or not.
+    ["frontmatter", raw],
+    ["okf.extra", extra],
+    ["okf aspect", Object.keys(signal).length > 0 ? JSON.stringify(signal) : ""],
+    ["entrySource.displayName", source.displayName],
+    ["entrySource.description", source.description],
+    ["entrySource.resource", source.resource],
+    ["entrySource.labels", source.labels ? JSON.stringify(source.labels) : ""],
+    ["entry name", entry.name],
+  ]);
 }
 
 /**
@@ -984,12 +1360,11 @@ export async function initKnowledgeCatalog({
   env = process.env,
   fetchImpl = globalThis.fetch,
 } = {}) {
-  if (!ENTRY_GROUP_ID_RE.test(entryGroup)) {
-    throw new Error(`Invalid entry-group '${entryGroup}'; must match ${ENTRY_GROUP_ID_RE}`);
-  }
+  assertDataplexResourceSegments({ project, location, entryGroup });
   const root = path.resolve(bundleDir || process.cwd());
   const manifestOut = catalogYamlPath ? path.resolve(catalogYamlPath) : path.join(root, "catalog.yaml");
   const ctx = resolveGcpContext({ project, location, env, requireToken: !dryRun });
+  assertDataplexResourceSegments({ project: ctx.project, location: ctx.location });
   const manifestText = buildCatalogManifest({
     project: ctx.project,
     location: ctx.location,
@@ -1110,8 +1485,27 @@ function locateCatalogManifest(bundleRoot, explicitPath = null) {
 }
 
 /**
+ * Read `knowledge_catalog.include_specs` from `.agents/setup-state.json` for a `.agents/bundles` root.
+ */
+function readWorkspaceIncludeSpecs(bundleRoot) {
+  if (!bundleRoot.replace(/\\/g, "/").endsWith("/.agents/bundles")) return undefined;
+  const setupPath = path.resolve(bundleRoot, "..", "setup-state.json");
+  if (!fs.existsSync(setupPath)) return undefined;
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(setupPath, "utf8"));
+  } catch {
+    throw new Error(`${setupPath}: invalid JSON`);
+  }
+  const kc = isPlainObject(state) ? state.knowledge_catalog : undefined;
+  return isPlainObject(kc) ? readOptionalBoolean(kc.include_specs, `${setupPath}: knowledge_catalog.include_specs`) : undefined;
+}
+
+/**
  * Push an OKF v0.3 bundle directory to Google Cloud Knowledge Catalog (Dataplex).
- * Excludes `specs/**` by default (`includeSpecs: false`) to protect working spec trust boundaries.
+ * `includeSpecs` defaults to `catalog.yaml` `include_specs`, then `.agents/setup-state.json`
+ * `knowledge_catalog.include_specs`, then `false` (`specs/**` stays local).
+ * Every staged entry is secret-scanned before any remote write.
  * `--dry-run` works 100% offline with zero GCP credentials.
  */
 export async function pushBundleToKnowledgeCatalog({
@@ -1121,7 +1515,7 @@ export async function pushBundleToKnowledgeCatalog({
   location = null,
   entryGroup = null,
   dryRun = false,
-  includeSpecs = false,
+  includeSpecs = undefined,
   env = process.env,
   fetchImpl = globalThis.fetch,
 } = {}) {
@@ -1134,6 +1528,7 @@ export async function pushBundleToKnowledgeCatalog({
   let resolvedProject = project;
   let resolvedLocation = location;
   let resolvedEntryGroup = entryGroup;
+  let resolvedIncludeSpecs = readOptionalBoolean(includeSpecs, "includeSpecs");
   let excludePatterns = [];
 
   if (fs.existsSync(candidateManifest)) {
@@ -1141,29 +1536,33 @@ export async function pushBundleToKnowledgeCatalog({
     resolvedProject = resolvedProject || manifest.project;
     resolvedLocation = resolvedLocation || manifest.location;
     resolvedEntryGroup = resolvedEntryGroup || manifest.entryGroup;
+    resolvedIncludeSpecs = resolvedIncludeSpecs ?? manifest.includeSpecs;
     excludePatterns = manifest.exclude;
   }
+  resolvedIncludeSpecs = resolvedIncludeSpecs ?? readWorkspaceIncludeSpecs(root) ?? false;
 
+  /** @type {ReturnType<typeof resolveGcpContext> | null} */
+  let ctx = null;
   if (dryRun) {
     resolvedProject = resolvedProject || env.FLOW_GCP_PROJECT || env.GOOGLE_CLOUD_PROJECT || "dry-run-project";
     resolvedLocation = resolvedLocation || env.FLOW_GCP_LOCATION || env.GOOGLE_CLOUD_LOCATION || "global";
-    resolvedEntryGroup = resolvedEntryGroup || DEFAULT_ENTRY_GROUP;
   } else {
-    const ctx = resolveGcpContext({ project: resolvedProject, location: resolvedLocation, env, requireToken: true });
+    ctx = resolveGcpContext({ project: resolvedProject, location: resolvedLocation, env, requireToken: true });
     resolvedProject = ctx.project;
     resolvedLocation = ctx.location;
-    resolvedEntryGroup = resolvedEntryGroup || DEFAULT_ENTRY_GROUP;
   }
+  resolvedEntryGroup = resolvedEntryGroup || DEFAULT_ENTRY_GROUP;
+  assertDataplexResourceSegments({ project: resolvedProject, location: resolvedLocation, entryGroup: resolvedEntryGroup });
 
-  const { included, skipped } = collectPublishableMarkdown(root, { includeSpecs, excludePatterns });
-  const staged = included.map(({ absPath, relPath }) => {
-    const raw = fs.readFileSync(absPath, "utf8");
+  const { included, skipped } = collectPublishableMarkdown(root, { includeSpecs: resolvedIncludeSpecs, excludePatterns });
+  const staged = included.map(({ relPath, raw }) => {
     const converted = toDataplexEntry(raw, {
       relPath,
       project: resolvedProject,
       location: resolvedLocation,
       entryGroup: resolvedEntryGroup,
     });
+    assertStagedEntryHasNoSecrets(relPath, raw, converted.entry);
     return { relPath, ...converted };
   });
 
@@ -1175,7 +1574,7 @@ export async function pushBundleToKnowledgeCatalog({
       project: resolvedProject,
       location: resolvedLocation,
       entry_group: resolvedEntryGroup,
-      include_specs: includeSpecs,
+      include_specs: resolvedIncludeSpecs,
       entries_planned: staged.length,
       entries: staged.map((s) => ({
         rel_path: s.relPath,
@@ -1187,16 +1586,17 @@ export async function pushBundleToKnowledgeCatalog({
     };
   }
 
-  const ctx = resolveGcpContext({ project: resolvedProject, location: resolvedLocation, env, requireToken: true });
+  if (!ctx) throw new Error("GCP context was not resolved");
   const client = new DataplexRestClient({ context: ctx, fetchImpl });
-  const parent = `projects/${ctx.project}/locations/${ctx.location}/entryGroups/${resolvedEntryGroup}`;
-  const okfAspectKey = `${ctx.project}.${ctx.location}.okf`;
+  const parent = `projects/${resolvedProject}/locations/${resolvedLocation}/entryGroups/${resolvedEntryGroup}`;
+  const okfAspectKey = `${resolvedProject}.${resolvedLocation}.okf`;
 
   const created = [];
   const updated = [];
 
   for (const item of staged) {
-    const existing = await client.request("GET", `${parent}/entries/${item.entryId}`, {
+    const entryPath = `${parent}/entries/${encodeResourcePath(item.entryId)}`;
+    const existing = await client.request("GET", entryPath, {
       query: { view: "BASIC" },
     });
     if (existing.status === 404) {
@@ -1209,7 +1609,7 @@ export async function pushBundleToKnowledgeCatalog({
       }
       created.push(item.entryId);
     } else if (existing.status === 200) {
-      const res = await client.request("PATCH", item.entry.name, {
+      const res = await client.request("PATCH", entryPath, {
         query: {
           updateMask: "entrySource,aspects",
           aspectKeys: [OVERVIEW_ASPECT_KEY, okfAspectKey],
@@ -1230,10 +1630,10 @@ export async function pushBundleToKnowledgeCatalog({
     ok: true,
     dry_run: false,
     bundle: root,
-    project: ctx.project,
-    location: ctx.location,
+    project: resolvedProject,
+    location: resolvedLocation,
     entry_group: resolvedEntryGroup,
-    include_specs: includeSpecs,
+    include_specs: resolvedIncludeSpecs,
     created,
     updated,
     skipped,
@@ -1241,7 +1641,51 @@ export async function pushBundleToKnowledgeCatalog({
 }
 
 /**
+ * Resolve a pulled entry's write target, refusing any existing path component (including the file)
+ * whose real path leaves `outRoot`. Creates missing parent directories unless `dryRun`.
+ */
+function prepareContainedTarget(outRoot, relPath, dryRun) {
+  const dest = path.resolve(outRoot, relPath);
+  if (dest === outRoot || !isWithin(outRoot, dest)) {
+    throw new Error(`Refusing to write pulled entry outside target directory: ${relPath}`);
+  }
+  if (!dryRun) fs.mkdirSync(outRoot, { recursive: true });
+  if (!fs.existsSync(outRoot)) return dest;
+  const realRoot = fs.realpathSync(outRoot);
+  let cur = outRoot;
+  for (const seg of path.relative(outRoot, dest).split(path.sep)) {
+    cur = path.join(cur, seg);
+    let exists = true;
+    try {
+      fs.lstatSync(cur);
+    } catch (err) {
+      if (/** @type {NodeJS.ErrnoException} */ (err).code !== "ENOENT") throw err;
+      exists = false;
+    }
+    if (!exists) {
+      if (cur === dest || dryRun) break;
+      fs.mkdirSync(cur);
+      continue;
+    }
+    let real;
+    try {
+      real = fs.realpathSync(cur);
+    } catch {
+      throw new Error(`Refusing to write pulled entry through a dangling symlink: ${relPath}`);
+    }
+    if (!isWithin(realRoot, real)) {
+      throw new Error(`Refusing to write pulled entry through a symlink that leaves the target directory: ${relPath}`);
+    }
+    if (cur !== dest && !fs.statSync(real).isDirectory()) {
+      throw new Error(`Refusing to write pulled entry: ${path.relative(outRoot, cur)} is not a directory`);
+    }
+  }
+  return dest;
+}
+
+/**
  * Pull entries of type `okf-bundle` from Google Cloud Knowledge Catalog back into clean OKF v0.3 Markdown.
+ * Every target is checked for real-path containment before writing.
  */
 export async function pullBundleFromKnowledgeCatalog({
   bundleDir,
@@ -1268,6 +1712,7 @@ export async function pullBundleFromKnowledgeCatalog({
 
   const ctx = resolveGcpContext({ project: resolvedProject, location: resolvedLocation, env, requireToken: true });
   resolvedEntryGroup = resolvedEntryGroup || DEFAULT_ENTRY_GROUP;
+  assertDataplexResourceSegments({ project: ctx.project, location: ctx.location, entryGroup: resolvedEntryGroup });
   const client = new DataplexRestClient({ context: ctx, fetchImpl });
   const parent = `projects/${ctx.project}/locations/${ctx.location}/entryGroups/${resolvedEntryGroup}`;
 
@@ -1289,7 +1734,9 @@ export async function pullBundleFromKnowledgeCatalog({
     pageToken = page.result?.nextPageToken;
   } while (pageToken);
 
-  const writtenFiles = [];
+  // Decode and check every entry before writing any file.
+  /** @type {Array<{ relPath: string, markdown: string }>} */
+  const pulled = [];
   for (const fullName of entryNames) {
     const lookedUp = await client.request("GET", `projects/${ctx.project}/locations/${ctx.location}:lookupEntry`, {
       query: { entry: fullName, view: "ALL" },
@@ -1297,18 +1744,18 @@ export async function pullBundleFromKnowledgeCatalog({
     if (lookedUp.status !== 200 || !lookedUp.result) {
       throw new Error(`Looking up entry '${fullName}': ${lookedUp.message || lookedUp.status}`);
     }
-    const { relPath, markdown } = fromDataplexEntry(lookedUp.result, {
+    const converted = fromDataplexEntry(lookedUp.result, {
       project: ctx.project,
       location: ctx.location,
     });
-    const dest = path.resolve(outRoot, relPath);
-    const relCheck = path.relative(outRoot, dest);
-    if (relCheck.startsWith("..") || path.isAbsolute(relCheck)) {
-      throw new Error(`Refusing to write pulled entry outside target directory: ${relPath}`);
-    }
+    prepareContainedTarget(outRoot, converted.relPath, true);
+    pulled.push(converted);
+  }
+
+  const writtenFiles = [];
+  for (const { relPath, markdown } of pulled) {
     if (!dryRun) {
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      fs.writeFileSync(dest, markdown, "utf8");
+      fs.writeFileSync(prepareContainedTarget(outRoot, relPath, false), markdown, "utf8");
     }
     writtenFiles.push(relPath);
   }

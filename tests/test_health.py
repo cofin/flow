@@ -16,7 +16,13 @@ from tools.health.analyzers import (
     parse_ruff_json,
 )
 from tools.health.catalog import RULES, render_markdown_reference
-from tools.health.config import load_baseline, load_health_config, save_baseline
+from tools.health.config import (
+    BaselinePathError,
+    load_baseline,
+    load_health_config,
+    resolve_baseline_path,
+    save_baseline,
+)
 from tools.health.inspect_ops import classify_narrowing, inspect_api, inspect_batch, inspect_fakes
 from tools.health.lsp import byte_col_to_utf16, mask_file_type_ignores, parse_hover_markdown
 from tools.health.models import (
@@ -246,6 +252,115 @@ def test_rust_cfg_test_exempts_unwrap_in_prod() -> None:
     )
     analysis = analyze_source("src/lib.rs", source, HealthConfig())
     assert "rust-unwrap-in-prod" not in {f.code for f in analysis.findings}
+
+
+@pytest.mark.parametrize(
+    "cfg_item",
+    ["#[cfg(test)]\nuse foo::bar;\n", "#[cfg(test)] use foo::bar;\n", "#[cfg(test)]\nmod tests;\n"],
+)
+def test_rust_cfg_test_semicolon_item_does_not_mark_following_code_as_test(cfg_item: str) -> None:
+    """A semicolon-terminated `#[cfg(test)]` item ends the pending test scope before production code."""
+    source = cfg_item + "pub fn parse(v: &str) -> i32 {\n    v.parse::<i32>().unwrap()\n}\n"
+    analysis = analyze_source("src/lib.rs", source, HealthConfig())
+    unwraps = [f for f in analysis.findings if f.code == "rust-unwrap-in-prod"]
+    assert [f.line for f in unwraps] == [source.splitlines().index("    v.parse::<i32>().unwrap()") + 1]
+
+
+def test_rust_cfg_test_semicolon_item_is_test_context() -> None:
+    """The single-line item under `#[cfg(test)]` is itself test code."""
+    source = '#[cfg(test)]\nstatic V: Lazy<i32> = Lazy::new(|| "1".parse().unwrap());\npub fn ok() {}\n'
+    analysis = analyze_source("src/lib.rs", source, HealthConfig())
+    assert "rust-unwrap-in-prod" not in {f.code for f in analysis.findings}
+
+
+def test_symlinked_workspace_root_scans_files(tmp_path: Path) -> None:
+    """Scanning `.` through a symlinked checkout finds the same files as the real root."""
+    real = tmp_path / "real"
+    (real / "src").mkdir(parents=True)
+    (real / "src" / "mod.py").write_text("def f(x: int) -> int:\n    return x\n", encoding="utf-8")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    report = run_scan(link, ["."], with_types=False, include_plugin_packs=False)
+    assert report.file_count == 1
+    assert report.root == real.resolve().as_posix()
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "tools.health.cli", "scan", ".", "--no-types", "--format", "json"],
+        cwd=link,
+        env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+    assert decode_json(proc.stdout)["file_count"] == 1
+
+
+def test_scan_reports_file_symlink_escaping_root(tmp_path: Path) -> None:
+    """A file symlink pointing outside the workspace is reported by absolute path instead of crashing."""
+    outside = tmp_path / "outside.py"
+    outside.write_text("X = 1\n", encoding="utf-8")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "inside.py").write_text("Y = 2\n", encoding="utf-8")
+    (ws / "linked.py").symlink_to(outside)
+    report = run_scan(ws, with_types=False, include_plugin_packs=False)
+    assert report.file_count == 2
+
+
+def test_baseline_paths_reject_escaping_symlinks(tmp_path: Path) -> None:
+    """Baseline reads and writes stay in the workspace unless an outside path is given explicitly."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "mod.py").write_text("X = 1\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "baseline.json").write_text('{"fingerprints": []}\n', encoding="utf-8")
+    (ws / "escape.json").symlink_to(outside / "baseline.json")
+    (ws / "escape-dir").symlink_to(outside, target_is_directory=True)
+
+    assert resolve_baseline_path(ws, "base.json") == ws.resolve() / "base.json"
+    assert resolve_baseline_path(ws, outside / "baseline.json", explicit=True) == outside / "baseline.json"
+    for raw, explicit in (
+        ("escape.json", True),
+        (ws / "escape.json", True),
+        ("escape-dir/new.json", True),
+        ("../outside/baseline.json", True),
+        (outside / "baseline.json", False),
+    ):
+        with pytest.raises(BaselinePathError):
+            resolve_baseline_path(ws, raw, explicit=explicit)
+
+    with pytest.raises(BaselinePathError):
+        run_scan(ws, with_types=False, include_plugin_packs=False, baseline_path=ws / "escape.json")
+    (ws / ".flow-health-baseline.json").symlink_to(outside / "baseline.json")
+    with pytest.raises(BaselinePathError):
+        run_scan(ws, with_types=False, include_plugin_packs=False)
+    (ws / ".flow-health-baseline.json").unlink()
+
+    for flag in ("--baseline", "--write-baseline"):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "tools.health.cli",
+                "--workspace",
+                str(ws),
+                "scan",
+                "--no-types",
+                flag,
+                "escape-dir/b.json",
+            ],
+            env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        assert proc.returncode == 2
+        assert "outside the workspace" in proc.stderr
+    assert sorted(p.name for p in outside.iterdir()) == ["baseline.json"]
 
 
 @pytest.mark.parametrize(

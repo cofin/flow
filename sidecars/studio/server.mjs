@@ -1,15 +1,20 @@
 #!/usr/bin/env node
 /**
  * Standalone loopback HTTP + SSE + A2A v1 server (`npx --yes --package github:cofin/flow flow-studio`).
+ *
+ * Every request must name the loopback origin in `Host`. `POST /api/*` and `POST /a2a` also need a same-origin
+ * (or absent) `Origin`, `Content-Type: application/json`, and the per-launch session token in
+ * `X-Flow-Studio-Token`; the dashboard page carries the token in `<meta name="flow-studio-token">`.
  */
 
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { StudioApiService, StudioRequestError } from "./router.mjs";
+import { StudioApiService, StudioBusyError, StudioRequestError } from "./router.mjs";
 
 const STUDIO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(STUDIO_DIR, "web");
@@ -26,6 +31,10 @@ const STATIC_FILES = new Map([
   ["/favicon.ico", { file: "favicon.ico", type: "image/x-icon", binary: true }],
 ]);
 
+const TOKEN_HEADER = "x-flow-studio-token";
+const sessionToken = String(process.env.FLOW_STUDIO_TOKEN || "").trim() || crypto.randomBytes(32).toString("base64url");
+const sessionTokenBytes = Buffer.from(sessionToken, "utf8");
+
 const argv = process.argv.slice(2);
 const portArgIdx = argv.indexOf("--port");
 const requestedPort =
@@ -38,6 +47,7 @@ const defaultWorkspace =
     ? path.resolve(argv[wsArgIdx + 1])
     : path.resolve(process.env.FLOW_STUDIO_DEFAULT_WORKSPACE || process.cwd());
 
+let boundPort = requestedPort;
 const sseClients = new Set();
 const service = new StudioApiService({
   env: { ...process.env, FLOW_STUDIO_DEFAULT_WORKSPACE: defaultWorkspace },
@@ -101,13 +111,64 @@ function readJsonBody(req) {
   });
 }
 
-const server = http.createServer(async (req, res) => {
-  const urlObj = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
-  const pathname = urlObj.pathname;
+function sendJson(res, status, payload) {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
 
+function isLoopbackHost(hostHeader) {
+  const host = String(hostHeader || "").toLowerCase();
+  return host === `127.0.0.1:${boundPort}` || host === `localhost:${boundPort}` || host === `[::1]:${boundPort}`;
+}
+
+function hasSessionToken(req) {
+  const presented = Buffer.from(String(req.headers[TOKEN_HEADER] || ""), "utf8");
+  return presented.length === sessionTokenBytes.length && crypto.timingSafeEqual(presented, sessionTokenBytes);
+}
+
+/**
+ * Return `[status, message]` when the request must be refused, or null when it may proceed.
+ *
+ * @param {http.IncomingMessage} req
+ * @param {string} pathname
+ * @returns {[number, string] | null}
+ */
+function refusal(req, pathname) {
+  if (!isLoopbackHost(req.headers.host)) return [403, "Host header must name this loopback server"];
+  const fetchSite = String(req.headers["sec-fetch-site"] || "");
+  if (pathname.startsWith("/api/") && fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return [403, "Cross-site requests are not allowed"];
+  }
+  if (req.method !== "POST") return null;
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== `http://${String(req.headers.host).toLowerCase()}`) {
+    return [403, "Origin must be this loopback server"];
+  }
+  const mediaType = String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json") return [415, "Content-Type must be application/json"];
+  if (!hasSessionToken(req)) return [401, `Missing or invalid ${TOKEN_HEADER} session token`];
+  return null;
+}
+
+function renderIndexHtml() {
+  return fs
+    .readFileSync(path.join(WEB_DIR, "index.html"), "utf8")
+    .replace("<head>", `<head>\n  <meta name="flow-studio-token" content="${sessionToken}">`);
+}
+
+const server = http.createServer(async (req, res) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Cache-Control", "no-store");
+
+  const urlObj = new URL(req.url || "/", `http://127.0.0.1:${boundPort}`);
+  const pathname = urlObj.pathname;
+  const refused = refusal(req, pathname);
+  if (refused) {
+    req.resume();
+    sendJson(res, refused[0], { error: refused[1] });
+    return;
+  }
 
   if (req.method === "GET" && pathname === "/preload.js") {
     res.writeHead(200, { "Content-Type": "application/javascript; charset=utf-8" });
@@ -125,7 +186,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === "GET" && pathname === "/.well-known/agent-card.json") {
     res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-    res.end(JSON.stringify(service.a2a.buildAgentCard(`http://127.0.0.1:${requestedPort}`)));
+    res.end(JSON.stringify(service.a2a.buildAgentCard(`http://127.0.0.1:${boundPort}`)));
     return;
   }
 
@@ -156,7 +217,8 @@ const server = http.createServer(async (req, res) => {
       );
     }
     res.writeHead(200, { "Content-Type": asset.type });
-    res.end(asset.binary ? fs.readFileSync(fullPath) : fs.readFileSync(fullPath, "utf8"));
+    if (asset.file === "index.html") res.end(renderIndexHtml());
+    else res.end(asset.binary ? fs.readFileSync(fullPath) : fs.readFileSync(fullPath, "utf8"));
     return;
   }
 
@@ -180,9 +242,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
       res.end(JSON.stringify(result));
     } catch (err) {
-      const status = err instanceof StudioRequestError ? 400 : 500;
-      res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: err instanceof Error ? err.message : "Studio error" }));
+      const status = err instanceof StudioRequestError ? 400 : err instanceof StudioBusyError ? 503 : 500;
+      if (status === 503) res.setHeader("Retry-After", "2");
+      sendJson(res, status, { error: err instanceof Error ? err.message : "Studio error" });
     }
     return;
   }
@@ -192,7 +254,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(requestedPort, "127.0.0.1", () => {
-  const url = `http://127.0.0.1:${requestedPort}/dashboard`;
+  const address = server.address();
+  if (address && typeof address === "object") boundPort = address.port;
+  const url = `http://127.0.0.1:${boundPort}/dashboard`;
   process.stdout.write(`Flow Studio running at ${url} (workspace: ${defaultWorkspace})\n`);
   const shouldOpen = argv.includes("--open") && !argv.includes("--no-open");
   if (shouldOpen) {

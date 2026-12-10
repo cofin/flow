@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 import { Response, SidecarApp } from "sidecar_sdk";
 
-import { StudioApiService, StudioRequestError } from "./router.mjs";
+import { StudioApiService, StudioBusyError, StudioRequestError } from "./router.mjs";
 
 const STUDIO_DIR = path.dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = path.join(STUDIO_DIR, "web");
@@ -153,7 +153,6 @@ const API_ROUTES = [
   "/api/run-entrypoint",
 ];
 
-const READ_DEADLINE_MS = 20_000;
 /** @type {Map<string, Promise<any>>} */
 const inflightReads = new Map();
 
@@ -181,15 +180,9 @@ function withDeadline(work) {
   /** @type {NodeJS.Timeout | undefined} */
   let timer;
   const deadline = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new DeadlineError()), READ_DEADLINE_MS);
+    timer = setTimeout(() => reject(new StudioBusyError()), service.readDeadlineMs);
   });
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
-}
-
-class DeadlineError extends Error {
-  constructor() {
-    super("Flow Studio is still computing this view; retry shortly.");
-  }
 }
 
 function createApiHandler(routePath, { readOnly = false } = {}) {
@@ -215,7 +208,7 @@ function createApiHandler(routePath, { readOnly = false } = {}) {
         headers: SEC_HEADERS,
       });
     } catch (err) {
-      if (err instanceof DeadlineError) {
+      if (err instanceof StudioBusyError) {
         return new Response(JSON.stringify({ error: err.message, retryAfterMs: 2000 }), {
           contentType: "application/json; charset=utf-8",
           status: 503,

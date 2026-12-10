@@ -1,7 +1,7 @@
 {
   "name": "flow-mod",
   "description": "In-process Claude Code Mod companion for Flow providing live AbovePrompt/Pane UI and direct model-role and brief routing.",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "author": {
     "name": "cofin"
   },

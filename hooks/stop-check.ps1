@@ -277,10 +277,7 @@ function Get-OwnedPaths([string[]]$Lines) {
 function Test-LivingDocHygiene([string]$FilePath, [string]$RelLabel, [bool]$IsIndex) {
     $lines = @(Get-Content -LiteralPath $FilePath -Encoding UTF8)
     $inFm = $false
-    $inSrc = $false
     $inFence = $false
-    $srcIds = New-Object System.Collections.Generic.List[string]
-    $fnDefs = @{}
     $pq = ""
     $pdr = ""
     for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -294,7 +291,7 @@ function Test-LivingDocHygiene([string]$FilePath, [string]$RelLabel, [bool]$IsIn
             continue
         }
         if ($inFm) {
-            if ($ln.Trim() -eq "---") { $inFm = $false; $inSrc = $false; continue }
+            if ($ln.Trim() -eq "---") { $inFm = $false; continue }
             if ($ln -match '^status:\s*(.+)$') {
                 $sv = ($Matches[1] -replace '\s+#.*$', '').Trim().Trim('"').Trim("'")
                 if ($sv -and $sv -notin @("draft", "stable", "deprecated")) {
@@ -308,12 +305,6 @@ function Test-LivingDocHygiene([string]$FilePath, [string]$RelLabel, [bool]$IsIn
             if ($ln -match '^planning_degraded_reason:\s*(.+)$') {
                 $pdr = ($Matches[1] -replace '\s+#.*$', '').Trim().Trim('"').Trim("'")
             }
-            if ($ln -match '^sources:\s*$') { $inSrc = $true; continue }
-            if ($inSrc -and $ln -match '^[^\s-]') { $inSrc = $false }
-            if ($inSrc -and $ln -match '^\s*-?\s*id:\s*(.+)$') {
-                $sid = ($Matches[1] -replace '\s+#.*$', '').Trim().Trim('"').Trim("'")
-                if ($sid) { $srcIds.Add($sid) }
-            }
             continue
         }
         if ($ln -match '^\s*(```|~~~)') {
@@ -321,9 +312,6 @@ function Test-LivingDocHygiene([string]$FilePath, [string]$RelLabel, [bool]$IsIn
             continue
         }
         if ($inFence) { continue }
-        if ($ln -match '^\[\^([^\]]+)\]:') {
-            $fnDefs[$Matches[1]] = $true
-        }
         if ($ln -match '^\s*---\s*$') {
             $Violations.Add("${RelLabel}: standalone --- horizontal rule forbidden in bundle Markdown body")
             return
@@ -340,12 +328,6 @@ function Test-LivingDocHygiene([string]$FilePath, [string]$RelLabel, [bool]$IsIn
     if ($pq -eq "degraded" -and ([string]::IsNullOrEmpty($pdr) -or $pdr -in @("null", "~"))) {
         $Violations.Add("${RelLabel}: planning_quality is degraded without non-empty planning_degraded_reason")
         return
-    }
-    foreach ($sid in $srcIds) {
-        if (-not $fnDefs.ContainsKey($sid)) {
-            $Violations.Add("${RelLabel}: source id '$sid' missing matching [^$sid]: footnote in body")
-            return
-        }
     }
 }
 

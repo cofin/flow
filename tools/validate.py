@@ -345,7 +345,12 @@ _LINK_PATTERN = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 _FENCED_BLOCK_PATTERN = re.compile(r"```.*?```|~~~.*?~~~|`[^`\n]+`", re.DOTALL)
 _MULTILINE_FENCE_PATTERN = re.compile(r"^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[^\n]*$", re.MULTILINE | re.DOTALL)
 _PYTHON_FENCE_PATTERN = re.compile(r"^[ \t]*```python[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
-_FOOTNOTE_DEF_PATTERN = re.compile(r"^\[\^([A-Za-z0-9_-]+)\]:\s+.+$", re.MULTILINE)
+_FOOTNOTE_REF_PATTERN = re.compile(r"\[\^([^\]\s]+)\]")
+_OPENING_FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_CLOSING_FENCE_PATTERN = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*$")
+_INLINE_CODE_PATTERN = re.compile(r"`[^`]*`")
+_URI_SCHEME_PATTERN = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+_OKF_OPEN_SPEC_STATES = frozenset({"draft", "planned", "active", "in_progress", "pending", "paused", "blocked"})
 _TRUTH_START_PATTERN = re.compile(r"<!--\s*truth:\s*start\s*-->")
 _TRUTH_END_PATTERN = re.compile(r"<!--\s*truth:\s*end\s*-->")
 _BODY_HR_PATTERN = re.compile(r"^[ \t]*---[ \t]*$", re.MULTILINE)
@@ -1269,7 +1274,7 @@ def validate_okf_bundle(
     allow_uncommitted: bool = False,
     warnings_out: list[str] | None = None,
 ) -> list[str]:
-    """Validate an Open Knowledge Format (OKF v0.2) bundle directory, nested chapters, and task blueprints."""
+    """Validate an Open Knowledge Format (OKF v0.3) bundle directory, nested chapters, and task blueprints."""
     errors: list[str] = []
     if not bundle_dir.is_dir():
         return [f"Bundle directory does not exist: {bundle_dir}"]
@@ -1311,6 +1316,8 @@ def validate_okf_bundle(
 
     for md_path in scan_paths:
         rel = md_path.relative_to(bundle_dir).as_posix()
+        if any(part.startswith(".") for part in rel.split("/")):
+            continue  # OKF v0.3 §3.2: dot-paths are not part of the bundle
         text = md_path.read_text(encoding="utf-8")
         fm, body = _split_frontmatter(text)
         errors.extend(_validate_bundle_body_hygiene_and_links(md_path, rel, body))
@@ -1348,6 +1355,8 @@ def validate_okf_bundle(
                 body,
                 project_root=project_root,
                 check_overview_budget=catalog_enabled and not is_excluded,
+                md_dir=md_path.parent,
+                warnings_out=warnings_out,
             )
         )
 
@@ -1394,13 +1403,13 @@ def validate_okf_bundle(
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI entrypoint for repository and OKF v0.2 bundle validation."""
+    """CLI entrypoint for repository and OKF v0.3 bundle validation."""
     parser = argparse.ArgumentParser(description="Validate Flow multi-harness manifests, skills, agents, and bundles.")
     parser.add_argument(
         "--bundle",
         type=Path,
         default=None,
-        help="Optional path to an OKF v0.2 .agents/bundles directory to validate.",
+        help="Optional path to an OKF v0.3 bundle directory (.agents/bundles or _agents/bundles) to validate.",
     )
     parser.add_argument(
         "--flow",
@@ -1881,8 +1890,9 @@ def _is_catalog_excluded(
     excludes: list[str],
 ) -> bool:
     """Return True when frontmatter, glob rules, or a .kc-no-export marker exclude md_path from catalog sync."""
-    if fm.get("catalog_publish") is False or str(fm.get("catalog_publish", "")).strip().lower() == "false":
-        return True
+    for publish_key in ("x-catalog-publish", "catalog_publish"):
+        if fm.get(publish_key) is False or str(fm.get(publish_key, "")).strip().lower() == "false":
+            return True
     cur = md_path.parent
     bundle_res = bundle_dir.resolve()
     while True:
@@ -1897,6 +1907,103 @@ def _is_catalog_excluded(
         return True
     rel_proj = md_path.relative_to(project_root).as_posix() if md_path.is_relative_to(project_root) else rel_bundle
     return any(fnmatch.fnmatch(rel_bundle, pat) or fnmatch.fnmatch(rel_proj, pat) for pat in excludes)
+
+
+def _is_okf_blank(value: Any) -> bool:
+    """OKF v0.3 §11.2: ``null``, ``""``, and ``[]`` mean an absent key."""
+    return value is None or value == "" or value == []
+
+
+def _okf_list(value: Any) -> list[Any]:
+    """OKF v0.3 §11.2: a single item stands for a 1-item list."""
+    if _is_okf_blank(value):
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _parse_okf_timestamp(value: Any) -> float | None:
+    """Parse an OKF v0.3 §5 timestamp (date-time with offset, or ``YYYY-MM-DD`` at 00:00Z) to epoch seconds."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if _ISO_DATE_ONLY_PATTERN.match(text):
+        text = f"{text}T00:00:00+00:00"
+    elif not _ISO_UTC_OFFSET_PATTERN.match(text):
+        return None
+    try:
+        return datetime.fromisoformat(text.upper().replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _okf_trust_findings(rel: str, fm: dict[str, Any]) -> list[str]:
+    """Return OKF v0.3 §5.3 currency (``I204``) and open-spec trust cap (``W127``) findings for one concept."""
+    generated = fm.get("generated")
+    gen_text: Any = None
+    if isinstance(generated, dict) and not _is_okf_blank(generated.get("at")):
+        gen_text = generated.get("at")
+    elif not _is_okf_blank(fm.get("timestamp")):
+        gen_text = fm.get("timestamp")
+    gen_at = _parse_okf_timestamp(gen_text)
+    malformed_generated = gen_text is not None and gen_at is None
+
+    events: list[tuple[str, float]] = []
+    for ev in _okf_list(fm.get("verified")):
+        if isinstance(ev, dict) and not _is_okf_blank(ev.get("by")):
+            ev_at = _parse_okf_timestamp(ev.get("at"))
+            if ev_at is not None:
+                events.append((str(ev.get("by")), ev_at))
+    current = [] if malformed_generated else [ev for ev in events if gen_at is None or ev[1] >= gen_at]
+
+    findings: list[str] = []
+    if events and not current:
+        reason = (
+            "generated.at does not parse" if malformed_generated else "each verified event is older than generated.at"
+        )
+        findings.append(f"{rel}: I204 no verification is current: {reason}, so the concept reads as unverified")
+
+    is_spec = rel.split("/", 1)[0] == "specs"
+    raw_status = fm.get("status")
+    status = ("draft" if is_spec else "stable") if _is_okf_blank(raw_status) else str(raw_status)
+    state = str(fm["state"]).strip().lower() if fm.get("state") else None
+    is_open_spec = is_spec and (
+        (state is not None and state in _OKF_OPEN_SPEC_STATES) or (state is None and status == "draft")
+    )
+    if is_open_spec and any(by.startswith("human:") for by, _ in current):
+        findings.append(
+            f"{rel}: W127 open working specs cannot claim human-reviewed trust until completed; "
+            "consumers cap open spec trust to machine-confirmed"
+        )
+    return findings
+
+
+def _okf_prose_lines(body: str) -> list[str]:
+    """Return body lines outside CommonMark fenced/indented code, with inline code spans removed."""
+    lines: list[str] = []
+    fence: tuple[str, int] | None = None
+    for line in body.splitlines():
+        if fence is not None:
+            close = _CLOSING_FENCE_PATTERN.match(line)
+            if close and close.group(1)[0] == fence[0] and len(close.group(1)) >= fence[1]:
+                fence = None
+            continue
+        opening = _OPENING_FENCE_PATTERN.match(line)
+        if opening and not (opening.group(1)[0] == "`" and "`" in opening.group(2)):
+            fence = (opening.group(1)[0], len(opening.group(1)))
+            continue
+        if line.startswith(("    ", "\t")):
+            continue
+        lines.append(_INLINE_CODE_PATTERN.sub("", line))
+    return lines
+
+
+def _repo_ref_path(ref: str) -> str:
+    """Return the workspace-relative path of a ``repo:<path>[::Symbol|:start-end]`` or bare source reference."""
+    clean = ref.strip().split("::", 1)[0].split("#", 1)[0].strip().removeprefix("repo:")
+    clean = re.sub(r":\d+(?:-\d+)?$", "", clean)
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean.lstrip("/")
 
 
 def _contains_xml_tag_in_strings(obj: Any) -> bool:
@@ -1917,8 +2024,10 @@ def _validate_concept_frontmatter_and_truth(
     *,
     project_root: Path | None = None,
     check_overview_budget: bool = False,
+    md_dir: Path | None = None,
+    warnings_out: list[str] | None = None,
 ) -> list[str]:
-    """Validate OKF v0.2 concept frontmatter, status/tags invariants, truth blocks, footnotes, and Spec/Task bodies."""
+    """Validate OKF v0.3 concept frontmatter, status/tags invariants, truth blocks, sources, and Spec/Task bodies."""
     errors: list[str] = []
     for req_key in ("type", "title", "description"):
         if not str(fm.get(req_key, "")).strip():
@@ -2022,25 +2131,41 @@ def _validate_concept_frontmatter_and_truth(
                     f"{rel}: truth block has {len(inner_lines)} lines (exceeds {MAX_TRUTH_BLOCK_LINES}-line limit)"
                 )
 
-    sources = fm.get("sources")
-    if doc_type == "Spec" and (not isinstance(sources, list) or not sources):
-        errors.append(f"{rel}: Spec document must declare non-empty OKF v0.2 'sources' provenance")
-    if isinstance(sources, list) and sources:
-        footnotes = set(_FOOTNOTE_DEF_PATTERN.findall(body))
-        for src in sources:
-            if not isinstance(src, dict):
-                errors.append(f"{rel}: each item in sources must be a mapping")
-                continue
-            src_id = str(src.get("id", "")).strip()
-            src_res = str(src.get("resource", "")).strip()
-            if not src_id or not src_res:
-                errors.append(f"{rel}: source entry must declare 'id' and 'resource'")
-            elif src_id not in footnotes:
-                errors.append(f"{rel}: source id {src_id!r} missing matching [^{src_id}]: footnote in body")
-            elif project_root is not None and not src_res.startswith(("http://", "https://", "mailto:")):
-                local_rel = src_res.split("::", 1)[0].split("#", 1)[0].strip()
-                if local_rel and not (project_root / local_rel).exists():
-                    errors.append(f"{rel}: cited source path {local_rel!r} does not exist under {project_root}")
+    sources = _okf_list(fm.get("sources"))
+    if doc_type == "Spec" and not sources:
+        errors.append(f"{rel}: Spec document must declare non-empty OKF 'sources' provenance")
+    source_ids: set[str] = set()
+    for idx, src in enumerate(sources):
+        if not isinstance(src, dict):
+            errors.append(f"{rel}: each item in sources must be a mapping")
+            continue
+        src_id = str(src.get("id") or "").strip()
+        if src_id:
+            source_ids.add(src_id)
+        src_res = str(src.get("resource") or "").strip()
+        if not src_res:
+            errors.append(f"{rel}: sources[{idx}] must declare 'resource'")
+            continue
+        if project_root is None:
+            continue
+        is_repo_uri = src_res.startswith("repo:")
+        if not is_repo_uri and (_URI_SCHEME_PATTERN.match(src_res) or src_res.startswith("//")):
+            continue
+        local_rel = _repo_ref_path(src_res)
+        if not local_rel:
+            continue
+        bundle_hit = not is_repo_uri and md_dir is not None and (md_dir / local_rel).exists()
+        if not bundle_hit and not (project_root / local_rel).exists():
+            errors.append(f"{rel}: cited source path {local_rel!r} does not exist under {project_root}")
+
+    if warnings_out is not None:
+        reported: set[str] = set()
+        for prose in _okf_prose_lines(body):
+            for label in _FOOTNOTE_REF_PATTERN.findall(prose):
+                if label not in source_ids and label not in reported:
+                    reported.add(label)
+                    warnings_out.append(f"{rel}: W108 footnote [^{label}] has no sources entry with that id")
+        warnings_out.extend(_okf_trust_findings(rel, fm))
 
     if doc_type == "Spec":
         unfenced = _MULTILINE_FENCE_PATTERN.sub("", body)

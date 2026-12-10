@@ -52,7 +52,7 @@ def _seed_flow_workspace(tmp_path: Path) -> Path:
 def _run_hook(
     sh_script: Path,
     harness: str,
-    stdin_payload: dict[str, Any],
+    stdin_payload: dict[str, Any] | str,
     *,
     project_dir: Path | None = None,
     extra_env: dict[str, str] | None = None,
@@ -66,7 +66,7 @@ def _run_hook(
         cmd.extend(["--project", str(project_dir)])
     proc = subprocess.run(
         cmd,
-        input=json.dumps(stdin_payload),
+        input=stdin_payload if isinstance(stdin_payload, str) else json.dumps(stdin_payload),
         text=True,
         capture_output=True,
         cwd=str(REPO_ROOT),
@@ -80,7 +80,7 @@ def _run_hook(
 def _run_ps1(
     ps1_script: Path,
     harness: str,
-    stdin_payload: dict[str, Any],
+    stdin_payload: dict[str, Any] | str,
     *,
     project_dir: Path | None = None,
     extra_env: dict[str, str] | None = None,
@@ -105,7 +105,7 @@ def _run_ps1(
         cmd.extend(["--project", str(project_dir)])
     proc = subprocess.run(
         cmd,
-        input=json.dumps(stdin_payload),
+        input=stdin_payload if isinstance(stdin_payload, str) else json.dumps(stdin_payload),
         text=True,
         capture_output=True,
         cwd=str(REPO_ROOT),
@@ -1025,3 +1025,378 @@ def test_hooks_activity_overlay_and_dirty_sha_relaxation(tmp_path: Path) -> None
     )
     act_after = json.loads(act_files[0].read_text(encoding="utf-8"))
     assert act_after["active"] is False
+
+
+def _guard_verdict(payload: dict[str, Any], harness: str) -> tuple[str, str]:
+    """Normalize a pre-tool-guard response to ``(allow|ask|deny, reason)`` across harness schemas."""
+    if harness == "agy":
+        decision = str(payload["decision"])
+        return ("ask" if decision == "force_ask" else decision), str(payload.get("reason", ""))
+    if harness == "cursor":
+        return str(payload["permission"]), str(payload.get("user_message", ""))
+    hook_out = payload.get("hookSpecificOutput", {})
+    return str(hook_out.get("permissionDecision", "allow")), str(hook_out.get("permissionDecisionReason", ""))
+
+
+def _assert_guard_both(
+    stdin_payload: dict[str, Any] | str,
+    *,
+    harness: str,
+    case_id: str,
+    expected: str,
+    fragment: str = "",
+    extra_env: dict[str, str] | None = None,
+    include_ps1: bool = True,
+) -> None:
+    """Run the shell and (when installed) PowerShell guards and assert the same verdict from both."""
+    runs = [("sh", _run_hook(PRE_TOOL_GUARD_SH, harness, stdin_payload, extra_env=extra_env))]
+    if include_ps1 and POWERSHELL_BIN is not None:
+        runs.append(("ps1", _run_ps1(PRE_TOOL_GUARD_PS1, harness, stdin_payload, extra_env=extra_env)))
+    for label, payload in runs:
+        decision, reason = _guard_verdict(payload, harness)
+        assert decision == expected, f"[{case_id}:{label}] unexpected {payload}"
+        if fragment:
+            assert fragment.lower() in reason.lower(), f"[{case_id}:{label}] {payload}"
+
+
+def _write_spec_md(spec_dir: Path, flow_id: str, state: str) -> None:
+    """Write a minimal ``spec.md`` with the given lifecycle state."""
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    (spec_dir / "spec.md").write_text(
+        f"---\ntype: Spec\nflow_id: {flow_id}\nstate: {state}\n---\n\n## 1. Objective\n\nScoped.\n",
+        encoding="utf-8",
+    )
+
+
+def _seed_guard_workspaces(tmp_path: Path) -> tuple[Path, Path]:
+    """Seed a workspace with incomplete specs under every bundle root and a fully completed workspace."""
+    ws = tmp_path / "ws"
+    _write_flow_spec(ws, "flow-open", state="planned")
+    _write_flow_spec(ws, "flow-done", state="completed", last_reviewed_commit="abc1234")
+    (ws / ".agents" / "setup-state.json").write_text(
+        json.dumps({"setup_status": "complete", "bundle_root": "docs/flow", "okf_version": "0.3"}),
+        encoding="utf-8",
+    )
+    _write_spec_md(ws / "_agents" / "bundles" / "specs" / "flow-under", "flow-under", "planned")
+    _write_spec_md(ws / "docs" / "flow" / "specs" / "flow-custom", "flow-custom", "in_progress")
+    (ws / "build").mkdir()
+    done = tmp_path / "done"
+    _write_flow_spec(done, "flow-done", state="completed", last_reviewed_commit="abc1234")
+    return ws, done
+
+
+SPEC_RM = "rm -rf .agents/bundles/specs/flow-open"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "command", "expected", "fragment"),
+    (
+        ("parent-bundles", "rm -rf .agents/bundles", "deny", "specs/flow-open"),
+        ("parent-agents", "rm -rf .agents", "deny", "specs/flow-open"),
+        ("specs-root-trailing-slash", "rm -r .agents/bundles/specs/", "deny", "specs/flow-open"),
+        ("dot-dot-normalized", "rm -rf ./.agents/bundles/specs/../specs/flow-open", "deny", "specs/flow-open"),
+        ("underscore-agents-root", "rm -rf _agents", "deny", "specs/flow-under"),
+        ("underscore-agents-spec", "rm -rf _agents/bundles/specs/flow-under", "deny", "specs/flow-under"),
+        ("custom-bundle-root-parent", "rm -rf docs/flow", "deny", "specs/flow-custom"),
+        ("custom-bundle-root-spec-md", "rm docs/flow/specs/flow-custom/spec.md", "deny", "specs/flow-custom"),
+        ("unlink-spec-md", "unlink .agents/bundles/specs/flow-open/spec.md", "deny", "specs/flow-open"),
+        ("cd-spec-rm-dot", "cd .agents/bundles/specs/flow-open && rm -rf .", "deny", "specs/flow-open"),
+        ("cd-spec-rm-star", "cd .agents/bundles/specs/flow-open; rm -rf ./*", "deny", "specs/flow-open"),
+        ("cd-specs-rm-glob", "cd .agents/bundles/specs && rm -rf flow-o*", "deny", "specs/flow-open"),
+        ("subshell-cd-does-not-leak", f"(cd __DONE__ && ls); {SPEC_RM}", "deny", "specs/flow-open"),
+        ("brace-group-cd-persists", "{ cd .agents/bundles/specs; rm -rf flow-open; }", "deny", "specs/flow-open"),
+        ("env-flags-and-assignments", f"env -i -u HOME FOO=bar {SPEC_RM}", "deny", "specs/flow-open"),
+        ("env-chdir", "env -C .agents/bundles/specs rm -rf flow-open", "deny", "specs/flow-open"),
+        ("env-split-string", f"env -S '{SPEC_RM}'", "deny", "specs/flow-open"),
+        ("nice-adjustment", f"nice -n 10 {SPEC_RM}", "deny", "specs/flow-open"),
+        ("nice-long-and-dashdash", f"nice --adjustment=5 -- {SPEC_RM}", "deny", "specs/flow-open"),
+        ("time-flags", f"time -p -o /dev/null {SPEC_RM}", "deny", "specs/flow-open"),
+        ("timeout-flags-duration", f"timeout -s KILL 10 {SPEC_RM}", "deny", "specs/flow-open"),
+        ("sudo-flags", f"sudo -u root -E -- {SPEC_RM}", "deny", "specs/flow-open"),
+        ("stacked-wrappers", f"stdbuf -oL nohup command {SPEC_RM}", "deny", "specs/flow-open"),
+        ("exec-argv0", f"exec -a cleaner {SPEC_RM}", "deny", "specs/flow-open"),
+        ("redirect-and-dashdash", "rm -rf -- .agents/bundles/specs/flow-open 2>/dev/null", "deny", "specs/flow-open"),
+        ("backslash-alias", f"\\{SPEC_RM}", "deny", "specs/flow-open"),
+        ("path-qualified-rm", "/bin/rm -rf .agents/bundles/specs/flow-open", "deny", "specs/flow-open"),
+        ("bash-c-parent", "bash -c 'cd .agents/bundles && rm -rf specs'", "deny", "specs/flow-open"),
+        ("find-delete", "find .agents/bundles/specs -delete", "ask", "specs/flow-open"),
+        ("find-exec-rm", "find .agents -name '*.md' -exec rm -f {} \\;", "ask", "specs/flow-open"),
+        ("find-underscore-root", "find _agents/bundles/specs/flow-under -type f -delete", "ask", "specs/flow-under"),
+        ("completed-workspace-parent", "rm -rf __DONE__/.agents/bundles", "allow", ""),
+        ("completed-spec", "rm -rf .agents/bundles/specs/flow-done", "allow", ""),
+        ("task-file-only", "rm -f .agents/bundles/specs/flow-open/tasks/t01.md", "allow", ""),
+        ("unrelated-dirs", "rm -rf build dist node_modules", "allow", ""),
+        ("find-workspace-root", "find . -name '*.pyc' -delete", "allow", ""),
+        ("cd-spec-read-only", "cd .agents/bundles/specs/flow-open && cat spec.md", "allow", ""),
+        ("subshell-cd-scoped-rm", "(cd .agents/bundles/specs/flow-open && ls); rm -rf ./build", "allow", ""),
+    ),
+)
+def test_pre_tool_guard_spec_deletion_bypasses(
+    tmp_path: Path, case_id: str, command: str, expected: str, fragment: str
+) -> None:
+    """Verify spec deletion guarding covers parent dirs, bundle roots, find, unlink, cd, subshells, and wrappers."""
+    ws, done = _seed_guard_workspaces(tmp_path)
+    cmd = command.replace("__DONE__", str(done))
+    payload = {"tool_name": "Bash", "tool_input": {"command": cmd}, "cwd": str(ws)}
+    _assert_guard_both(payload, harness="claude", case_id=case_id, expected=expected, fragment=fragment)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "key", "rel", "expected", "fragment"),
+    (
+        *(
+            (f"delete-file-{key}", key, ".agents/bundles/specs/flow-open/spec.md", "deny", "specs/flow-open")
+            for key in (
+                "TargetPath",
+                "Path",
+                "file_path",
+                "TargetFile",
+                "AbsolutePath",
+                "target_file",
+                "targetFile",
+                "filepath",
+                "target",
+            )
+        ),
+        ("delete-file-parent-agents", "AbsolutePath", ".agents", "deny", "specs/flow-open"),
+        (
+            "delete-file-underscore-agents",
+            "target_file",
+            "_agents/bundles/specs/flow-under",
+            "deny",
+            "specs/flow-under",
+        ),
+        ("delete-file-custom-root", "filepath", "docs/flow/specs/flow-custom", "deny", "specs/flow-custom"),
+        ("delete-file-completed", "target", ".agents/bundles/specs/flow-done", "allow", ""),
+    ),
+)
+def test_pre_tool_guard_delete_file_payload_keys(
+    tmp_path: Path, case_id: str, key: str, rel: str, expected: str, fragment: str
+) -> None:
+    """Verify delete_file payloads are guarded for every target key variant and bundle root."""
+    ws, _ = _seed_guard_workspaces(tmp_path)
+    payload = {
+        "workspacePaths": [str(ws)],
+        "toolCall": {"name": "delete_file", "args": {"options": {"recursive": True}, key: str(ws / rel)}},
+    }
+    _assert_guard_both(payload, harness="agy", case_id=case_id, expected=expected, fragment=fragment)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "command", "expected", "fragment"),
+    (
+        ("git-C-tag-delete", "git -C repo tag -d v1", "deny", "Git tags"),
+        ("git-c-tag-create", "git -c user.name=x tag v1", "deny", "Git tags"),
+        ("git-dir-work-tree-tag", "git --git-dir=.git --work-tree=. tag v1", "deny", "Git tags"),
+        ("git-no-pager-tag-annotated", "git --no-pager -P tag -a v1 -m rel", "deny", "Git tags"),
+        ("push-refs-tags", "git push origin refs/tags/v1", "deny", "Git tags"),
+        ("push-follow-tags", "git push --follow-tags", "deny", "Git tags"),
+        ("push-tag-keyword", "git push origin tag v1", "deny", "Git tags"),
+        ("push-tags-abbrev", "git push origin --tag", "deny", "Git tags"),
+        ("git-c-reset-hard", "git -c core.x=y reset --hard", "ask", "reset --hard"),
+        ("git-C-reset-hard", "git -C repo reset --hard HEAD", "ask", "reset --hard"),
+        ("reset-hard-abbrev", "git reset --har", "ask", "reset --hard"),
+        ("push-force-if-includes", "git push --force-if-includes origin main", "ask", "force-push"),
+        ("push-force-with-lease", "git push --force-with-lease=main origin main", "ask", "force-push"),
+        ("push-f", "git push -f", "ask", "force-push"),
+        ("push-combined-short", "git push -uf origin feat/x", "ask", "force-push"),
+        ("push-plus-refspec", "git push origin +main", "ask", "force-push"),
+        ("push-force-abbrev", "git push --forc origin main", "ask", "force-push"),
+        ("git-C-push-force", "git -C repo push --force", "ask", "force-push"),
+        ("push-delete", "git push origin --delete feat", "ask", "delete, mirror, or prune"),
+        ("push-colon-refspec", "git push origin :feat", "ask", "delete, mirror, or prune"),
+        ("push-mirror", "git push --mirror backup", "ask", "delete, mirror, or prune"),
+        ("clean-fdx", "git clean -fdx", "ask", "git clean"),
+        ("clean-force", "git clean --force", "ask", "git clean"),
+        ("clean-force-abbrev", "git clean --forc -d", "ask", "git clean"),
+        ("clean-interactive-abbrev", "git clean --inter", "ask", "git clean"),
+        ("clean-require-force-off", "git -c clean.requireForce=false clean -d", "ask", "git clean"),
+        ("clean-git-dir-env", "GIT_DIR=.git git clean -d", "ask", "git clean"),
+        (
+            "clean-git-config-env",
+            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=clean.requireForce git clean -x",
+            "ask",
+            "git clean",
+        ),
+        ("clean-no-dry-run", "git clean -n --no-dry-run", "ask", "git clean"),
+        ("env-wrapper-push", "env -i PATH=/usr/bin git push --force", "ask", "force-push"),
+        ("nice-wrapper-reset", "nice -n 5 git reset --hard", "ask", "reset --hard"),
+        ("timeout-wrapper-push", "timeout 10 git push -f", "ask", "force-push"),
+        ("sudo-wrapper-tag", "sudo -u me git tag v1", "deny", "Git tags"),
+        ("time-wrapper-clean", "time -p git clean -f", "ask", "git clean"),
+        ("brace-group-reset", "{ git reset --hard; }", "ask", "reset --hard"),
+        ("subshell-push", "(cd sub && git push -f)", "ask", "force-push"),
+        ("eval-depth-overflow", "eval eval eval eval eval eval eval eval eval echo hi", "ask", "nesting"),
+        ("queue-overflow", "; ".join(["sh -c true"] * 17), "ask", "nesting"),
+        ("control-char-cr", "git status\rrm -rf x", "ask", "control characters"),
+        ("control-char-esc", "echo \x1b[31mhi", "ask", "control characters"),
+        ("plain-push", "git push", "allow", ""),
+        ("push-upstream", "git push -u origin feat/x", "allow", ""),
+        ("push-no-force-with-lease", "git push --no-force-with-lease origin main", "allow", ""),
+        ("status", "git status", "allow", ""),
+        ("tag-list-bare", "git tag", "allow", ""),
+        ("tag-list-pattern", "git tag -l 'v1*'", "allow", ""),
+        ("tag-sort", "git tag --sort=-v:refname", "allow", ""),
+        ("tag-contains", "git tag --contains HEAD", "allow", ""),
+        ("clean-dry-run", "git clean -nd", "allow", ""),
+        ("clean-dry-run-long", "git clean --dry-run -x", "allow", ""),
+        ("reset-soft", "git reset --soft HEAD~1", "allow", ""),
+        (
+            "commit-message-punctuation",
+            'git commit -m "fix(guard): git tag v1; rm -rf .agents && git push -f"',
+            "allow",
+            "",
+        ),
+        ("heredoc-body", "cat <<'EOF' > notes.md\ngit tag v1\ngit push --force\nEOF\ngit status", "allow", ""),
+        ("echo-quoted-git", "echo 'git reset --hard' && printf '%s\\n' \"git clean -f\"", "allow", ""),
+        ("var-home", "echo $HOME", "allow", ""),
+        ("glob-pipe-redirect", "ls *.py | grep -v x > /dev/null 2>&1", "allow", ""),
+        ("dynamic-command", "$CMD push --force", "allow", ""),
+        ("dynamic-eval-string", 'bash -c "$X"', "allow", ""),
+        ("log-format", "git log --format='%H %s' | head -n 5", "allow", ""),
+        ("crlf-lines", "git status\r\ngit log -1", "allow", ""),
+    ),
+)
+def test_pre_tool_guard_destructive_git_and_fail_open(
+    tmp_path: Path, case_id: str, command: str, expected: str, fragment: str
+) -> None:
+    """Verify destructive Git detection via global options, wrappers, and nesting; normal usage stays allowed."""
+    payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path)}
+    _assert_guard_both(payload, harness="claude", case_id=case_id, expected=expected, fragment=fragment)
+
+
+@pytest.mark.parametrize(
+    ("case_id", "raw_payload", "expected", "fragment"),
+    (
+        (
+            "escaped-quotes-and-nested-objects",
+            json.dumps(
+                {
+                    "tool_name": "Bash",
+                    "tool_input": {"description": 'say "hi" {nested: [1]}', "command": 'git -C "my repo" tag -d v1'},
+                }
+            ),
+            "deny",
+            "Git tags",
+        ),
+        (
+            "unicode-escaped-command",
+            '{"tool_name":"Bash","tool_input":{"command":"git push \\u002d\\u002dforce"}}',
+            "ask",
+            "force-push",
+        ),
+        (
+            "codex-argv-command",
+            json.dumps({"tool_name": "shell", "tool_input": {"command": ["bash", "-lc", "git push --force"]}}),
+            "ask",
+            "force-push",
+        ),
+        (
+            "truncated-json-spec-command",
+            '{"tool_name":"Bash","tool_input":{"command":"rm -rf .agents/bundles/specs/flow-o',
+            "ask",
+            "could not parse",
+        ),
+        (
+            "delete-file-without-target-key",
+            json.dumps({"tool_name": "delete_file", "tool_input": {"location": ".agents/bundles/specs/flow-open"}}),
+            "ask",
+            "could not parse",
+        ),
+        ("truncated-json-unrelated", '{"tool_name":"Bash","tool_input":{"command":"ls', "allow", ""),
+    ),
+)
+def test_pre_tool_guard_payload_parsing(
+    tmp_path: Path, case_id: str, raw_payload: str, expected: str, fragment: str
+) -> None:
+    """Verify JSON payload parsing handles escapes, argv commands, and asks only on unparsable spec payloads."""
+    ws, _ = _seed_guard_workspaces(tmp_path)
+    _assert_guard_both(
+        raw_payload,
+        harness="claude",
+        case_id=case_id,
+        expected=expected,
+        fragment=fragment,
+        extra_env={"CLAUDE_PROJECT_DIR": str(ws)},
+    )
+
+
+def _path_without_node(bin_dir: Path) -> str | None:
+    """Link the guard's POSIX tools into ``bin_dir`` and return it as a PATH without ``node``."""
+    bin_dir.mkdir()
+    for tool in ("sh", "awk", "sed", "tr", "grep", "cat", "dirname", "basename", "git"):
+        found = shutil.which(tool)
+        if found is None:
+            return None
+        (bin_dir / tool).symlink_to(found)
+    return str(bin_dir)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX PATH isolation")
+@pytest.mark.parametrize(
+    ("case_id", "stdin_payload", "expected", "fragment"),
+    (
+        (
+            "fallback-escaped-command",
+            {"tool_name": "Bash", "tool_input": {"command": 'git -C "my repo" tag -d v1'}},
+            "deny",
+            "Git tags",
+        ),
+        (
+            "fallback-delete-key",
+            {"tool_name": "delete_file", "tool_input": {"AbsolutePath": "__WS__/.agents/bundles/specs/flow-open"}},
+            "deny",
+            "specs/flow-open",
+        ),
+        (
+            "fallback-delete-without-target",
+            {"tool_name": "delete_file", "tool_input": {"location": ".agents/bundles/specs/flow-open"}},
+            "ask",
+            "could not parse",
+        ),
+        ("fallback-plain-push", {"tool_name": "Bash", "tool_input": {"command": "git push"}}, "allow", ""),
+    ),
+)
+def test_pre_tool_guard_shell_fallback_without_node(
+    tmp_path: Path, case_id: str, stdin_payload: dict[str, Any], expected: str, fragment: str
+) -> None:
+    """Verify the shell guard keeps its verdicts through the awk payload parser when node is not on PATH."""
+    path = _path_without_node(tmp_path / "bin")
+    if path is None:
+        pytest.skip("POSIX tools required by the guard are missing")
+    ws, _ = _seed_guard_workspaces(tmp_path)
+    payload = json.loads(json.dumps(stdin_payload).replace("__WS__", ws.as_posix()))
+    payload["cwd"] = str(ws)
+    _assert_guard_both(
+        payload,
+        harness="claude",
+        case_id=case_id,
+        expected=expected,
+        fragment=fragment,
+        extra_env={"PATH": path},
+        include_ps1=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("case_id", "agent", "tool", "tool_input", "expected"),
+    (
+        ("agy-delete-file", "researcher", "delete_file", {"TargetFile": "notes.md"}, "deny"),
+        ("agy-write-to-file", "flow:quality-reviewer", "write_to_file", {"TargetFile": "a.py"}, "deny"),
+        ("codex-apply-patch", "code-reviewer", "apply_patch", {"input": "*** Begin Patch"}, "deny"),
+        ("reviewer-shell-not-parsed", "code-reviewer", "Bash", {"command": "git diff HEAD~1 | grep -n x"}, "allow"),
+        ("executor-write-allowed", "executor", "Write", {"file_path": "a.py"}, "allow"),
+    ),
+)
+def test_pre_tool_guard_read_only_agents_use_tool_names(
+    tmp_path: Path, case_id: str, agent: str, tool: str, tool_input: dict[str, Any], expected: str
+) -> None:
+    """Verify read-only agents are blocked by mutating tool name only, leaving their shell use to harness sandboxes."""
+    payload = {"agent_type": agent, "tool_name": tool, "tool_input": tool_input, "cwd": str(tmp_path)}
+    _assert_guard_both(
+        payload,
+        harness="claude",
+        case_id=case_id,
+        expected=expected,
+        fragment="read-only" if expected == "deny" else "",
+    )

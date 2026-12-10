@@ -10,7 +10,7 @@ Then log the archive in `.agents/bundles/log.md` and remove `.agents/bundles/spe
    - Confirm `specs/<flow_id>/spec.md` is `state: completed` and zero chapters or tasks remain `planned`, `active`, `pending`, `open`, `in_progress`, or `blocked`.
    - Confirm any `deferred` item carries `deferred_by: "user"` and `deferred_reason`.
    - Confirm every completed task commit SHA modified at least one path in `files:` or `tests:`, and every completed chapter carries a valid `last_reviewed_commit` on the current branch.
-   - Archival is branch-local and never waits for a remote PR merge (`hooks/pre-tool-guard.{sh,ps1}` blocks premature `rm` of incomplete spec directories).
+   - Archival is branch-local and never waits for a remote PR merge. `hooks/pre-tool-guard.{sh,ps1}` denies deleting an incomplete spec directory, its `spec.md`, or a parent (`specs/`, `bundles/`, `.agents/`, `_agents/`), and asks before `find -delete` over one.
 2. **Tracking Policy & Worktree Routing (`shared` vs. `local-only` Stealth Mode)**:
    - Inspect `.agents/bundles/index.md` (`tracking_mode: shared | local-only`) and `<hook_context>` worktree routing.
    - Under `shared` mode, stage the updated `.agents/` files and deleted `specs/<flow_id>/` directory into one signed `chore(archive): archive <flow_id> into knowledge bundle` commit.

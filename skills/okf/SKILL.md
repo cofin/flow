@@ -101,18 +101,19 @@ verified:
     at: 2026-11-01T00:05:00Z
 sources:
   - id: serializer-mod
-    resource: src/core/serialization.py::encode_json
+    resource: repo:src/core/serialization.py::encode_json
     title: Canonical msgspec JSON serializer module
 ---
 ```
 
 ### Spec vs. Curated Knowledge Trust & Authority Separation
 
-- **Current-Only Trust Levels (§5.3)**: A `verified` event (list or bare `{ by, at }` mapping) counts only when `verified[].at >= generated.at` (or `generated` is absent). Older verifications remain as history (`I204`) while the concept reads as `unverified`. Current verifications yield `human-reviewed` (`human:<id>`) or `machine-confirmed` (any other actor).
+- **Current-Only Trust Levels (§5.3)**: A `verified` event (list or bare `{ by, at }` mapping) counts only when `verified[].at >= generated.at` (or `generated` is absent). Older verifications remain as history (`I204`) while the concept reads as `unverified`. Current verifications yield `human-reviewed` (`human:<id>`) or `machine-confirmed` (any other actor). An unparseable `generated.at` leaves every verification non-current.
+- **Content Changes**: Flow compares concepts by OKF ContentHash (HighwayFingerprint128 over the parsed frontmatter without `generated`, plus the body), so YAML reformatting and `generated` refreshes are not content changes. Never write a `content_hash:` key.
 - **Scoped Authority Boundaries**:
   - `knowledge/**` & `product/**` (**Authority Rank 1**): Curated knowledge (`status: stable` default), eligible for `human-reviewed` trust and Google Cloud Knowledge Catalog export (`flow okf kc push`).
   - `research/**` (**Authority Rank 2**): Advisory research notes awaiting promotion.
-  - `specs/**` (**Authority Rank 3**): Working specs and task worksheets (`status: draft` while open). Open working specs are capped at `machine-confirmed`, automated closeout stamps `agent:flow-closeout` (never spoofing `human:`), and `specs/**` is excluded from `flow okf kc push` unless `--include-specs` is explicitly passed.
+  - `specs/**` (**Authority Rank 3**): Working specs and task worksheets (`status: draft` while open). Open working specs are capped at `machine-confirmed`, automated closeout stamps `agent:flow-closeout` (never spoofing `human:`), and `specs/**` is excluded from `flow okf kc push` unless `--include-specs`, `catalog.yaml` `include_specs: true`, or `.agents/setup-state.json` `knowledge_catalog.include_specs: true` opts in (in that order).
 
 ### Bounded `<!-- truth: start -->` Block & Footnote Citations
 
@@ -132,8 +133,8 @@ Place a bounded (`<= 40` lines) machine-checkable invariant block at the top of 
 1. **Scaffold or Inspect the Bundle Root (`.agents/bundles/` or `catalog.yaml` + `bundle/`)**:
    - Ensure root `index.md` declares `okf_version: "0.3"`, `title`, and `description` (plus optional SPDX `license`), preserving existing root frontmatter keys when regenerating `index.md`. Record lifecycle events under `## YYYY-MM-DD` headings (newest date first, zero frontmatter) in `log.md`.
 2. **Author Evidence-Backed Concept Chapters**:
-   - Place each concept in its domain directory (`product/`, `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/`, `research/`, or `specs/<flow_id>/`) with YAML 1.2 Core Schema frontmatter (`type`, `title`, `description`, `status`, `tags`, `generated`, `verified`, `sources`). Prefix bundle-root paths with `/` and resolve bare paths relative to the containing file (§6).
-   - Add a bounded `<= 40`-line `<!-- truth: start -->` block at the top of the body and cite every `sources[].id` entry via a matching `[^id]` footnote.
+   - Place each concept in its domain directory (`product/`, `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/`, `research/`, or `specs/<flow_id>/`) with YAML 1.2 Core Schema frontmatter (`type`, `title`, `description`, `status`, `tags`, `generated`, `verified`, `sources`). Prefix bundle-root paths with `/` and resolve bare paths relative to the containing file (§6); cite workspace files as `repo:<path>`, optionally suffixed `::Symbol` or `:start-end`.
+   - Add a bounded `<= 40`-line `<!-- truth: start -->` block at the top of the body and cite claims with inline `[^id]` markers matching `sources[].id` (`[^id]:` body definitions are optional).
 3. **Validate, Scan, Migrate, or Sync with Knowledge Catalog**:
    - Run `flow okf validate`, `flow okf scan` (with `--scope knowledge|spec`), `flow okf migrate` for AST-preserving v0.2 &rarr; v0.3 upgrades, or `flow okf kc <init|push|pull> [--dry-run]` for zero-dependency Google Cloud Knowledge Catalog synchronization (also available zero-install via `npx --yes --package github:cofin/flow flow-okf` or `uvx --from git+https://github.com/cofin/flow flow-okf`).
 
@@ -141,13 +142,13 @@ Place a bounded (`<= 40` lines) machine-checkable invariant block at the top of 
 
 - **State vs. Status Invariant**: Workflow state (`draft`, `planned`, `active`, `completed` on `Spec`; `pending`, `in_progress`, `completed`, `blocked`, `deferred` on `Task`) lives strictly in `state:`. Document maturity (`draft`, `stable`, `deprecated`) lives strictly in `status:`. Never mix them.
 - **Reserved Files, Unique Keys, & Body Delimiters**: Root `bundles/index.md` carries `okf_version: "0.3"`, `title`, and `description`, whereas every subdirectory `index.md` and `log.md` carry **zero YAML frontmatter** (`E004`, `E006`). Frontmatter keys must be unique (`E007`), scalar `tags` is treated as one tag (never comma-split; `W110`), and `.agents/bundles/**/*.md` bodies must never contain standalone `---` horizontal rules.
-- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` (or `x-catalog-publish: false`) in frontmatter, add globs to `catalog.yaml` (`exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees (`specs/**` is excluded by default); keep published overviews at or below `120,832` HTML-safe JSON-escaped bytes.
+- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` (or `x-catalog-publish: false`) in frontmatter, add globs to `catalog.yaml` (`exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees (`specs/**` is excluded by default). Push skips symlinks, refuses files containing credentials, and strips `[^id]` footnotes from exported overviews; pull refuses targets that resolve outside the bundle. Keep published overviews at or below `120,832` HTML-safe JSON-escaped bytes.
 - **Current State Only**: Keep concept chapters, root `specs/<flow_id>/spec.md`, `chapters/index.md`, and `chapters/<ch_id>/spec.md` updated in place in present tense as chapters finish or change. Record chronological history in `log.md` and Git commits.
 - **Single-Sentence Chapter Scope**: Whenever a knowledge chapter requires more than one crisp sentence in `description:` or exceeds `~200` lines, split it into focused nested chapters and link them from the parent `index.md`.
 
 ## Validation
 
-Confirm `flow okf validate` and `flow catalog lint` pass on `.agents/bundles/`, every concept has `type`, `title`, and `description`, and every `sources[].id` resolves to a `[^id]:` footnote in the document body.
+Confirm `flow okf validate` and `flow catalog lint` pass on the bundle (`.agents/bundles/`, `_agents/bundles/`, or the configured `bundle_root`). Every concept has `type`, `title`, and `description`, every inline `[^id]` marker matches a `sources[].id` (`W108`), and every `repo:` source resolves in the workspace (`missing_sources`).
 
 ```bash
 flow okf validate --json
