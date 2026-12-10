@@ -20,6 +20,27 @@ const SEAM_PATH_RE = /^(?:plugin\.json|mcp_config\.json|hooks\.json|pyproject\.t
 const DIFF_ESCALATION_RE =
   /\b(?:SELECT\s+.+\s+FROM|ALTER\s+TABLE|CREATE\s+INDEX|FOR\s+UPDATE|BEGIN\s+TRANSACTION|Authorization|id_token|access_token|Mutex|Semaphore|Lock\(|spawnSync)\b/i;
 
+let endOfOptionsSupport = null;
+
+/**
+ * `true` when the installed Git understands `--end-of-options` (Git 2.24+).
+ *
+ * @returns {boolean}
+ */
+function gitSupportsEndOfOptions() {
+  if (endOfOptionsSupport === null) {
+    let version = "";
+    try {
+      version = execFileSync("git", ["--version"], { encoding: "utf8", timeout: 4000, stdio: ["ignore", "pipe", "ignore"] });
+    } catch {
+      version = "";
+    }
+    const [major, minor] = (version.match(/(\d+)\.(\d+)/) || []).slice(1).map(Number);
+    endOfOptionsSupport = Number.isFinite(major) && (major > 2 || (major === 2 && minor >= 24));
+  }
+  return endOfOptionsSupport;
+}
+
 export class ReviewRoster {
   /**
    * Plan a deterministic review roster for a workspace Git range and optional spec.
@@ -47,6 +68,7 @@ export class ReviewRoster {
   ) {
     const root = path.resolve(workspacePath);
     const { effectiveAgentsRoot: effectiveRoot } = resolveWorktreeContext(root);
+    range = ReviewRoster.normalizeRange(range);
     const diffInfo = ReviewRoster.#inspectDiff(root, range);
 
     let specDegraded = false;
@@ -256,6 +278,23 @@ export class ReviewRoster {
     });
   }
 
+  /**
+   * Validate a Git revision range passed to `git diff`: one whitespace-trimmed token with no
+   * control characters that cannot be read as an option.
+   *
+   * @param {unknown} range
+   * @returns {string}
+   */
+  static normalizeRange(range) {
+    const raw = range === null || range === undefined ? "" : String(range);
+    const clean = raw.trim();
+    if (!clean) throw new Error("Review range is empty.");
+    if (/[\u0000-\u001f\u007f]/.test(clean)) throw new Error("Review range contains control characters.");
+    if (/\s/.test(clean)) throw new Error(`Review range must be a single revision range: ${JSON.stringify(clean)}`);
+    if (clean.startsWith("-")) throw new Error(`Review range must not start with '-': ${JSON.stringify(clean)}`);
+    return clean;
+  }
+
   static #inspectDiff(root, range) {
     const safeGit = (args) => {
       try {
@@ -268,7 +307,8 @@ export class ReviewRoster {
         return null;
       }
     };
-    let numstatRaw = safeGit(["diff", "--numstat", range]);
+    const revArgs = gitSupportsEndOfOptions() ? ["--end-of-options", range] : [range];
+    let numstatRaw = safeGit(["diff", "--numstat", ...revArgs]);
     if (numstatRaw === null) numstatRaw = safeGit(["diff-tree", "--numstat", "--no-commit-id", "-r", "HEAD"]) || "";
     const files = [];
     let insertions = 0;
@@ -294,7 +334,7 @@ export class ReviewRoster {
           }),
       ),
     );
-    const patch = safeGit(["diff", "--unified=0", range]) || "";
+    const patch = safeGit(["diff", "--unified=0", ...revArgs]) || "";
     const added = patch
       .split("\n")
       .filter((l) => l.startsWith("+") && !l.startsWith("+++"))
