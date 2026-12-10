@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import pytest
@@ -438,6 +438,6 @@ def test_studio_sidecar_runs_sandboxed_with_explicit_grants() -> None:
     assert "disable_sandbox" not in sandbox
     assert "allow_unrestricted_network" not in sandbox
     assert isinstance(sandbox["read_only_paths"], list)
-    assert all(Path(p).is_absolute() for p in sandbox["read_write_paths"])
+    assert all(PurePosixPath(p).is_absolute() for p in sandbox["read_write_paths"])
     assert {"127.0.0.1", "localhost", "dataplex.googleapis.com"} <= set(sandbox["allowed_http_hosts"])
     assert all("*" not in host and "/" not in host for host in sandbox["allowed_http_hosts"])

@@ -505,7 +505,8 @@ def test_worktree_bootstrap_links_custom_entries(tmp_path: Path) -> None:
     main, wt = _linked_worktree(tmp_path, "local-only", track_agents=False)
     data = _flow(wt, "worktree", "bootstrap", "--link", ".tool-cache")
     assert ".tool-cache" in data["linked_artifacts"]
-    assert (wt / ".tool-cache").is_symlink()
+    link = wt / ".tool-cache"
+    assert link.is_symlink() or link.is_junction()
     assert (wt / ".agents").resolve() == (main / ".agents").resolve()
 
 
