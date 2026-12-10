@@ -2,7 +2,7 @@
   "name": "flow-studio",
   "displayName": "Flow Studio",
   "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to flow-planning, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and an optional Studio dashboard. Specs are read straight from your working tree.",
-  "version": "0.38.0",
+  "version": "0.39.0",
   "publisher": "cofin",
   "license": "Apache-2.0",
   "icon": "icon.png",
