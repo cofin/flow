@@ -112,7 +112,7 @@ sources:
 - **Scoped Authority Boundaries**:
   - `knowledge/**` & `product/**` (**Authority Rank 1**): Curated knowledge (`status: stable` default), eligible for `human-reviewed` trust and Google Cloud Knowledge Catalog export (`flow okf kc push`).
   - `research/**` (**Authority Rank 2**): Advisory research notes awaiting promotion.
-  - `specs/**` (**Authority Rank 3**): Working specs and task worksheets (`status: draft` while open). Open working specs are capped at `machine-confirmed`, automated closeout stamps `agent:flow-closeout` (never spoofing `human:`), and `specs/**` is excluded from `flow okf kc push` unless `--include-specs` is explicitly passed.
+  - `specs/**` (**Authority Rank 3**): Working specs and task worksheets (`status: draft` while open). Open working specs are capped at `machine-confirmed`, automated closeout stamps `agent:flow-closeout` (never spoofing `human:`), and `specs/**` is excluded from `flow okf kc push` unless `--include-specs`, `catalog.yaml` `include_specs: true`, or `.agents/setup-state.json` `knowledge_catalog.include_specs: true` opts in (in that order).
 
 ### Bounded `<!-- truth: start -->` Block & Footnote Citations
 
@@ -141,7 +141,7 @@ Place a bounded (`<= 40` lines) machine-checkable invariant block at the top of 
 
 - **State vs. Status Invariant**: Workflow state (`draft`, `planned`, `active`, `completed` on `Spec`; `pending`, `in_progress`, `completed`, `blocked`, `deferred` on `Task`) lives strictly in `state:`. Document maturity (`draft`, `stable`, `deprecated`) lives strictly in `status:`. Never mix them.
 - **Reserved Files, Unique Keys, & Body Delimiters**: Root `bundles/index.md` carries `okf_version: "0.3"`, `title`, and `description`, whereas every subdirectory `index.md` and `log.md` carry **zero YAML frontmatter** (`E004`, `E006`). Frontmatter keys must be unique (`E007`), scalar `tags` is treated as one tag (never comma-split; `W110`), and `.agents/bundles/**/*.md` bodies must never contain standalone `---` horizontal rules.
-- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` (or `x-catalog-publish: false`) in frontmatter, add globs to `catalog.yaml` (`exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees (`specs/**` is excluded by default); keep published overviews at or below `120,832` HTML-safe JSON-escaped bytes.
+- **Knowledge Catalog Exclusions & Size Budget**: Set `catalog_publish: false` (or `x-catalog-publish: false`) in frontmatter, add globs to `catalog.yaml` (`exclude:`), or place a `.kc-no-export` marker file to omit private files/subtrees (`specs/**` is excluded by default). Push skips symlinks, refuses files containing credentials, and strips `[^id]` footnotes from exported overviews; pull refuses targets that resolve outside the bundle. Keep published overviews at or below `120,832` HTML-safe JSON-escaped bytes.
 - **Current State Only**: Keep concept chapters, root `specs/<flow_id>/spec.md`, `chapters/index.md`, and `chapters/<ch_id>/spec.md` updated in place in present tense as chapters finish or change. Record chronological history in `log.md` and Git commits.
 - **Single-Sentence Chapter Scope**: Whenever a knowledge chapter requires more than one crisp sentence in `description:` or exceeds `~200` lines, split it into focused nested chapters and link them from the parent `index.md`.
 

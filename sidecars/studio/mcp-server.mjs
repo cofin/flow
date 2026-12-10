@@ -613,7 +613,7 @@ export async function handleMcpRequest(
             project: args.project || null,
             location: args.location || null,
             entryGroup: args.entry_group || undefined,
-            includeSpecs: Boolean(args.include_specs),
+            includeSpecs: args.include_specs === undefined || args.include_specs === null ? undefined : Boolean(args.include_specs),
             dryRun: args.dry_run !== false,
           });
         } else if (action === "kc_pull") {

@@ -118,9 +118,10 @@ class OkfMarkdownParser:
         if len(rel_to_bundle.parts) >= 3 and rel_to_bundle.parts[0] == "specs" and "feedback" in rel_to_bundle.parts:
             return False
         frontmatter, _ = cls._split_frontmatter(raw_text)
-        raw_publish = frontmatter.get("catalog_publish")
-        if raw_publish is False or str(raw_publish).strip().lower() == "false":
-            return False
+        for publish_key in ("catalog_publish", "x-catalog-publish"):
+            raw_publish = frontmatter.get(publish_key)
+            if raw_publish is False or str(raw_publish).strip().lower() == "false":
+                return False
         if rel_to_bundle.stem == "index" and "type" not in frontmatter:
             return False
         top_dir = rel_to_bundle.parts[0] if len(rel_to_bundle.parts) > 1 else ""
