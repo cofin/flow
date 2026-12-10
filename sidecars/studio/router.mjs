@@ -764,7 +764,7 @@ export class StudioApiService {
       }
       return pushBundleToKnowledgeCatalog({
         ...common,
-        includeSpecs: Boolean(data.includeSpecs),
+        includeSpecs: data.includeSpecs === undefined || data.includeSpecs === null ? undefined : Boolean(data.includeSpecs),
       });
     }
 

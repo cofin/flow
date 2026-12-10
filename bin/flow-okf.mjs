@@ -228,7 +228,7 @@ export async function executeOkfCli(argv, ctx = {}) {
     if (sub === "push") {
       const data = await kcMod.pushBundleToKnowledgeCatalog({
         ...common,
-        includeSpecs: Boolean(opts["include-specs"]),
+        includeSpecs: opts["include-specs"] === undefined ? undefined : String(opts["include-specs"]).toLowerCase() !== "false",
       });
       const text = data.dry_run
         ? `[dry-run] Planned ${data.entries_planned} Knowledge Catalog entry push(es) (${data.skipped.length} skipped) for kb.${data.project}.${data.location}.${data.entry_group}.`
