@@ -38,7 +38,7 @@ import { SpecCloseout } from "../sidecars/studio/spec/spec-closeout.mjs";
 import { SpecEngine } from "../sidecars/studio/spec/spec-engine.mjs";
 import { TaskPlanner } from "../sidecars/studio/spec/task-planner.mjs";
 import { WorkspaceSync } from "../sidecars/studio/spec/workspace-sync.mjs";
-import { executeOkfCli } from "./flow-okf.mjs";
+import { executeOkfCli, flagSchema, mergeFlagSchemas, okfFlagSchema, parseCliFlags } from "./flow-okf.mjs";
 import { renderCommandHelp } from "./flow-help.mjs";
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -67,81 +67,116 @@ Usage:
 Run 'flow <command> [action] --help' for flags and what a command writes.
 `;
 
-const BOOLEAN_FLAGS = new Set([
-  "json",
-  "dry-run",
-  "local",
-  "no-local",
-  "sync-branch",
-  "push",
-  "release-stale",
-  "no-release-stale",
-  "stamp-head",
-  "no-stamp-head",
-  "all-ready-chapters",
-  "briefs",
-  "network",
-  "cross-vendor",
-  "branches",
-  "force",
-  "draft",
-  "confirm-foreign-pr",
-  "keep",
-  "apply",
-  "migrate-specs",
-  "compact-specs",
-  "approve",
-  "request-changes",
-  "include-subagents",
-  "blocking",
-  "app-server",
-  "help",
-  "status",
-  "chapters",
-  "worker",
-  "finish",
-  "clear",
-  "strict",
-  "include-specs",
-  "current",
-  "stale",
-  "deprecated",
-  "unverified",
-]);
+const GLOBAL_FLAGS = flagSchema(["json", "help"], ["ws", "workspace", "root"]);
+const SYNC_FLAGS = flagSchema(
+  ["dry-run", "local", "no-local", "sync-branch", "push", "no-release-stale", "stamp-head"],
+  ["flow", "chapter", "ack"],
+);
+const SETUP_FLAGS = flagSchema(["migrate-specs", "compact-specs", "dry-run"], ["flow", "policy"]);
+const MODELS_FLAGS = flagSchema(
+  ["network", "cross-vendor"],
+  ["config", "harness", "models-file", "kind", "task-kind", "files", "loc", "failed-attempts", "risk", "complexity", "author-vendor", "out-dir", "target"],
+);
+const STACK_FLAGS = flagSchema([], ["base", "branches"]);
+
+/** Flags each `flow <group> [action]` reads, beyond the global ones. */
+const COMMAND_FLAGS = {
+  sync: SYNC_FLAGS,
+  status: flagSchema(["branches"], ["flow"]),
+  "install-cli": flagSchema(["status"]),
+  "spec list": flagSchema(["branches", "include-archived"], ["repo"]),
+  "spec status": flagSchema([], ["flow"]),
+  "spec init": flagSchema(["chapters"], ["flow", "title", "kind", "policy"]),
+  "spec preflight": flagSchema(["all-ready-chapters"], ["flow", "chapter"]),
+  "spec sync": SYNC_FLAGS,
+  "spec claim": flagSchema(["no-release-stale"], ["flow", "tasks", "chapter", "by", "claimed-by"]),
+  "spec complete": flagSchema(["no-release-stale", "dry-run"], ["flow", "tasks", "commit", "payload"]),
+  "spec phase": flagSchema([], ["flow", "phase", "detail"]),
+  "spec activity": flagSchema(["finish", "clear", "worker"], ["conv", "parent-conv", "file", "tool"]),
+  "spec release-claim": flagSchema([], ["flow", "task", "chapter"]),
+  "spec import": flagSchema([], ["from", "flow", "title"]),
+  "spec dag": flagSchema([], ["flow", "repo", "git-ref"]),
+  "spec pull": flagSchema(["force", "dry-run"], ["flow", "from", "git-ref"]),
+  "spec share": flagSchema(["push", "local"], ["flow"]),
+  "spec pr": flagSchema(
+    ["sync-comments", "approve", "request-changes", "confirm-foreign-pr", "draft", "push"],
+    ["flow", "pr", "branch", "base", "title", "comment-id"],
+  ),
+  "spec feedback": flagSchema(
+    [],
+    ["flow", "repo", "rel-path", "start-line", "end-line", "quote", "kind", "body", "author", "branch", "commit", "parent-comment-id", "comment-id", "state"],
+  ),
+  "spec closeout": flagSchema(["apply", "keep"], ["flow", "verified-by"]),
+  "tasks plan": flagSchema(
+    ["all-ready-chapters", "briefs"],
+    ["flow", "chapter", "workers", "max-loc", "max-files", "exclude-tasks", "exclude-paths"],
+  ),
+  "setup audit": flagSchema(),
+  "setup apply": SETUP_FLAGS,
+  "setup migrate": SETUP_FLAGS,
+  "setup compact": SETUP_FLAGS,
+  "catalog validate": flagSchema(["strict"]),
+  "catalog lint": flagSchema(),
+  "catalog scan": flagSchema(),
+  "catalog correct": flagSchema(["dry-run"], ["claim", "replace", "canonical"]),
+  "catalog search": flagSchema([], ["query", "planes", "limit"]),
+  "catalog index": flagSchema(),
+  "catalog drift": flagSchema(),
+  "catalog status": flagSchema(),
+  "review plan": flagSchema([], ["harness", "range", "spec", "mode", "author-vendor"]),
+  "models inspect": MODELS_FLAGS,
+  "models route": MODELS_FLAGS,
+  "models materialize": MODELS_FLAGS,
+  "agent list": flagSchema(["include-subagents"], ["status", "limit"]),
+  "agent inspect": flagSchema([], ["conv", "conversation-id", "steps"]),
+  "agent send": flagSchema(["blocking"], ["conv", "conversation-id", "prompt"]),
+  "agent start": flagSchema([], ["prompt", "message", "title", "model"]),
+  "git validate-pr-body": flagSchema([], ["title", "body", "from"]),
+  "git stack-check": STACK_FLAGS,
+  "git stack-plan": STACK_FLAGS,
+  "git coauthors": flagSchema([], ["base", "head"]),
+  "harness detect": flagSchema(),
+  "harness dispatch": flagSchema([], ["harness", "mode", "prompt", "model", "effort"]),
+  "harness delegate": flagSchema(["app-server"], ["harness", "kind", "prompt"]),
+  "worktree inspect": flagSchema(),
+  "worktree bootstrap": flagSchema([], ["link"]),
+  "worktree sync-from-main": flagSchema(),
+  "worktree sync-to-main": flagSchema(),
+};
+
+/** @type {Map<string, ReturnType<typeof flagSchema>>} */
+const SCHEMA_CACHE = new Map();
 
 /**
- * Parse CLI flags and positional tokens while preserving `--flag=val` and boolean switches.
+ * Flag schema for the command named by `positionals` (group, then action).
+ * Before an action is known, the group's actions are merged; `okf` defers to its own schemas.
+ *
+ * @param {string[]} positionals
+ */
+export function flowFlagSchema(positionals) {
+  const [group, action] = positionals;
+  if (!group) return GLOBAL_FLAGS;
+  if (group === "okf") return mergeFlagSchemas([GLOBAL_FLAGS, okfFlagSchema(positionals.slice(1))]);
+  const key = action && COMMAND_FLAGS[`${group} ${action}`] ? `${group} ${action}` : group;
+  const cached = SCHEMA_CACHE.get(key);
+  if (cached) return cached;
+  const own = COMMAND_FLAGS[key]
+    ? [COMMAND_FLAGS[key]]
+    : Object.entries(COMMAND_FLAGS)
+        .filter(([k]) => k.startsWith(`${group} `))
+        .map(([, schema]) => schema);
+  const schema = mergeFlagSchemas([GLOBAL_FLAGS, ...own]);
+  SCHEMA_CACHE.set(key, schema);
+  return schema;
+}
+
+/**
+ * Parse `flow` argv with per-command flag schemas (see `parseCliFlags`).
  *
  * @param {string[]} args
  */
 export function parseFlowFlags(args) {
-  /** @type {Record<string, any>} */
-  const opts = { _: [] };
-  for (let i = 0; i < args.length; i += 1) {
-    const a = String(args[i]);
-    if (a === "-h") {
-      opts.help = true;
-      continue;
-    }
-    if (!a.startsWith("--")) {
-      opts._.push(a);
-      continue;
-    }
-    const stripped = a.slice(2);
-    if (stripped.includes("=")) {
-      const [k, ...v] = stripped.split("=");
-      opts[k] = v.join("=");
-      continue;
-    }
-    const nxt = args[i + 1];
-    if (!BOOLEAN_FLAGS.has(stripped) && nxt !== undefined && !String(nxt).startsWith("--")) {
-      opts[stripped] = nxt;
-      i += 1;
-    } else {
-      opts[stripped] = true;
-    }
-  }
-  return opts;
+  return parseCliFlags(args, flowFlagSchema);
 }
 
 function splitCsv(val) {
@@ -577,7 +612,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
   }
 
   if (group === "okf") {
-    const subArgv = argv.slice(1);
+    const subArgv = argv.filter((_, i) => i !== globalOpts._at[0]);
     const res = await executeOkfCli(subArgv, { cwd: ws, env });
     return {
       commandKey: "okf",
@@ -806,7 +841,10 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
 
   if (group === "worktree") {
     if (action === "inspect") return { commandKey: "worktree.inspect", data: inspectOrBootstrapWorktree(ws, { createLinks: false }), json: wantJson };
-    if (action === "bootstrap") return { commandKey: "worktree.bootstrap", data: inspectOrBootstrapWorktree(ws, { createLinks: true }), json: wantJson };
+    if (action === "bootstrap") {
+      const data = inspectOrBootstrapWorktree(ws, { createLinks: true, extraLinks: splitCsv(globalOpts.link) });
+      return { commandKey: "worktree.bootstrap", data, json: wantJson };
+    }
     if (action === "sync-from-main") return { commandKey: "worktree.sync-from-main", data: syncMainBundleToWorktree(ws), json: wantJson };
     if (action === "sync-to-main") return { commandKey: "worktree.sync-to-main", data: syncWorktreeBundleToMain(ws), json: wantJson };
     throw new Error(`Unknown worktree action: ${action}`);

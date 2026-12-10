@@ -182,7 +182,9 @@ export const COMMAND_HELP = {
   "harness delegate": cmd("flow harness delegate <prompt> [--harness <h>] [--kind <task-kind>] [--app-server]", "Delegate a task to the best available harness.", [], "Whatever the delegated harness writes."),
 
   "worktree inspect": cmd("flow worktree inspect", "Show linked-worktree bundle routing."),
-  "worktree bootstrap": cmd("flow worktree bootstrap", "Symlink .agents and env artifacts into a linked worktree.", [], "Symlinks in the linked worktree."),
+  "worktree bootstrap": cmd("flow worktree bootstrap [--link <names>]", "Symlink env artifacts (and .agents under local-only) into a linked worktree; never over existing or Git-tracked paths.", [
+    ["--link <names>", "Comma-separated extra top-level entry names to link from the main checkout."],
+  ], "Symlinks in the linked worktree."),
   "worktree sync-from-main": cmd("flow worktree sync-from-main", "Copy the main checkout's bundle into this worktree.", [], "This worktree's .agents/."),
   "worktree sync-to-main": cmd("flow worktree sync-to-main", "Copy this worktree's bundle back to the main checkout.", [], "The main checkout's .agents/."),
 };

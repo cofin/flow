@@ -24,6 +24,49 @@ export const LINKED_ENV_ARTIFACTS = Object.freeze([
 const SKIP_SYNC_NAMES = new Set(["worktrees", "scratch", "studio-live-state.json"]);
 
 /**
+ * Throw unless `name` is a single top-level entry name safe to link into a worktree root:
+ * non-empty, not `.`, `..`, or `.agents`, and free of path separators, NUL, and drive prefixes.
+ *
+ * @param {string} name
+ */
+export function assertLinkEntryName(name) {
+  const value = String(name ?? "");
+  const invalid =
+    !value ||
+    value === "." ||
+    value === ".." ||
+    value === ".agents" ||
+    /[/\\\0]/.test(value) ||
+    /^[A-Za-z]:/.test(value) ||
+    path.isAbsolute(value) ||
+    path.win32.isAbsolute(value);
+  if (invalid) throw new Error(`Invalid worktree link entry '${value}': expected a single top-level file or directory name.`);
+  return value;
+}
+
+/**
+ * Top-level entries among `names` that Git tracks in the checkout at `root`.
+ *
+ * @param {string} root
+ * @param {string[]} names
+ * @returns {Set<string>}
+ */
+function trackedTopLevelEntries(root, names) {
+  if (names.length === 0) return new Set();
+  const res = spawnSync("git", ["-C", root, "ls-files", "-z", "--", ...names.map((n) => `:(literal)${n}`)], {
+    encoding: "utf8",
+    timeout: 10000,
+  });
+  if (res.status !== 0) return new Set();
+  return new Set(
+    String(res.stdout || "")
+      .split("\0")
+      .filter(Boolean)
+      .map((rel) => rel.split("/")[0]),
+  );
+}
+
+/**
  * Detect whether `targetPath` is a POSIX symlink or Windows symlink/NTFS junction.
  *
  * @param {string} targetPath
@@ -311,11 +354,14 @@ export function discoverSpecRoots(effectiveRoot) {
 
 /**
  * Inspect linked Git worktree environment and optionally link `.venv`, `node_modules`, and `.agents/`.
+ * Links never replace an existing path or a path Git tracks in the worktree; `.agents/` is linked only
+ * under the `local-only` ignore policy. `extraLinks` names further top-level entries to link.
  *
  * @param {string} workspaceRoot
- * @param {{ createLinks?: boolean }} [options]
+ * @param {{ createLinks?: boolean, extraLinks?: string[] }} [options]
  */
-export function inspectOrBootstrapWorktree(workspaceRoot, { createLinks = false } = {}) {
+export function inspectOrBootstrapWorktree(workspaceRoot, { createLinks = false, extraLinks = [] } = {}) {
+  const entries = [...new Set([...LINKED_ENV_ARTIFACTS, ...extraLinks.map(assertLinkEntryName)])];
   const ctx = resolveWorktreeContext(workspaceRoot);
   /** @type {string[]} */
   const linkedArtifacts = [];
@@ -324,27 +370,31 @@ export function inspectOrBootstrapWorktree(workspaceRoot, { createLinks = false 
   let routingMode = "primary";
 
   if (ctx.isLinkedWorktree && ctx.mainWorktree) {
-    for (const art of LINKED_ENV_ARTIFACTS) {
-      const src = path.join(ctx.mainWorktree, art);
-      const dst = path.join(ctx.projectDir, art);
-      if (isLinkOrJunction(dst)) {
-        linkedArtifacts.push(art);
-      } else if (createLinks && safeLinkPath(src, dst)) {
-        linkedArtifacts.push(art);
+    const tracked = trackedTopLevelEntries(ctx.projectDir, [...entries, ".agents"]);
+    /** @param {string} name */
+    const linkEntry = (name) => {
+      const dst = path.join(ctx.projectDir, name);
+      if (isLinkOrJunction(dst)) return true;
+      if (!createLinks || tracked.has(name) || fs.existsSync(dst)) return false;
+      return safeLinkPath(path.join(ctx.mainWorktree, name), dst);
+    };
+    for (const art of entries) {
+      if (linkEntry(art)) linkedArtifacts.push(art);
+      else if (createLinks && tracked.has(art) && !fs.existsSync(path.join(ctx.projectDir, art))) {
+        warnings.push(`${art} is tracked in this worktree but missing; restore it with Git instead of linking.`);
       }
     }
 
     if (ctx.ignorePolicy === "local-only" && isExistingDir(path.join(ctx.mainWorktree, ".agents"))) {
-      const dstAgents = path.join(ctx.projectDir, ".agents");
-      let linked = isLinkOrJunction(dstAgents);
-      if (!linked && createLinks) {
-        linked = safeLinkPath(path.join(ctx.mainWorktree, ".agents"), dstAgents);
-      }
-      if (linked) {
+      if (linkEntry(".agents")) {
         routingMode = "symlink";
       } else {
         routingMode = "copy-fallback";
-        warnings.push("Local-only .agents could not be symlinked into linked worktree; use worktree sync.");
+        warnings.push(
+          tracked.has(".agents")
+            ? ".agents is tracked in this worktree; it is never replaced by a symlink."
+            : "Local-only .agents could not be symlinked into linked worktree; use worktree sync.",
+        );
       }
     } else {
       routingMode = "shared";
@@ -463,12 +513,11 @@ export function provisionIsolatedWorktree(workspacePath, harness, runId) {
   if (res.status !== 0) {
     throw new Error(`Failed to create isolated git worktree: ${res.stderr || res.stdout}`);
   }
+  const tracked = trackedTopLevelEntries(targetDir, [...LINKED_ENV_ARTIFACTS, ".agents"]);
   for (const art of LINKED_ENV_ARTIFACTS) {
-    safeLinkPath(path.join(root, art), path.join(targetDir, art));
+    if (!tracked.has(art)) safeLinkPath(path.join(root, art), path.join(targetDir, art));
   }
-  const setup = readJsonSafe(path.join(root, ".agents", "setup-state.json"));
-  const ignorePolicy = String(setup?.workflow_preferences?.ignore_policy || setup?.ignore_policy || "");
-  if ((ignorePolicy === "local-only" || !fs.existsSync(path.join(targetDir, ".agents"))) && fs.existsSync(path.join(root, ".agents"))) {
+  if (!tracked.has(".agents") && fs.existsSync(path.join(root, ".agents"))) {
     safeLinkPath(path.join(root, ".agents"), path.join(targetDir, ".agents"));
   }
   return targetDir;
