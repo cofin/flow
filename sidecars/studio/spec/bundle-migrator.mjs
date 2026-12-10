@@ -11,6 +11,7 @@ import {
   FrontmatterCodec,
   FrontmatterDocument,
   hasBodyHorizontalRule,
+  parseFrontmatter,
   scanRelativeLinks,
   stripBodyHorizontalRules,
   stripDocumentHorizontalRules,
@@ -432,8 +433,8 @@ export class WorkspaceBundleMigrator {
         const orig = fs.readFileSync(file, "utf8");
         let next = orig;
         if (file !== rootIndexPath && FRONTMATTER_FREE_NAMES.has(path.basename(file))) {
-          const parsed = FrontmatterDocument.parse(next);
-          if (parsed.hasFrontmatter && Object.keys(parsed.data).length > 0) next = parsed.body.replace(/^\r?\n+/, "");
+          const parsed = parseFrontmatter(next);
+          if (parsed.hasFrontmatter && parsed.state !== "unclosed") next = parsed.body.replace(/^\r?\n+/, "");
           if (hasBodyHorizontalRule(next)) next = stripBodyHorizontalRules(next);
         } else {
           next = stripDocumentHorizontalRules(next);
