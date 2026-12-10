@@ -80,7 +80,7 @@ generated: { by: flow/<version>, at: 2026-11-12T00:00:00Z }
 verified: [{ by: agent:code-reviewer, at: 2026-11-12T01:00:00Z, commit: 4f91c2a }]
 sources:
   - id: auth-entry
-    resource: src/auth/middleware.py::AuthMiddleware
+    resource: repo:src/auth/middleware.py::AuthMiddleware
     title: Existing HTTP authentication middleware interface
 tags: [feature, auth, security]
 ---
@@ -119,7 +119,7 @@ plan_commit: 8775d6c
 claimed_by: null
 claimed_at: null
 commit: null
-sources: [{ id: auth-mw, resource: src/auth/middleware.py::AuthMiddleware, title: Request middleware }]
+sources: [{ id: auth-mw, resource: "repo:src/auth/middleware.py::AuthMiddleware", title: Request middleware }]
 tags: [feature, auth, tdd]
 ---
 ```

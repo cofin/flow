@@ -36,6 +36,7 @@ import {
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
+import { computeConceptContentHash } from "../knowledge/okf-v03.mjs";
 import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedback.mjs";
 
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -175,8 +176,8 @@ function matchesTaskRef(task, targetRef) {
 }
 
 /**
- * Normalize a `files` / `tests` / `read_set` entry to a workspace-relative path by dropping
- * `::Symbol`, `#anchor`, a trailing `:start-end` line range, and a leading `./`.
+ * Normalize a `files` / `tests` / `read_set` entry to a workspace-relative path by dropping a
+ * `repo:` scheme, `::Symbol`, `#anchor`, a trailing `:start-end` line range, and a leading `./`.
  *
  * @param {unknown} ref
  * @returns {string}
@@ -186,6 +187,7 @@ export function taskRefPath(ref) {
     .split("::")[0]
     .split("#")[0]
     .trim()
+    .replace(/^repo:/, "")
     .replace(/:\d+(?:-\d+)?$/, "")
     .replace(/^\.\//, "");
 }
@@ -1529,6 +1531,8 @@ export class SpecEngine {
       const selfCreated = new Set(task.files.map((f) => taskRefPath(f)));
       const depCreated = upstreamCreatedPaths(task);
       for (const ref of [...task.read_set, ...task.symbol_refs]) {
+        // `localhost:3000`, `127.0.0.1:8080`, and `[::1]:8080` are network endpoints, not file anchors.
+        if (/^(?:localhost|[\w.-]+\.localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:.]+\]):\d{1,5}(?:\/\S*)?$/i.test(String(ref).trim())) continue;
         const rawSym = String(ref).split("::")[1];
         const cleanPath = taskRefPath(ref);
         if (!cleanPath || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(cleanPath)) continue;
@@ -1593,7 +1597,16 @@ export class SpecEngine {
     const changed = this.#git(["diff", "--name-only", `${spec.plan_commit}..HEAD`]);
     if (!changed) return;
     const changedSet = new Set(changed.split("\n").map((l) => l.trim()).filter(Boolean));
-    const stale = [...new Set(openTasks.flatMap((t) => t.read_set.map(taskRefPath)))].filter((p) => changedSet.has(p)).sort();
+    // A Markdown concept whose OKF ContentHash is unchanged only moved YAML layout or `generated`.
+    const factualChange = (relPath) => {
+      if (!/\.md$/i.test(relPath)) return true;
+      const before = this.#git(["show", `${spec.plan_commit}:${relPath}`]);
+      const after = this.#git(["show", `HEAD:${relPath}`]);
+      return before === null || after === null || computeConceptContentHash(before) !== computeConceptContentHash(after);
+    };
+    const stale = [...new Set(openTasks.flatMap((t) => t.read_set.map(taskRefPath)))]
+      .filter((p) => changedSet.has(p) && factualChange(p))
+      .sort();
     if (stale.length > 0) {
       const shown = stale.slice(0, 5).join(", ");
       const more = stale.length > 5 ? ` (+${stale.length - 5} more)` : "";

@@ -384,7 +384,7 @@ export class StudioApiService {
           const refResult = await scanner.buildDagFromRef(String(data.flowId), cleanRef);
           const dag = refResult?.dag || refResult;
           const specDoc = await scanner.readDocumentFromRef(
-            `.agents/bundles/specs/${String(data.flowId)}/spec.md`,
+            `${engine.bundleRel}/specs/${String(data.flowId)}/spec.md`,
             cleanRef,
           );
           if (!dag || !specDoc) {

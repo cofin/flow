@@ -8,6 +8,7 @@ import path from "node:path";
 
 import { extractH1, FrontmatterDocument, scanWikilinks } from "../core/frontmatter.mjs";
 import { readTextSafe, sha256Hex, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
+import { asOkfList, resolveRepoUri } from "./okf-v03.mjs";
 
 const RELATION_KEYS = Object.freeze(["corroborates", "complements", "extends", "contradicts", "supersedes"]);
 const MENTION_TARGET_TYPES = new Set(["concept", "pattern", "synthesis"]);
@@ -57,6 +58,31 @@ function unwrapNoteTarget(rawValue) {
   const hashIdx = text.indexOf("#");
   if (hashIdx >= 0) text = text.slice(0, hashIdx).trim();
   return text.replace(/\.md$/i, "");
+}
+
+/**
+ * Resolve every `repo:` reference in a note's path fields against the workspace root, flagging
+ * escapes, missing files, and symbols absent from the file text.
+ */
+function resolveRepoSources(data, workspaceRoot) {
+  const fm = data && typeof data === "object" ? data : {};
+  const raw = [fm.resource, fm.computation, fm.executor?.resource, fm.attester?.resource];
+  for (const src of asOkfList(fm.sources)) raw.push(src?.resource);
+  const refs = [];
+  for (const value of raw) {
+    if (typeof value !== "string") continue;
+    const hit = resolveRepoUri(workspaceRoot, value);
+    if (!hit) continue;
+    let problem = null;
+    if (!hit.contained) problem = "outside_workspace";
+    else if (!hit.exists) problem = "missing_file";
+    else if (hit.symbol && fs.statSync(hit.absPath).isFile()) {
+      const sym = hit.symbol.split(".")[0];
+      if (sym && !(readTextSafe(hit.absPath) || "").includes(sym)) problem = "missing_symbol";
+    }
+    refs.push({ resource: value, path: hit.path, symbol: hit.symbol, exists: hit.exists, problem });
+  }
+  return refs;
 }
 
 function parseDateMillis(rawVal) {
@@ -182,6 +208,7 @@ export class BundleGraph {
         bodyStartLine: doc.bodyLine || 1,
         relations,
         outLinks: scanWikilinks(doc.body).map((wl) => ({ ...wl, resolved: null })),
+        repoSources: resolveRepoSources(doc.data, absWs),
       });
     }
 
@@ -229,7 +256,8 @@ export class BundleGraph {
 }
 
 /**
- * Inspects an OKF `BundleGraph` for broken wikilinks, unlinked mentions, stale syntheses, and duplicates.
+ * Inspects an OKF `BundleGraph` for broken wikilinks, unlinked mentions, stale syntheses, duplicates,
+ * and `repo:` source references that no longer resolve in the workspace.
  */
 export class BundleGraphLinter {
   static lint(graph, { duplicateThreshold = 0.72 } = {}) {
@@ -347,7 +375,13 @@ export class BundleGraphLinter {
     }
 
     void byName;
-    return { wanted_concepts, ambiguous_links, unlinked_mentions, stale_syntheses, duplicate_candidates };
+    const missing_sources = notes.flatMap((note) =>
+      (note.repoSources || [])
+        .filter((ref) => ref.problem)
+        .map((ref) => ({ path: note.path, resource: ref.resource, reason: ref.problem })),
+    );
+
+    return { wanted_concepts, ambiguous_links, unlinked_mentions, stale_syntheses, duplicate_candidates, missing_sources };
   }
 }
 
