@@ -13,6 +13,7 @@ import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
+import { resolveContainedPath } from "./core/containment.mjs";
 import { isInternalSidecarPath } from "./core/fs-io.mjs";
 import {
   initKnowledgeCatalog,
@@ -587,7 +588,14 @@ export async function handleMcpRequest(
         }
       } else if (name === "flow_okf") {
         const action = String(args.action || "validate");
-        const bundleDir = args.bundle_dir ? path.resolve(ws, String(args.bundle_dir)) : engine.bundleDir;
+        let bundleDir = engine.bundleDir;
+        if (args.bundle_dir) {
+          const contained = resolveContainedPath(ws, String(args.bundle_dir), { env: activeService.env });
+          if (!contained) {
+            throw new StudioRequestError("bundle_dir must stay inside the workspace or one of its linked worktrees");
+          }
+          bundleDir = contained;
+        }
         if (action === "validate") {
           payload = validateOkfBundle(bundleDir, { strict: Boolean(args.strict) });
         } else if (action === "scan") {

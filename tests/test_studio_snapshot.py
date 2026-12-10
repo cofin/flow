@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -155,6 +156,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
     base_url = f"http://127.0.0.1:{port}"
     try:
         ready = False
+        html = ""
         for _ in range(40):
             try:
                 with _DIRECT_OPENER.open(f"{base_url}/dashboard", timeout=1) as html_resp:
@@ -165,8 +167,11 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
             except Exception:
                 time.sleep(0.1)
         assert ready, "Standalone Flow Studio server failed to start on loopback"
+        token_match = re.search(r'<meta name="flow-studio-token" content="([^"]+)">', html)
+        assert token_match is not None
+        auth = {"X-Flow-Studio-Token": token_match.group(1)}
 
-        snap = _post_json(f"{base_url}/api/bundle-snapshot", {"workspacePath": str(ws)})
+        snap = _post_json(f"{base_url}/api/bundle-snapshot", {"workspacePath": str(ws)}, auth)
         assert snap["repoName"] == "payments-service"
         assert snap["python"]["manager"] == "uv"
         assert "payments-api" in snap["python"]["entrypoints"]
@@ -183,6 +188,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         doc = _post_json(
             f"{base_url}/api/spec-document",
             {"workspacePath": str(ws), "relPath": spec_rel},
+            auth,
         )
         assert doc["title"] == "Idempotent Webhook Ingestion"
         assert len(doc["lines"]) >= 12
@@ -198,6 +204,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
                 "quote": "Prevent duplicate ledger entries",
                 "body": "Specify a 7-day TTL retention policy for deduplication keys.",
             },
+            auth,
         )
         assert added["comment"]["startLine"] == 12
         assert "Specify a 7-day TTL" in added["revisePrompt"]
@@ -213,6 +220,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
                 "hasChapters": True,
                 "problem": "Detect settlement discrepancies within 15 minutes.",
             },
+            auth,
         )
         assert created["flowId"] == "ledger-reconciliation"
         assert "Use the flow-planning skill to plan specification ledger-reconciliation" in created["dispatchCommand"]
@@ -221,6 +229,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         cat_hits = _post_json(
             f"{base_url}/api/catalog-search",
             {"workspacePath": str(ws), "query": "transactional outbox aggregate", "mode": "hybrid"},
+            auth,
         )
         assert len(cat_hits["hits"]) >= 1
         assert cat_hits["hits"][0]["concept_id"] == "knowledge/patterns/outbox"
