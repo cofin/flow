@@ -16,46 +16,109 @@ const KNOWLEDGE_DIR = fs.existsSync(path.join(HERE, "..", "sidecars", "studio", 
 const okfMod = await import(pathToFileURL(path.join(KNOWLEDGE_DIR, "okf-v03.mjs")).href);
 const kcMod = await import(pathToFileURL(path.join(KNOWLEDGE_DIR, "kc-sync.mjs")).href);
 
-const BOOLEAN_FLAGS = new Set([
-  "json",
-  "strict",
-  "dry-run",
-  "include-specs",
-  "current",
-  "stale",
-  "deprecated",
-  "unverified",
-  "help",
-]);
+const FALSE_VALUES = new Set(["false", "0", "no", "off"]);
 
-function parseArgs(args) {
-  /** @type {Record<string, any>} */
-  const opts = { _: [] };
+/**
+ * Build a flag schema from boolean and value-taking flag names.
+ *
+ * @param {string[]} [booleans]
+ * @param {string[]} [values]
+ * @returns {{ boolean: Set<string>, value: Set<string> }}
+ */
+export function flagSchema(booleans = [], values = []) {
+  return { boolean: new Set(booleans), value: new Set(values) };
+}
+
+/**
+ * Merge schemas; a flag that is boolean in one and value-taking in another belongs to neither.
+ *
+ * @param {Array<{ boolean: Set<string>, value: Set<string> }>} schemas
+ */
+export function mergeFlagSchemas(schemas) {
+  const booleans = new Set(schemas.flatMap((s) => [...s.boolean]));
+  const values = new Set(schemas.flatMap((s) => [...s.value]));
+  return flagSchema(
+    [...booleans].filter((f) => !values.has(f)),
+    [...values].filter((f) => !booleans.has(f)),
+  );
+}
+
+/**
+ * Parse argv into `{ _: positionals, [flag]: value }` using the schema for the command named so far.
+ *
+ * `schemaFor(positionals)` is called per flag with the positionals seen before it. Boolean flags take
+ * no argument (`--flag=false|0|no|off` turns one off). Value flags and unknown flags take `--flag=value`
+ * or the next token unless it starts with `--`; a value flag without one is `""`, an unknown flag is
+ * `true`. `-h` and `--help` set `help` only where they are not consumed as a value. `--` ends flags.
+ * The non-enumerable `_at` lists each positional's index in `args`.
+ *
+ * @param {string[]} args
+ * @param {(positionals: string[]) => { boolean: Set<string>, value: Set<string> }} schemaFor
+ * @returns {Record<string, any> & { _: string[], _at: number[] }}
+ */
+export function parseCliFlags(args, schemaFor) {
+  /** @type {Record<string, any> & { _: string[], _at: number[] }} */
+  const opts = Object.defineProperty({ _: [] }, "_at", { value: [], enumerable: false });
   for (let i = 0; i < args.length; i += 1) {
     const a = String(args[i]);
+    if (a === "--") {
+      for (let j = i + 1; j < args.length; j += 1) {
+        opts._.push(String(args[j]));
+        opts._at.push(j);
+      }
+      break;
+    }
     if (a === "-h") {
       opts.help = true;
       continue;
     }
     if (!a.startsWith("--")) {
       opts._.push(a);
+      opts._at.push(i);
       continue;
     }
-    const stripped = a.slice(2);
-    if (stripped.includes("=")) {
-      const [k, ...rest] = stripped.split("=");
-      opts[k] = rest.join("=");
+    const eq = a.indexOf("=");
+    const name = eq === -1 ? a.slice(2) : a.slice(2, eq);
+    const inline = eq === -1 ? undefined : a.slice(eq + 1);
+    const schema = schemaFor(opts._);
+    if (schema.boolean.has(name)) {
+      opts[name] = inline === undefined || !FALSE_VALUES.has(inline.toLowerCase());
+      continue;
+    }
+    if (inline !== undefined) {
+      opts[name] = inline;
       continue;
     }
     const nxt = args[i + 1];
-    if (!BOOLEAN_FLAGS.has(stripped) && nxt !== undefined && !String(nxt).startsWith("--")) {
-      opts[stripped] = nxt;
+    if (nxt !== undefined && !String(nxt).startsWith("--")) {
+      opts[name] = String(nxt);
       i += 1;
     } else {
-      opts[stripped] = true;
+      opts[name] = schema.value.has(name) ? "" : true;
     }
   }
   return opts;
+}
+
+const OKF_GLOBAL_FLAGS = flagSchema(["json", "help"], ["bundle"]);
+const OKF_ACTION_FLAGS = {
+  validate: flagSchema(["strict"], ["now"]),
+  scan: flagSchema(["current", "stale", "deprecated", "unverified"], ["scope", "type", "tag", "grep", "now"]),
+  migrate: flagSchema(["dry-run"], ["offset", "now"]),
+  kc: flagSchema(["dry-run", "include-specs"], ["manifest", "project", "location", "entry-group"]),
+};
+const OKF_SCHEMAS = new Map(
+  Object.entries(OKF_ACTION_FLAGS).map(([action, schema]) => [action, mergeFlagSchemas([OKF_GLOBAL_FLAGS, schema])]),
+);
+const OKF_ANY_ACTION = mergeFlagSchemas([OKF_GLOBAL_FLAGS, ...Object.values(OKF_ACTION_FLAGS)]);
+
+/**
+ * Flag schema for `okf <action>` given the positionals seen so far (action first).
+ *
+ * @param {string[]} positionals
+ */
+export function okfFlagSchema(positionals) {
+  return OKF_SCHEMAS.get(positionals[0]) || OKF_ANY_ACTION;
 }
 
 export function resolveTargetBundleDir(rawTarget, cwd = process.cwd()) {
@@ -86,7 +149,7 @@ Usage:
 export async function executeOkfCli(argv, ctx = {}) {
   const cwd = ctx.cwd || process.cwd();
   const env = ctx.env || process.env;
-  const opts = parseArgs(argv);
+  const opts = parseCliFlags(argv, okfFlagSchema);
   const wantJson = Boolean(opts.json);
   const action = opts._[0];
 

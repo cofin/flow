@@ -111,12 +111,15 @@ def analyze_rust(
         opens = code_part.count("{")
         closes = code_part.count("}")
 
+        cfg_test_item = pending_cfg_test
         if pending_cfg_test and opens > 0:
             in_cfg_test = True
             cfg_test_brace_depth = brace_depth
             pending_cfg_test = False
+        elif pending_cfg_test and code_part.rstrip().endswith(";"):
+            pending_cfg_test = False
 
-        in_test_ctx = is_test or in_cfg_test or pending_test_attr or active_test is not None
+        in_test_ctx = is_test or in_cfg_test or cfg_test_item or pending_test_attr or active_test is not None
 
         if _BARE_IGNORE_RE.search(stripped):
             _emit(

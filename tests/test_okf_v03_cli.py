@@ -214,6 +214,26 @@ def test_okf_v03_spec_vs_knowledge_trust_separation_and_closeout(tmp_path: Path)
     assert flow_okf_py_main(["validate", str(bundle)]) == 0
 
 
+def test_okf_cli_flag_values_are_not_help_and_accept_equals_form(tmp_path: Path) -> None:
+    """Verify `--grep -h` searches for `-h`, `--flag=value` parses, and `--` ends flags."""
+    (tmp_path / "knowledge").mkdir()
+    (tmp_path / "index.md").write_text('---\nokf_version: "0.3"\ntitle: Demo\n---\n\n# Demo\n', encoding="utf-8")
+    for name, body in (("flags", "Pass -h for help."), ("other", "Nothing here.")):
+        (tmp_path / "knowledge" / f"{name}.md").write_text(
+            f"---\ntype: Guide\ntitle: {name}\ndescription: {name}\n---\n\n{body}\n", encoding="utf-8"
+        )
+
+    for grep_args in (("--grep", "-h"), ("--grep=-h",)):
+        res = _run_okf_cli("scan", str(tmp_path), *grep_args, "--json")
+        assert res.returncode == 0, res.stderr
+        assert json.loads(res.stdout)["summary"]["selected"] == 1
+
+    res_strict = _run_okf_cli("validate", "--strict=false", "--json", "--", str(tmp_path))
+    assert res_strict.returncode == 0, res_strict.stderr
+    assert json.loads(res_strict.stdout)["bundle"] == str(tmp_path)
+    assert _run_okf_cli("scan", "-h").stdout.startswith("flow-okf")
+
+
 def test_okf_v03_ast_migrate_preserves_comments(tmp_path: Path) -> None:
     """Verify AST-preserving migration upgrades 0.2 -> 0.3, scalar tags, and log headings without losing comments."""
     bundle = tmp_path / "legacy-bundle"
