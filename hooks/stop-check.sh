@@ -249,7 +249,6 @@ check_living_doc_hygiene() {
     }
     in_fm && /^---[[:space:]]*$/ {
       in_fm = 0
-      in_src = 0
       next
     }
     in_fm {
@@ -266,20 +265,6 @@ check_living_doc_hygiene() {
       if (/^planning_degraded_reason:[[:space:]]*/) {
         pdr = $0; sub(/^planning_degraded_reason:[[:space:]]*/, "", pdr); sub(/[[:space:]]+#.*$/, "", pdr); gsub(/^["'\'']|["'\'']$/, "", pdr); gsub(/[[:space:]]+$/, "", pdr)
       }
-      if (/^sources:[[:space:]]*$/) {
-        in_src = 1
-        next
-      }
-      if (in_src && /^[^[:space:]-]/) {
-        in_src = 0
-      }
-      if (in_src && /^[[:space:]]*-[[:space:]]*id:[[:space:]]*/) {
-        sid = $0; sub(/^[[:space:]]*-[[:space:]]*id:[[:space:]]*/, "", sid); sub(/[[:space:]]+#.*$/, "", sid); gsub(/^["'\'']|["'\'']$/, "", sid); gsub(/[[:space:]]+$/, "", sid)
-        if (sid != "") { src_count++; src_ids[src_count] = sid }
-      } else if (in_src && /^[[:space:]]+id:[[:space:]]*/) {
-        sid = $0; sub(/^[[:space:]]+id:[[:space:]]*/, "", sid); sub(/[[:space:]]+#.*$/, "", sid); gsub(/^["'\'']|["'\'']$/, "", sid); gsub(/[[:space:]]+$/, "", sid)
-        if (sid != "") { src_count++; src_ids[src_count] = sid }
-      }
       next
     }
     /^[[:space:]]*(```|~~~)/ {
@@ -287,10 +272,6 @@ check_living_doc_hygiene() {
       next
     }
     in_fence { next }
-    /^\[\^[^]]+\]:/ {
-      fn = $0; sub(/^\[\^/, "", fn); sub(/\]:.*$/, "", fn)
-      fn_defs[fn] = 1
-    }
     /^[[:space:]]*---[[:space:]]*$/ {
       err = sprintf("%s: standalone --- horizontal rule forbidden in bundle Markdown body", v_rel)
       exit
@@ -311,13 +292,6 @@ check_living_doc_hygiene() {
       if (pq == "degraded" && (pdr == "" || pdr == "null" || pdr == "~")) {
         printf "%s: planning_quality is degraded without non-empty planning_degraded_reason", v_rel
         exit
-      }
-      for (k = 1; k <= src_count; k++) {
-        want_fn = src_ids[k]
-        if (!(want_fn in fn_defs)) {
-          printf "%s: source id \x27%s\x27 missing matching [^%s]: footnote in body", v_rel, want_fn, want_fn
-          exit
-        }
       }
     }
   ' "$doc_file")"

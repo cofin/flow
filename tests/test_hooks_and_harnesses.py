@@ -393,16 +393,14 @@ def _mutate_stop_invalid_okf_status(flow_dir: Path, _sha1: str, _sha2: str) -> N
     )
 
 
-def _mutate_stop_missing_source_footnote(flow_dir: Path, _sha1: str, _sha2: str) -> None:
-    """Declare a sources id on root spec.md without a matching [^id]: footnote."""
+def _add_inline_source_reference(flow_dir: Path) -> None:
+    """Cite a root spec source inline (`[^app-ref]`) without a body footnote definition, as OKF v0.3 allows."""
     spec_path = flow_dir / "spec.md"
-    spec_path.write_text(
-        spec_path.read_text(encoding="utf-8").replace(
-            "type: Spec",
-            "type: Spec\nsources:\n  - id: missing-ref\n    resource: app.py",
-        ),
-        encoding="utf-8",
+    text = spec_path.read_text(encoding="utf-8").replace(
+        "type: Spec",
+        "type: Spec\nsources:\n  - id: app-ref\n    resource: repo:app.py",
     )
+    spec_path.write_text(text + "\nThe entry point lives in the app module.[^app-ref]\n", encoding="utf-8")
 
 
 def _mutate_stop_degraded_without_reason(flow_dir: Path, _sha1: str, _sha2: str) -> None:
@@ -456,11 +454,6 @@ STOP_VIOLATION_CASES: tuple[tuple[str, Callable[[Path, str, str], None], str], .
         "did not modify any declared files or tests",
     ),
     ("write-time-okf-invalid-status", _mutate_stop_invalid_okf_status, "invalid OKF status 'active'"),
-    (
-        "write-time-okf-missing-footnote",
-        _mutate_stop_missing_source_footnote,
-        "missing matching [^missing-ref]: footnote",
-    ),
     (
         "write-time-okf-degraded-missing-reason",
         _mutate_stop_degraded_without_reason,
@@ -632,7 +625,7 @@ def test_powershell_session_start_hook_outputs_valid_json_for_all_harnesses(
 def test_stop_check_allows_clean_mid_chapter_and_reviewed_git_ancestry(tmp_path: Path, harness: str) -> None:
     """Verify stop-check allows clean mid-chapter progress and valid Git ancestry on reviewed chapters."""
     sha1, sha2 = _init_git_repo_with_two_commits(tmp_path)
-    _seed_multichapter_workspace(tmp_path, sha1=sha1, sha2=sha2)
+    _add_inline_source_reference(_seed_multichapter_workspace(tmp_path, sha1=sha1, sha2=sha2))
 
     assert _run_sh_hook(STOP_HOOK_SCRIPT, harness, {}, project_dir=tmp_path) == {}
     if POWERSHELL_BIN is not None:
