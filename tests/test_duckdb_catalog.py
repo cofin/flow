@@ -309,3 +309,22 @@ def test_catalog_supports_kcmd_bundle_exclusions_and_extra_parent_links(tmp_path
         edge.edge_kind == "parent" and edge.to_entry_id and edge.to_entry_id.endswith(":agents/guide")
         for edge in detail.outbound_links
     )
+
+
+def test_catalog_locates_underscore_and_configured_bundle_roots(tmp_path: Path) -> None:
+    """``_locate_bundle_root`` honors ``_agents/`` setup state and roots, and never leaves the workspace."""
+    underscore = tmp_path / "underscore"
+    (underscore / "_agents" / "bundles").mkdir(parents=True)
+    assert CatalogService._locate_bundle_root(underscore) == (underscore / "_agents" / "bundles").resolve()
+
+    configured = tmp_path / "configured"
+    (configured / "_agents").mkdir(parents=True)
+    (configured / "knowledge").mkdir()
+    (configured / "_agents" / "setup-state.json").write_text('{"bundle_root": "knowledge"}', encoding="utf-8")
+    assert CatalogService._locate_bundle_root(configured) == (configured / "knowledge").resolve()
+
+    escaping = tmp_path / "escaping"
+    (escaping / ".agents").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (escaping / ".agents" / "setup-state.json").write_text('{"bundle_root": "../outside"}', encoding="utf-8")
+    assert CatalogService._locate_bundle_root(escaping) is None

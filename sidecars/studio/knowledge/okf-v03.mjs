@@ -1777,5 +1777,38 @@ export function resolveRepoUri(workspaceRoot, ref) {
   return { ...parsed, absPath: contained ? candidate : null, exists, contained };
 }
 
+/**
+ * Locate a workspace's OKF bundle: the configured `bundle_root` from `.agents/setup-state.json` or
+ * `_agents/setup-state.json` (relative, inside the workspace), then `.agents/bundles`, then `_agents/bundles`.
+ *
+ * @param {string} workspaceRoot
+ * @returns {string | null}
+ */
+export function findWorkspaceBundleRoot(workspaceRoot) {
+  const ws = path.resolve(workspaceRoot);
+  const candidates = [];
+  for (const agentsDir of [".agents", "_agents"]) {
+    try {
+      const setup = JSON.parse(fs.readFileSync(path.join(ws, agentsDir, "setup-state.json"), "utf8"));
+      const rel = String(setup?.bundle_root || "").trim();
+      if (rel && !path.isAbsolute(rel)) candidates.push(rel);
+    } catch {
+      // Missing or unreadable setup state falls back to the conventional roots.
+    }
+  }
+  candidates.push(".agents/bundles", "_agents/bundles");
+  const wsReal = realpathOrResolve(ws);
+  for (const rel of candidates) {
+    const candidate = path.resolve(ws, rel);
+    if (!isInsideRoot(wsReal, realpathOrResolve(candidate))) continue;
+    try {
+      if (fs.statSync(candidate).isDirectory()) return candidate;
+    } catch {
+      // Not present; try the next root.
+    }
+  }
+  return null;
+}
+
 // Re-export stringifyYaml so callers don't need separate yaml bundle imports.
 export { stringifyYaml };

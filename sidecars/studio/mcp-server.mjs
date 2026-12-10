@@ -265,7 +265,7 @@ export function buildStatusCardMcpAppHtml() {
     root.appendChild(header);
 
     if (specs.length === 0) {
-      root.appendChild(el("div", "meta", "No active specs in .agents/bundles/specs/."));
+      root.appendChild(el("div", "meta", "No active specs in the bundle specs/ folder."));
       return;
     }
 

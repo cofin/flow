@@ -444,6 +444,33 @@ def test_bundle_graph_resolves_repo_sources_against_workspace(tmp_path: Path) ->
     }
 
 
+def test_studio_catalog_indexes_underscore_root_and_checks_repo_sources(tmp_path: Path) -> None:
+    """The Studio catalog finds `_agents/bundles` and reports missing `repo:` sources as drift."""
+    _write(tmp_path / "src" / "a.py", "def run():\n    return 1\n")
+    bundle = tmp_path / "_agents" / "bundles"
+    _write(
+        bundle / "knowledge" / "runner.md",
+        "---\ntype: Concept\ntitle: Runner\ndescription: Runner.\n"
+        "sources:\n"
+        "  - id: ok\n    resource: repo:src/a.py::run\n"
+        "  - id: gone\n    resource: repo:src/gone.py:1-3\n"
+        "---\n\n# Runner\n",
+    )
+    catalog_uri = (REPO_ROOT / "sidecars" / "studio" / "knowledge" / "catalog.mjs").as_uri()
+    js = (
+        f"import {{ findWorkspaceBundleRoot }} from {json.dumps(OKF_URI)};"
+        f"import {{ NodeBm25FallbackCatalog }} from {json.dumps(catalog_uri)};"
+        "const cat = new NodeBm25FallbackCatalog();"
+        f"cat.indexWorkspaces([{json.dumps(str(tmp_path))}]);"
+        f"const root = findWorkspaceBundleRoot({json.dumps(str(tmp_path))});"
+        "process.stdout.write(JSON.stringify({ root, drift: cat.drift() }) + '\\n');"
+    )
+    out = _node(js)
+    assert out["root"] == str(bundle)
+    missing = [m["target"] for m in out["drift"]["missing_sources"]]
+    assert missing == ["repo:src/gone.py:1-3"]
+
+
 def test_flow_common_source_ref_path_and_prefetch(tmp_path: Path) -> None:
     """flow_common strips repo:, ::Symbol, :start-end, #anchor, and ./ before touching the workspace."""
     assert source_ref_path("repo:src/a.py::Foo.bar") == "src/a.py"

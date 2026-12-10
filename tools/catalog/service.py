@@ -723,7 +723,7 @@ class CatalogService:
         return self._embedder
 
     def index_workspaces(self, workspace_roots: Sequence[Path | str]) -> CatalogIndexStats:
-        """Incrementally synchronize one or more repository ``.agents/bundles`` trees into DuckDB."""
+        """Incrementally synchronize one or more workspace OKF bundles into DuckDB."""
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         db = SQLSpec()
         cfg = self._make_config(read_only=False)
@@ -1731,21 +1731,24 @@ class CatalogService:
 
     @staticmethod
     def _locate_bundle_root(workspace_root: Path) -> Path | None:
-        """Resolve OKF bundle root from ``setup-state.json``, ``.agents/bundles``, or ``catalog.yaml`` + ``bundle/``."""
-        setup_file = workspace_root / ".agents" / "setup-state.json"
-        if setup_file.is_file():
+        """Resolve the bundle: configured ``bundle_root``, ``.agents/bundles``, ``_agents/bundles``, or ``bundle/``."""
+        workspace_real = workspace_root.resolve()
+        candidates: list[Path] = []
+        for agents_dir in (".agents", "_agents"):
+            setup_file = workspace_root / agents_dir / "setup-state.json"
+            if not setup_file.is_file():
+                continue
             try:
                 raw = json.loads(setup_file.read_text(encoding="utf-8"))
-                configured = str(raw.get("bundle_root") or "").strip()
-                if configured:
-                    candidate = (workspace_root / configured).resolve()
-                    if candidate.is_dir():
-                        return candidate
             except (json.JSONDecodeError, OSError):
-                pass
-        default_bundle = workspace_root / ".agents" / "bundles"
-        if default_bundle.is_dir():
-            return default_bundle
+                continue
+            configured = str(raw.get("bundle_root") or "").strip() if isinstance(raw, dict) else ""
+            if configured and not Path(configured).is_absolute():
+                candidates.append(workspace_root / configured)
+        candidates += [workspace_root / ".agents" / "bundles", workspace_root / "_agents" / "bundles"]
+        for candidate in candidates:
+            if candidate.is_dir() and candidate.resolve().is_relative_to(workspace_real):
+                return candidate.resolve()
         kcmd_bundle = workspace_root / "bundle"
         if kcmd_bundle.is_dir() and (
             (workspace_root / "catalog.yaml").is_file() or (kcmd_bundle / "index.md").is_file()
