@@ -208,7 +208,10 @@ export function evaluateTrust(meta, { relToBundle = "", nowMs = Date.now() } = {
     }
   }
 
-  const currentEvents = validEvents.filter((ev) => generatedAtMs === null || ev.atMs >= generatedAtMs);
+  const malformedGenerated = !isOkfBlank(generatedAtText) && generatedAtMs === null;
+  const currentEvents = malformedGenerated
+    ? []
+    : validEvents.filter((ev) => generatedAtMs === null || ev.atMs >= generatedAtMs);
   /** @type {"human-reviewed" | "machine-confirmed" | "unverified"} */
   let rawTrust = "unverified";
   if (currentEvents.length > 0) {
@@ -252,6 +255,7 @@ export function evaluateTrust(meta, { relToBundle = "", nowMs = Date.now() } = {
     current_verifications: currentEvents.length,
     total_verifications: validEvents.length,
     generated_at: isOkfBlank(generatedAtText) ? null : String(generatedAtText),
+    malformed_generated: malformedGenerated,
     stale_after: staleAfterText,
     stale,
     malformed_stale: malformedStale,
@@ -336,7 +340,15 @@ function isVersionAtMost02(tuple) {
 function isInsideRoot(rootResolved, candidatePath) {
   const resolved = path.resolve(candidatePath);
   const rel = path.relative(rootResolved, resolved);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+function realpathOrResolve(target) {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return path.resolve(target);
+  }
 }
 
 /**
@@ -369,16 +381,47 @@ export function resolveOkfPath(bundleRoot, sourceFile, target, { field = false, 
   if (!isInsideRoot(root, candidate)) {
     return { kind: "external", resolvedPath: null };
   }
-  if (fs.existsSync(candidate)) {
+  const rootReal = realpathOrResolve(root);
+  // OKF v0.3 §3.2: a symlink whose target leaves the bundle root is not part of the bundle.
+  const containedTarget = (p) => fs.existsSync(p) && isInsideRoot(rootReal, fs.realpathSync(p));
+  if (containedTarget(candidate)) {
     return { kind: "found", resolvedPath: candidate };
   }
   if (field && rootFallback && !clean.startsWith("/")) {
     const alt = path.normalize(path.join(root, clean));
-    if (isInsideRoot(root, alt) && fs.existsSync(alt)) {
+    if (isInsideRoot(root, alt) && containedTarget(alt)) {
       return { kind: "fallback", resolvedPath: alt };
     }
   }
   return { kind: "missing", resolvedPath: null };
+}
+
+const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
+
+/**
+ * CommonMark §4.5: an opening code fence is 3+ backticks or tildes indented at most 3 spaces;
+ * a backtick fence's info string holds no backtick.
+ *
+ * @param {string} line
+ * @returns {{ char: string, len: number } | null}
+ */
+function openingFence(line) {
+  const m = FENCE_OPEN_RE.exec(line);
+  if (!m || (m[1][0] === "`" && m[2].includes("`"))) return null;
+  return { char: m[1][0], len: m[1].length };
+}
+
+/**
+ * CommonMark §4.5: only a fence of the opener's character, at least as long, followed by
+ * whitespace only, closes the block.
+ *
+ * @param {string} line
+ * @param {{ char: string, len: number }} fence
+ */
+function closesFence(line, fence) {
+  const m = FENCE_CLOSE_RE.exec(line);
+  return Boolean(m && m[1][0] === fence.char && m[1].length >= fence.len);
 }
 
 function* proseLines(body) {
@@ -386,15 +429,12 @@ function* proseLines(body) {
   const lines = String(body ?? "").split(/\r?\n/);
   for (let offset = 0; offset < lines.length; offset += 1) {
     const line = lines[offset];
-    const stripped = line.trimStart();
-    if (fence === null && (stripped.startsWith("```") || stripped.startsWith("~~~"))) {
-      fence = stripped.slice(0, 3);
-      continue;
-    }
     if (fence !== null) {
-      if (stripped.startsWith(fence)) fence = null;
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
+    fence = openingFence(line);
+    if (fence !== null) continue;
     if (line.startsWith("    ") || line.startsWith("\t")) continue;
     yield [offset, line.replace(INLINE_CODE_RE, "")];
   }
@@ -405,13 +445,12 @@ function countComputationFences(body) {
   let count = 0;
   let fence = null;
   for (const line of String(body ?? "").split(/\r?\n/)) {
-    const stripped = line.trimStart();
     if (fence !== null) {
-      if (stripped.startsWith(fence)) fence = null;
+      if (closesFence(line, fence)) fence = null;
       continue;
     }
-    if (stripped.startsWith("```") || stripped.startsWith("~~~")) {
-      fence = stripped.slice(0, 3);
+    fence = openingFence(line);
+    if (fence !== null) {
       if (level !== null) count += 1;
       continue;
     }
@@ -428,11 +467,15 @@ function countComputationFences(body) {
 }
 
 function walkBundleMarkdown(bundleRoot) {
-  const root = path.resolve(bundleRoot);
+  const root = realpathOrResolve(bundleRoot);
   /** @type {string[]} */
   const results = [];
+  const visitedDirs = new Set();
 
   function walk(currentDir) {
+    const realDir = realpathOrResolve(currentDir);
+    if (visitedDirs.has(realDir)) return;
+    visitedDirs.add(realDir);
     const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name.startsWith(".")) continue; // OKF v0.3 §3.2: dot-paths excluded
@@ -699,7 +742,6 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
       checkPathField(filePath, "superseded_by", supersededBy);
     }
 
-    let generatedAtMs = null;
     const generated = meta.generated;
     if (!isOkfBlank(generated)) {
       if (typeof generated !== "object" || Array.isArray(generated) || isOkfBlank(generated.by)) {
@@ -707,7 +749,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
       } else {
         checkActor(filePath, "generated.by", generated.by);
         if (!isOkfBlank(generated.at)) {
-          generatedAtMs = checkTimestamp(filePath, "generated.at", generated.at);
+          const generatedAtMs = checkTimestamp(filePath, "generated.at", generated.at);
           if (generatedAtMs !== null && DATE_RE.test(String(generated.at))) {
             add(
               filePath,
@@ -721,7 +763,6 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
       }
     }
 
-    const verifiedTimes = [];
     const verifiedList = asOkfList(meta.verified);
     for (let i = 0; i < verifiedList.length; i += 1) {
       const ev = verifiedList[i];
@@ -733,7 +774,6 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
       checkActor(filePath, `${field}.by`, ev.by);
       const ms = checkTimestamp(filePath, `${field}.at`, ev.at);
       if (ms !== null) {
-        verifiedTimes.push(ms);
         if (DATE_RE.test(String(ev.at))) {
           add(
             filePath,
@@ -745,18 +785,20 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
         }
       }
     }
-    if (verifiedTimes.length > 0 && generatedAtMs !== null && verifiedTimes.every((t) => t < generatedAtMs)) {
+    const trustEval = evaluateTrust(meta, { relToBundle: rel, nowMs });
+    if (trustEval.verified_before_change) {
       add(
         filePath,
         1,
         "info",
         "I204",
-        "no verification is current: each verified event is older than generated.at, so consumers read the concept as unverified (section 5.3)",
+        trustEval.malformed_generated
+          ? "no verification is current: generated.at does not parse, so consumers read the concept as unverified (section 5.3)"
+          : "no verification is current: each verified event is older than generated.at, so consumers read the concept as unverified (section 5.3)",
       );
     }
 
     // Flow Spec vs. Knowledge trust boundary check
-    const trustEval = evaluateTrust(meta, { relToBundle: rel, nowMs });
     if (trustEval.is_open_spec && trustEval.raw_trust_tier === "human-reviewed") {
       add(
         filePath,
@@ -1216,11 +1258,15 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
         }
       }
       if (baseName === "log.md") {
-        let inFence = false;
+        let fence = null;
         const rewritten = [];
         for (const rawLine of curText.split(/\r?\n/)) {
-          if (/^\s*(?:```|~~~)/.test(rawLine)) inFence = !inFence;
-          if (!inFence) {
+          if (fence !== null) {
+            if (closesFence(rawLine, fence)) fence = null;
+          } else {
+            fence = openingFence(rawLine);
+          }
+          if (fence === null) {
             const m = rawLine.match(/^##\s+(\d{4}-\d{2}-\d{2})\s*(?:—|–|-|:)\s*(.+)$/);
             if (m) {
               rewritten.push(`## ${m[1]}`, "", `### ${m[2].trim()}`);
@@ -1483,6 +1529,252 @@ export function formatOkfScanText(report) {
     }
   }
   return lines.join("\n");
+}
+
+const M64 = 0xffffffffffffffffn;
+const M32 = 0xffffffffn;
+const HH_INIT_MUL0 = Object.freeze([0xdbe6d5d5fe4cce2fn, 0xa4093822299f31d0n, 0x13198a2e03707344n, 0x243f6a8885a308d3n]);
+const HH_INIT_MUL1 = Object.freeze([0x3bd39e10cb0ef593n, 0xc0acf169b5f18a8cn, 0xbe5466cf34e90c6cn, 0x452821e638d01377n]);
+
+/**
+ * Key of Google's HighwayFingerprint128 (`Hashing.highwayFingerprint128()`): HighwayHash-128
+ * keyed with these four 64-bit words.
+ */
+export const HIGHWAY_FINGERPRINT128_KEY = Object.freeze(
+  [170812023762188163n, -5455047387790545786n, 1233609594968713065n, 8033701941145375414n].map((k) =>
+    BigInt.asUintN(64, k),
+  ),
+);
+
+const rotate64By32 = (x) => (x >> 32n) | ((x << 32n) & M64);
+
+function zipperMerge0(v1, v0) {
+  return (
+    (((v0 & 0xff000000n) | (v1 & 0xff00000000n)) >> 24n) |
+    (((v0 & 0xff0000000000n) | (v1 & 0xff000000000000n)) >> 16n) |
+    (v0 & 0xff0000n) |
+    ((v0 & 0xff00n) << 32n) |
+    ((v1 & 0xff00000000000000n) >> 8n) |
+    ((v0 << 56n) & M64)
+  );
+}
+
+function zipperMerge1(v1, v0) {
+  return (
+    (((v1 & 0xff000000n) | (v0 & 0xff00000000n)) >> 24n) |
+    (v1 & 0xff0000n) |
+    ((v1 & 0xff0000000000n) >> 16n) |
+    ((v1 & 0xff00n) << 24n) |
+    ((v0 & 0xff000000000000n) >> 8n) |
+    ((v1 & 0xffn) << 48n) |
+    (v0 & 0xff00000000000000n)
+  );
+}
+
+function hhUpdate(s, a) {
+  const { v0, v1, mul0, mul1 } = s;
+  for (let i = 0; i < 4; i += 1) v1[i] = (v1[i] + mul0[i] + a[i]) & M64;
+  for (let i = 0; i < 4; i += 1) {
+    mul0[i] ^= (v1[i] & M32) * (v0[i] >> 32n);
+    v0[i] = (v0[i] + mul1[i]) & M64;
+    mul1[i] ^= (v0[i] & M32) * (v1[i] >> 32n);
+  }
+  v0[0] = (v0[0] + zipperMerge0(v1[1], v1[0])) & M64;
+  v0[1] = (v0[1] + zipperMerge1(v1[1], v1[0])) & M64;
+  v0[2] = (v0[2] + zipperMerge0(v1[3], v1[2])) & M64;
+  v0[3] = (v0[3] + zipperMerge1(v1[3], v1[2])) & M64;
+  v1[0] = (v1[0] + zipperMerge0(v0[1], v0[0])) & M64;
+  v1[1] = (v1[1] + zipperMerge1(v0[1], v0[0])) & M64;
+  v1[2] = (v1[2] + zipperMerge0(v0[3], v0[2])) & M64;
+  v1[3] = (v1[3] + zipperMerge1(v0[3], v0[2])) & M64;
+}
+
+function hhPacket(s, bytes, pos) {
+  const view = new DataView(bytes.buffer, bytes.byteOffset + pos, 32);
+  hhUpdate(s, [0, 8, 16, 24].map((off) => view.getBigUint64(off, true)));
+}
+
+function hhRemainder(s, bytes, pos, size) {
+  const sizeMod4 = size & 3;
+  const remainder = size & ~3;
+  const big = BigInt(size);
+  for (let i = 0; i < 4; i += 1) s.v0[i] = (s.v0[i] + ((big << 32n) + big)) & M64;
+  const rot = (half) => ((half << big) & M32) | (half >> (32n - big));
+  for (let i = 0; i < 4; i += 1) {
+    s.v1[i] = rot(s.v1[i] & M32) | (rot(s.v1[i] >> 32n) << 32n);
+  }
+  const packet = new Uint8Array(32);
+  packet.set(bytes.subarray(pos, pos + remainder));
+  if (size & 16) {
+    for (let i = 0; i < 4; i += 1) packet[28 + i] = bytes[pos + remainder + i + sizeMod4 - 4];
+  } else if (sizeMod4 !== 0) {
+    packet[16] = bytes[pos + remainder];
+    packet[17] = bytes[pos + remainder + (sizeMod4 >> 1)];
+    packet[18] = bytes[pos + remainder + sizeMod4 - 1];
+  }
+  hhPacket(s, packet, 0);
+}
+
+/**
+ * HighwayHash-128 (google/highwayhash, frozen reference algorithm) of `data` under a 256-bit key.
+ *
+ * @param {Uint8Array | string} data UTF-8 encoded when a string
+ * @param {ReadonlyArray<bigint>} [key] four 64-bit words; defaults to the HighwayFingerprint128 key
+ * @returns {[bigint, bigint]} the two 64-bit result words
+ */
+export function highwayHash128(data, key = HIGHWAY_FINGERPRINT128_KEY) {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const k = key.map((w) => BigInt.asUintN(64, BigInt(w)));
+  const s = {
+    mul0: [...HH_INIT_MUL0],
+    mul1: [...HH_INIT_MUL1],
+    v0: k.map((w, i) => HH_INIT_MUL0[i] ^ w),
+    v1: k.map((w, i) => HH_INIT_MUL1[i] ^ rotate64By32(w)),
+  };
+  let pos = 0;
+  for (; pos + 32 <= bytes.length; pos += 32) hhPacket(s, bytes, pos);
+  if (bytes.length & 31) hhRemainder(s, bytes, pos, bytes.length & 31);
+  for (let round = 0; round < 6; round += 1) {
+    const { v0 } = s;
+    hhUpdate(s, [rotate64By32(v0[2]), rotate64By32(v0[3]), rotate64By32(v0[0]), rotate64By32(v0[1])]);
+  }
+  return [
+    (s.v0[0] + s.mul0[0] + s.v1[2] + s.mul1[2]) & M64,
+    (s.v0[1] + s.mul0[1] + s.v1[3] + s.mul1[3]) & M64,
+  ];
+}
+
+/**
+ * HighwayFingerprint128 digest as 32 lowercase hex characters (both words big-endian, in order,
+ * matching Guava's `HashCode` rendering).
+ *
+ * @param {Uint8Array | string} data
+ * @returns {string}
+ */
+export function highwayFingerprint128Hex(data) {
+  return highwayHash128(data)
+    .map((w) => w.toString(16).padStart(16, "0"))
+    .join("");
+}
+
+const CONTENT_HASH_LIST_KEYS = new Set(["tags", "sources", "verified", "parameters"]);
+
+function canonicalJson(value) {
+  if (value === null || value === undefined) return "null";
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : String(value);
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "string" || typeof value === "boolean") return JSON.stringify(value);
+  if (value instanceof Date) return JSON.stringify(value.toISOString());
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (typeof value === "object") {
+    const keys = Object.keys(value).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(String(value));
+}
+
+/**
+ * Canonical ContentHash input of one concept: the parsed frontmatter without `generated` (OKF
+ * §11.2 blank keys dropped, single items of list fields promoted to 1-item lists), encoded as
+ * sorted-key JSON, then a newline and the body with LF line endings and no leading or trailing
+ * blank lines. Frontmatter that does not parse hashes as the raw LF-normalized text.
+ *
+ * @param {string} markdown
+ * @returns {string}
+ */
+export function canonicalConceptContent(markdown) {
+  const text = String(markdown ?? "").replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  const { state, meta, body } = splitOkfFrontmatter(text);
+  if (state !== "ok" && state !== "absent") return text;
+  /** @type {Record<string, unknown>} */
+  const facts = {};
+  for (const [key, value] of Object.entries(meta)) {
+    if (key === "generated" || isOkfBlank(value)) continue;
+    facts[key] = CONTENT_HASH_LIST_KEYS.has(key) ? asOkfList(value) : value;
+  }
+  const cleanBody = body.replace(/^(?:[ \t]*\n)+/, "").replace(/\s+$/, "");
+  return `${canonicalJson(facts)}\n${cleanBody}`;
+}
+
+/**
+ * OKF ContentHash of one concept document: HighwayFingerprint128 over
+ * {@link canonicalConceptContent}. YAML layout, quoting, key order, and `generated` do not
+ * affect it; any factual frontmatter or body change does.
+ *
+ * @param {string} markdown
+ * @returns {string} 32 hex characters
+ */
+export function computeConceptContentHash(markdown) {
+  return highwayFingerprint128Hex(canonicalConceptContent(markdown));
+}
+
+/**
+ * OKF ContentHash of a whole bundle: HighwayFingerprint128 over `<rel path>\t<concept hash>\n`
+ * lines for every Markdown file in the bundle (OKF §3.2 walk), sorted by path.
+ *
+ * @param {string} bundleDir
+ * @returns {string} 32 hex characters
+ */
+export function computeBundleContentHash(bundleDir) {
+  const root = realpathOrResolve(bundleDir);
+  if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
+    throw new Error(`${bundleDir} is not a directory`);
+  }
+  const lines = walkBundleMarkdown(root).map(
+    (filePath) => `${toBundleRel(root, filePath)}\t${computeConceptContentHash(fs.readFileSync(filePath, "utf8"))}\n`,
+  );
+  return highwayFingerprint128Hex(lines.join(""));
+}
+
+const REPO_URI_RE = /^repo:(.+)$/;
+const REPO_LINE_SUFFIX_RE = /:(\d+)(?:-(\d+))?$/;
+
+/**
+ * Parse a workspace source reference `repo:<path>[::Symbol | :start[-end]][#fragment]`. Under
+ * OKF v0.3 §6 bare paths resolve inside the bundle, so workspace files use the `repo:` scheme.
+ *
+ * @param {unknown} ref
+ * @returns {{ path: string, symbol: string | null, lineStart: number | null, lineEnd: number | null } | null}
+ */
+export function parseRepoUri(ref) {
+  const m = REPO_URI_RE.exec(String(ref ?? "").trim());
+  if (!m) return null;
+  let rest = m[1].split("#")[0];
+  let symbol = null;
+  const symIdx = rest.indexOf("::");
+  if (symIdx >= 0) {
+    symbol = rest.slice(symIdx + 2).trim() || null;
+    rest = rest.slice(0, symIdx);
+  }
+  let lineStart = null;
+  let lineEnd = null;
+  const lm = REPO_LINE_SUFFIX_RE.exec(rest);
+  if (lm) {
+    lineStart = Number(lm[1]);
+    lineEnd = lm[2] ? Number(lm[2]) : lineStart;
+    rest = rest.slice(0, lm.index);
+  }
+  const clean = rest.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
+  if (!clean) return null;
+  return { path: clean, symbol, lineStart, lineEnd };
+}
+
+/**
+ * Resolve a `repo:` reference against `workspaceRoot`, confining it (after symlinks) to the
+ * workspace. Returns `null` when `ref` is not a `repo:` URI.
+ *
+ * @param {string} workspaceRoot
+ * @param {unknown} ref
+ * @returns {null | { path: string, symbol: string | null, lineStart: number | null, lineEnd: number | null, absPath: string | null, exists: boolean, contained: boolean }}
+ */
+export function resolveRepoUri(workspaceRoot, ref) {
+  const parsed = parseRepoUri(ref);
+  if (!parsed) return null;
+  const wsReal = realpathOrResolve(workspaceRoot);
+  const candidate = path.resolve(wsReal, parsed.path);
+  const contained = isInsideRoot(wsReal, candidate) && isInsideRoot(wsReal, realpathOrResolve(candidate));
+  const exists = contained && fs.existsSync(candidate);
+  return { ...parsed, absPath: contained ? candidate : null, exists, contained };
 }
 
 // Re-export stringifyYaml so callers don't need separate yaml bundle imports.

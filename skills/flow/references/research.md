@@ -85,7 +85,7 @@ verified:
     at: 2026-11-01T00:00:00Z
 sources:
   - id: primary-1
-    resource: src/module.py::SymbolName
+    resource: repo:src/module.py::SymbolName
     title: Primary source implementation
 ---
 ```

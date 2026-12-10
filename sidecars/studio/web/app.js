@@ -89,7 +89,7 @@
       }
       const targetRel =
         event.data.relPath ||
-        (event.data.flowId ? `.agents/bundles/specs/${event.data.flowId}/spec.md` : null);
+        (event.data.flowId ? `${state.snapshot?.bundleRoot || ".agents/bundles"}/specs/${event.data.flowId}/spec.md` : null);
       if (targetRel) {
         state.tab = event.data.tab || "review";
         state.specSubView = event.data.subView || "document";
@@ -1335,7 +1335,7 @@
             "p",
             { className: "card-desc" },
             snap.bundleInitialized
-              ? "No specifications exist yet in .agents/bundles/specs/. Draft a Feature Spec or Master PRD to get started."
+              ? `No specifications exist yet in ${snap.bundleRoot || ".agents/bundles"}/specs/. Draft a Feature Spec or Master PRD to get started.`
               : "Initialize OKF v0.3 bundles with flow-setup or scaffold your first specification directly."
           ),
           el(

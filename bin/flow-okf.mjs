@@ -121,10 +121,34 @@ export function okfFlagSchema(positionals) {
   return OKF_SCHEMAS.get(positionals[0]) || OKF_ANY_ACTION;
 }
 
+function configuredBundleRoot(base) {
+  for (const agentsDir of [".agents", "_agents"]) {
+    try {
+      const setup = JSON.parse(fs.readFileSync(path.join(base, agentsDir, "setup-state.json"), "utf8"));
+      const rel = String(setup?.bundle_root || "").trim().replace(/^\/+|\/+$/g, "");
+      if (rel && !path.isAbsolute(rel) && !rel.split(/[/\\]/).includes("..")) return rel;
+    } catch {
+      // Missing or unreadable setup state: fall back to the conventional roots.
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the bundle a command targets: a workspace's configured `bundle_root`
+ * (`.agents/setup-state.json`), then `.agents/bundles`, then `_agents/bundles`, else the path itself.
+ *
+ * @param {string | undefined | null} rawTarget
+ * @param {string} [cwd]
+ */
 export function resolveTargetBundleDir(rawTarget, cwd = process.cwd()) {
   const base = rawTarget ? path.resolve(cwd, String(rawTarget)) : path.resolve(cwd);
-  const nestedBundle = path.join(base, ".agents", "bundles");
-  if (fs.existsSync(nestedBundle)) return nestedBundle;
+  const configured = configuredBundleRoot(base);
+  for (const rel of [configured, ".agents/bundles", "_agents/bundles"]) {
+    if (!rel) continue;
+    const candidate = path.join(base, rel);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) return candidate;
+  }
   return base;
 }
 

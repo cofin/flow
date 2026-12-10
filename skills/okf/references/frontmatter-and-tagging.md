@@ -137,7 +137,7 @@ verified:
     commit: 4f91c2a
 sources:
   - id: auth-entry
-    resource: src/auth/middleware.py::AuthMiddleware
+    resource: repo:src/auth/middleware.py::AuthMiddleware
     title: Request authentication middleware seam
 tags: [feature, auth, security]
 ---
@@ -179,7 +179,7 @@ updated_at: 2026-11-06T00:00:00Z
 commit: null
 sources:
   - id: token-mod
-    resource: src/auth/tokens.py::TokenSigner
+    resource: repo:src/auth/tokens.py::TokenSigner
     title: JWT token signer module
 tags: [feature, auth, tdd]
 ---

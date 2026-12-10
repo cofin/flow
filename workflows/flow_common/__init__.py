@@ -697,6 +697,20 @@ def _strip_read_file_framing(raw_text: str) -> str:
     return f"{joined}\n" if raw_text.endswith("\n") and joined else joined
 
 
+def source_ref_path(ref: str) -> str:
+    """Return the workspace-relative path of a source reference.
+
+    Accepts ``repo:<path>`` (OKF v0.3 workspace URI) or a bare path, with an optional
+    ``::Symbol``, ``:start-end`` line range, or ``#anchor`` suffix, and drops a leading ``./``.
+    """
+    clean = str(ref).strip().split("::", 1)[0].split("#", 1)[0].strip()
+    clean = clean.removeprefix("repo:")
+    clean = re.sub(r":\d+(?:-\d+)?$", "", clean)
+    while clean.startswith("./"):
+        clean = clean[2:]
+    return clean
+
+
 def prefetch_seeds(
     paths: list[str],
     call_tool_fn: Callable[[str, dict[str, Any]], Any],
@@ -710,9 +724,10 @@ def prefetch_seeds(
     digests: list[dict[str, str]] = []
     for raw_path in paths[:max_files]:
         raw_str = str(raw_path).strip()
-        if not raw_str:
+        rel_path = source_ref_path(raw_str)
+        if not rel_path:
             continue
-        target = Path(raw_str)
+        target = Path(rel_path)
         if ws_root is not None:
             cand = target if target.is_absolute() else ws_root / target
             try:
@@ -1107,7 +1122,7 @@ class WorkerPool:
         paths: set[str] = set()
         for key in ("files", "tests", "lock_scopes"):
             for entry in task_group.get(key) or []:
-                norm = str(entry).strip().lstrip("./")
+                norm = source_ref_path(str(entry))
                 if norm:
                     paths.add(norm)
         for task in task_group.get("tasks") or []:
@@ -1115,7 +1130,7 @@ class WorkerPool:
                 continue
             for key in ("files", "tests", "lock_scopes"):
                 for entry in task.get(key) or []:
-                    norm = str(entry).strip().lstrip("./")
+                    norm = source_ref_path(str(entry))
                     if norm:
                         paths.add(norm)
         return paths
