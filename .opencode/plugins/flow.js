@@ -1,9 +1,15 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const INSTALL_HINT = "opencode plugin add github:cofin/flow";
+const PLUGIN_SPEC = "github:cofin/flow";
+const INSTALL_HINT = `opencode plugin add ${PLUGIN_SPEC}`;
+const UPGRADE_HINT = `opencode plugin remove ${PLUGIN_SPEC} && rm -rf ~/.cache/opencode/npm/git-flow-* && ${INSTALL_HINT}`;
+const LATEST_RELEASE_URL = "https://api.github.com/repos/cofin/flow/releases/latest";
+const UPDATE_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
+const LOADED_COPIES = Symbol.for("flow.opencode.loadedCopies");
 const STUDIO_ROOT = path.join(PLUGIN_ROOT, "sidecars", "studio");
 
 async function loadOptionalStudioModule(relPath) {
@@ -71,6 +77,171 @@ const AdaptiveModelRouter = _routeMod?.AdaptiveModelRouter || null;
 const TaskPlanner = _plannerMod?.TaskPlanner || null;
 
 /**
+ * Version of the Flow package at `root`, or null.
+ *
+ * @param {string} root
+ * @returns {string | null}
+ */
+function readPackageVersion(root) {
+  try {
+    const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+    return version ? String(version) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `-1`, `0`, or `1` comparing dotted numeric versions (`0.39.0` < `0.40.0`).
+ *
+ * @param {string} a
+ * @param {string} b
+ */
+function compareVersions(a, b) {
+  const pa = String(a).replace(/^v/, "").split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b).replace(/^v/, "").split(/[.+-]/).map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff < 0 ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Parse JSON with `//` and block comments, keeping comment markers inside strings.
+ *
+ * @param {string} text
+ */
+function parseJsonc(text) {
+  let out = "";
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      out += ch;
+      if (ch === "\\") out += text[++i] ?? "";
+      else if (ch === '"') inString = false;
+    } else if (ch === '"') {
+      inString = true;
+      out += ch;
+    } else if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1;
+      out += "\n";
+    } else if (ch === "/" && text[i + 1] === "*") {
+      i = text.indexOf("*/", i + 2);
+      if (i === -1) break;
+      i += 1;
+    } else {
+      out += ch;
+    }
+  }
+  return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
+}
+
+/** True for plugin specifiers that load Flow (`github:cofin/flow`, `flow@git+https://github.com/cofin/flow.git`, ...). */
+function isFlowSpecifier(spec) {
+  const s = String(spec || "").trim();
+  return /(^|[/:])cofin\/flow(\.git)?([#@].*)?$/i.test(s) || /^flow@/i.test(s);
+}
+
+/**
+ * Every place OpenCode would load Flow from: `plugin`/`plugins` entries in the global and workspace
+ * configs, plus `flow` entries under the global `plugins/` directory and a `~/.config/opencode/flow` link.
+ *
+ * @param {{ workspaceDir?: string, env?: NodeJS.ProcessEnv, homeDir?: string }} [options]
+ * @returns {string[]}
+ */
+function findFlowRegistrations({ workspaceDir = process.cwd(), env = process.env, homeDir = os.homedir() } = {}) {
+  const configDir = path.join(env.XDG_CONFIG_HOME || path.join(homeDir, ".config"), "opencode");
+  const configFiles = [
+    ...["opencode.json", "opencode.jsonc", "config.json"].map((name) => path.join(configDir, name)),
+    ...["opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc"].map((name) =>
+      path.join(workspaceDir, name)
+    ),
+  ];
+  const found = [];
+  for (const file of [...new Set(configFiles)]) {
+    let cfg;
+    try {
+      cfg = parseJsonc(fs.readFileSync(file, "utf8"));
+    } catch {
+      continue;
+    }
+    for (const key of ["plugin", "plugins"]) {
+      for (const entry of Array.isArray(cfg?.[key]) ? cfg[key] : []) {
+        const spec = Array.isArray(entry) ? entry[0] : entry;
+        if (isFlowSpecifier(spec)) found.push(`${file} ${key}: ${spec}`);
+      }
+    }
+  }
+  const pluginsDir = path.join(configDir, "plugins");
+  try {
+    for (const name of fs.readdirSync(pluginsDir).sort()) {
+      if (/^flow(\.m?js)?$/i.test(name)) found.push(path.join(pluginsDir, name));
+    }
+  } catch {
+    // No global plugins directory.
+  }
+  if (fs.existsSync(path.join(configDir, "flow"))) found.push(path.join(configDir, "flow"));
+  return found;
+}
+
+/**
+ * Latest published Flow release version, cached for a day under the user cache directory.
+ * Returns null when the check is disabled (`FLOW_UPDATE_CHECK=0`) or GitHub is unreachable.
+ *
+ * @param {{ env?: NodeJS.ProcessEnv, homeDir?: string, fetchImpl?: typeof fetch, now?: number }} [options]
+ * @returns {Promise<string | null>}
+ */
+async function fetchLatestRelease({ env = process.env, homeDir = os.homedir(), fetchImpl = globalThis.fetch, now = Date.now() } = {}) {
+  if (env.FLOW_UPDATE_CHECK === "0" || typeof fetchImpl !== "function") return null;
+  const cacheFile = path.join(env.XDG_CACHE_HOME || path.join(homeDir, ".cache"), "flow", "latest-release.json");
+  try {
+    const cached = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
+    if (cached?.version && now - Number(cached.checked_at || 0) < UPDATE_CHECK_TTL_MS) return String(cached.version);
+  } catch {
+    // No usable cache entry.
+  }
+  try {
+    const res = await fetchImpl(LATEST_RELEASE_URL, {
+      headers: { accept: "application/vnd.github+json", "user-agent": "flow-opencode-plugin" },
+      signal: AbortSignal.timeout(3000),
+    });
+    if (!res.ok) return null;
+    const version = String((await res.json())?.tag_name || "").replace(/^v/, "");
+    if (!version) return null;
+    fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
+    fs.writeFileSync(cacheFile, JSON.stringify({ version, checked_at: now }));
+    return version;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Upgrade and duplicate-registration notices for this Flow copy.
+ *
+ * @param {{ version: string | null, latest: string | null, registrations: string[], otherCopies: { root: string, version: string | null }[] }} state
+ * @returns {string[]}
+ */
+function buildInstallNotices({ version, latest, registrations, otherCopies }) {
+  const notices = [];
+  if (otherCopies.length > 0) {
+    const copies = otherCopies.map((c) => `${c.root} (${c.version || "unknown"})`).join(", ");
+    notices.push(
+      `Flow is loaded more than once: ${PLUGIN_ROOT} (${version || "unknown"}) and ${copies}. Keep one registration (${PLUGIN_SPEC}).`
+    );
+  }
+  if (registrations.length > 1) {
+    notices.push(`Flow is registered ${registrations.length} times: ${registrations.join("; ")}. Keep only "${PLUGIN_SPEC}".`);
+  }
+  if (version && latest && compareVersions(version, latest) < 0) {
+    notices.push(`Flow ${version} is behind the latest release ${latest}. Upgrade: ${UPGRADE_HINT}`);
+  }
+  return notices;
+}
+
+/**
  * Load Flow skills from `<plugin root>/skills/<name>/SKILL.md` as OpenCode V2 `Skill.Info` records.
  *
  * @param {string} [pluginRoot]
@@ -133,21 +304,22 @@ function loadSubagents(pluginRoot = PLUGIN_ROOT) {
 }
 
 /**
- * Build concise OKF v0.2 bundle summary and active task digest for the OpenCode session context hook.
+ * Build concise OKF bundle summary and active task digest for the OpenCode session context hook.
  *
  * @param {string} workspaceDir
+ * @param {string[]} [notices] install notices appended to the summary
  * @returns {string}
  */
-function readBundleSummary(workspaceDir) {
+function readBundleSummary(workspaceDir, notices = []) {
   const baseMsg =
     "Flow Spec-Driven Development is active. Resolve the bundle root from .agents/setup-state.json (default .agents/bundles/), read its index.md and applicable nested knowledge chapters, and follow skills/flow/references/state.md for direct Markdown + Git continuity.";
-  if (!workspaceDir) return baseMsg;
+  if (!workspaceDir) return [baseMsg, ...notices].join(" ");
 
   const wt = resolveWorktreeContext(workspaceDir);
   const effectiveRoot = wt.effectiveAgentsRoot;
   const agentsDir = path.join(effectiveRoot, ".agents");
   if (!fs.existsSync(agentsDir)) {
-    return "Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).";
+    return ["Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).", ...notices].join(" ");
   }
 
   const bundleRel = wt.bundleRel || ".agents/bundles";
@@ -262,6 +434,7 @@ function readBundleSummary(workspaceDir) {
   }
   if (pendingSync.length > 0) parts.push(`Pending chapter review/Markdown sync: ${pendingSync.join(", ")}.`);
   parts.push("Flow Studio UI: npx --yes --package github:cofin/flow flow-studio.");
+  parts.push(...notices);
   return parts.join(" ");
 }
 
@@ -272,6 +445,26 @@ const flowPlugin = {
   id: "flow",
   async setup(ctx) {
     const workspaceDir = ctx.location?.directory ?? process.cwd();
+    const version = readPackageVersion(PLUGIN_ROOT);
+    const loaded = (globalThis[LOADED_COPIES] ??= []);
+    const otherCopies = loaded.filter((c) => c.root !== PLUGIN_ROOT);
+    loaded.push({ root: PLUGIN_ROOT, version });
+    const notices = buildInstallNotices({
+      version,
+      latest: null,
+      registrations: findFlowRegistrations({ workspaceDir }),
+      otherCopies,
+    });
+    for (const notice of notices) console.warn(`[flow] ${notice}`);
+    if (otherCopies.length > 0) return;
+    fetchLatestRelease()
+      .then((latest) => {
+        const behind = buildInstallNotices({ version, latest, registrations: [], otherCopies: [] });
+        notices.push(...behind);
+        for (const notice of behind) console.warn(`[flow] ${notice}`);
+      })
+      .catch(() => {});
+
     const skills = loadSkills();
     const agents = loadSubagents();
 
@@ -350,10 +543,20 @@ const flowPlugin = {
     }
 
     await ctx.session.hook("context", (event) => {
-      event.system.push({ type: "text", text: readBundleSummary(workspaceDir) });
+      event.system.push({ type: "text", text: readBundleSummary(workspaceDir, notices) });
     });
   },
 };
 
-export { flowPlugin, loadSkills, loadSubagents, parseFrontmatter, readBundleSummary };
+export {
+  buildInstallNotices,
+  compareVersions,
+  fetchLatestRelease,
+  findFlowRegistrations,
+  flowPlugin,
+  loadSkills,
+  loadSubagents,
+  parseFrontmatter,
+  readBundleSummary,
+};
 export default flowPlugin;

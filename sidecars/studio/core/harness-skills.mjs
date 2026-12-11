@@ -112,6 +112,52 @@ export function normalizeHarnessId(harness) {
   return "generic";
 }
 
+/** Harness ids `--harness` accepts. */
+export const HARNESS_IDS = Object.freeze(["agy", "claude", "codex", "cursor", "opencode", "vscode", "generic"]);
+
+const isSet = (val) => val !== undefined && val !== null && String(val).trim() !== "";
+
+/**
+ * Environment variables each harness sets for its child processes, checked in order.
+ * Agent CLIs come before editor terminals so an agent running inside a VS Code or Cursor terminal resolves to the agent.
+ *
+ * @type {ReadonlyArray<[string, string, string?]>} `[harness, variable, required value]`
+ */
+const HARNESS_ENV_SIGNALS = Object.freeze([
+  ["codex", "CODEX_THREAD_ID"],
+  ["codex", "CODEX_CI"],
+  ["codex", "CODEX_SANDBOX"],
+  ["codex", "CODEX_SANDBOX_NETWORK_DISABLED"],
+  ["cursor", "CURSOR_AGENT"],
+  ["cursor", "CURSOR_VERSION"],
+  ["claude", "CLAUDECODE"],
+  ["claude", "CLAUDE_CODE_ENTRYPOINT"],
+  ["opencode", "OPENCODE"],
+  ["agy", "ANTIGRAVITY_CONVERSATION_ID"],
+  ["cursor", "CURSOR_TRACE_ID"],
+  ["vscode", "TERM_PROGRAM", "vscode"],
+]);
+
+/**
+ * Resolve the active harness: `explicit` (a `--harness` value), else `FLOW_HARNESS`, else the
+ * environment variables the harness sets for child processes, else `generic`.
+ *
+ * @param {{ explicit?: string | null, env?: NodeJS.ProcessEnv }} [options]
+ * @returns {{ harness: ReturnType<typeof normalizeHarnessId>, source: "flag" | "env" | "default", signal: string | null }}
+ */
+export function resolveHarnessId({ explicit = null, env = process.env } = {}) {
+  if (isSet(explicit)) return { harness: normalizeHarnessId(explicit), source: "flag", signal: null };
+  const vars = env || {};
+  if (isSet(vars.FLOW_HARNESS) && normalizeHarnessId(vars.FLOW_HARNESS) !== "generic") {
+    return { harness: normalizeHarnessId(vars.FLOW_HARNESS), source: "env", signal: "FLOW_HARNESS" };
+  }
+  for (const [harness, signal, value] of HARNESS_ENV_SIGNALS) {
+    const hit = value ? String(vars[signal] || "").toLowerCase() === value : isSet(vars[signal]);
+    if (hit) return { harness: normalizeHarnessId(harness), source: "env", signal };
+  }
+  return { harness: "generic", source: "default", signal: null };
+}
+
 /**
  * Return the explicit user/prompt trigger token for `skillName` on `harness`.
  *

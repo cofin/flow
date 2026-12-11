@@ -368,3 +368,161 @@ def test_flow_cli_models_inspect_route_and_materialize(tmp_path: Path) -> None:
     materialized = json.loads(mat_proc.stdout)
     assert "strong" in materialized["written"]
     assert Path(materialized["written"]["strong"]).is_file()
+
+
+HARNESS_SKILLS_MOD = (REPO_ROOT / "sidecars" / "studio" / "core" / "harness-skills.mjs").as_uri()
+FLOW_BIN = REPO_ROOT / "bin" / "flow.mjs"
+HARNESS_ENV_VARS = (
+    "FLOW_HARNESS",
+    "CODEX_THREAD_ID",
+    "CODEX_CI",
+    "CODEX_SANDBOX",
+    "CODEX_SANDBOX_NETWORK_DISABLED",
+    "CURSOR_AGENT",
+    "CURSOR_VERSION",
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "OPENCODE",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "CURSOR_TRACE_ID",
+    "TERM_PROGRAM",
+)
+
+
+def _harness_free_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k not in HARNESS_ENV_VARS}
+    env["FLOW_RUNTIME_DIR"] = str(tmp_path / "rt")
+    env.update(extra)
+    return env
+
+
+def _flow_proc(tmp_path: Path, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
+    assert NODE_BIN is not None
+    return subprocess.run(
+        [NODE_BIN, str(FLOW_BIN), *args, "--ws", str(tmp_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+@pytest.mark.parametrize(
+    ("explicit", "env", "expected"),
+    (
+        (None, {}, ("generic", "default")),
+        ("claude-code", {"CODEX_THREAD_ID": "t"}, ("claude", "flag")),
+        ("nonsense", {}, ("generic", "flag")),
+        (None, {"FLOW_HARNESS": "codex", "CLAUDECODE": "1"}, ("codex", "env")),
+        (None, {"CLAUDECODE": "1", "TERM_PROGRAM": "vscode"}, ("claude", "env")),
+        (None, {"CLAUDE_CODE_ENTRYPOINT": "cli"}, ("claude", "env")),
+        (None, {"CLAUDECODE": "1", "CODEX_THREAD_ID": "thread-1"}, ("codex", "env")),
+        (None, {"CODEX_SANDBOX": "seatbelt", "TERM_PROGRAM": "vscode"}, ("codex", "env")),
+        (None, {"CLAUDECODE": "1", "CURSOR_VERSION": "1.7"}, ("cursor", "env")),
+        (None, {"OPENCODE": "1", "CURSOR_TRACE_ID": "x", "TERM_PROGRAM": "vscode"}, ("opencode", "env")),
+        (None, {"ANTIGRAVITY_CONVERSATION_ID": "c1", "TERM_PROGRAM": "vscode"}, ("agy", "env")),
+        (None, {"CURSOR_TRACE_ID": "x", "TERM_PROGRAM": "vscode"}, ("cursor", "env")),
+        (None, {"TERM_PROGRAM": "vscode"}, ("vscode", "env")),
+        (None, {"CLAUDECODE": "", "TERM_PROGRAM": "iTerm.app"}, ("generic", "default")),
+    ),
+)
+def test_resolve_harness_id_prefers_flag_then_agent_env_then_editor_env(
+    explicit: str | None, env: dict[str, str], expected: tuple[str, str]
+) -> None:
+    """An agent CLI running in an editor terminal resolves to the agent; nothing set resolves to generic."""
+    js = (
+        f"import {{ resolveHarnessId }} from {json.dumps(HARNESS_SKILLS_MOD)};"
+        f"const r = resolveHarnessId({{ explicit: {json.dumps(explicit)}, env: {json.dumps(env)} }});"
+        "process.stdout.write(JSON.stringify(r) + '\\n');"
+    )
+    out = _run_node(js)
+    assert (out["harness"], out["source"]) == expected
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+def test_router_separates_empty_inventory_from_unusable_models() -> None:
+    """An empty inventory is not degraded; an inventory whose models are all unusable is."""
+    js = (
+        f"import {{ AdaptiveModelRouter }} from {json.dumps(ROUTING_MOD)};"
+        "const router = new AdaptiveModelRouter();"
+        "const empty = router.select([], { taskKind: 'planning' });"
+        "const unusable = [{ model: 'm', live_availability: 0, capability_index: 0.9 }];"
+        "const exhausted = router.select(unusable, { taskKind: 'planning' });"
+        "process.stdout.write(JSON.stringify({ empty, exhausted }) + '\\n');"
+    )
+    out = _run_node(js)
+    assert out["empty"]["degraded"] is False
+    assert out["empty"]["inventory_empty"] is True
+    assert out["empty"]["degraded_reason"] is None
+    assert out["exhausted"]["degraded"] is True
+    assert out["exhausted"]["inventory_empty"] is False
+    assert "quota" in out["exhausted"]["degraded_reason"]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+def test_flow_models_route_detects_harness_from_env_and_reports_empty_inventory(tmp_path: Path) -> None:
+    """Without --harness, the route uses the env-detected harness; no harness signal yields generic, not degraded."""
+    inv_file = tmp_path / "inv.json"
+    inv_file.write_text(
+        json.dumps([{"model": "opus-model", "vendor": "anthropic", "model_role": "strong", "reasoning": True}]),
+        encoding="utf-8",
+    )
+    claude_env = _harness_free_env(tmp_path, CLAUDECODE="1")
+    routed = json.loads(
+        _flow_proc(
+            tmp_path, claude_env, "models", "route", "--task-kind", "planning", "--models-file", str(inv_file), "--json"
+        ).stdout
+    )
+    assert (routed["harness"], routed["harness_source"]) == ("claude", "env")
+    assert routed["model"] == "opus-model"
+    assert routed["degraded"] is False
+    assert "override_hint" not in routed
+
+    bare = json.loads(
+        _flow_proc(tmp_path, _harness_free_env(tmp_path), "models", "route", "--task-kind", "planning", "--json").stdout
+    )
+    assert (bare["harness"], bare["harness_source"]) == ("generic", "default")
+    assert bare["degraded"] is False
+    assert bare["inventory_empty"] is True
+    assert bare["assumed_harness"] == "generic"
+    assert "--harness" in bare["override_hint"]
+
+    inspected = json.loads(
+        _flow_proc(tmp_path, _harness_free_env(tmp_path), "models", "inspect", "--harness", "agy", "--json").stdout
+    )
+    assert (inspected["harness"], inspected["harness_source"], inspected["candidate_count"]) == ("agy", "flag", 0)
+    assert "assumed_harness" not in inspected
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+@pytest.mark.parametrize(
+    ("args", "message"),
+    (
+        (
+            ("models", "route", "--harnes", "claude"),
+            "Unknown flag '--harnes' for 'flow models route'. Run 'flow models route --help'.",
+        ),
+        (("models", "route", "--harness", "cluade"), "Unknown harness 'cluade'"),
+        (("models", "materialize"), "pass --harness"),
+    ),
+)
+def test_flow_models_rejects_unknown_flags_harnesses_and_generic_materialize(
+    tmp_path: Path, args: tuple[str, ...], message: str
+) -> None:
+    proc = _flow_proc(tmp_path, _harness_free_env(tmp_path), *args)
+    assert proc.returncode == 1
+    assert message in proc.stderr
+    assert not (tmp_path / ".agents" / "agents").exists()
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node binary required")
+@pytest.mark.parametrize(
+    ("action", "args"), (("route", ()), ("inspect", ()), ("materialize", ()), ("plan", ("review",)))
+)
+def test_flow_model_commands_document_harness_flag(tmp_path: Path, action: str, args: tuple[str, ...]) -> None:
+    group = args[0] if args else "models"
+    proc = _flow_proc(tmp_path, _harness_free_env(tmp_path), group, action, "--help")
+    assert proc.returncode == 0
+    assert "--harness <h>" in proc.stdout

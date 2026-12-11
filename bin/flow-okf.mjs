@@ -50,13 +50,15 @@ export function mergeFlagSchemas(schemas) {
  * no argument (`--flag=false|0|no|off` turns one off). Value flags and unknown flags take `--flag=value`
  * or the next token unless it starts with `--`; a value flag without one is `""`, an unknown flag is
  * `true`. `-h` and `--help` set `help` only where they are not consumed as a value. `--` ends flags.
+ * `onUnknown(name, positionals)` runs for each flag outside the schema and may throw to reject it.
  * The non-enumerable `_at` lists each positional's index in `args`.
  *
  * @param {string[]} args
  * @param {(positionals: string[]) => { boolean: Set<string>, value: Set<string> }} schemaFor
+ * @param {{ onUnknown?: (name: string, positionals: string[]) => void }} [options]
  * @returns {Record<string, any> & { _: string[], _at: number[] }}
  */
-export function parseCliFlags(args, schemaFor) {
+export function parseCliFlags(args, schemaFor, { onUnknown } = {}) {
   /** @type {Record<string, any> & { _: string[], _at: number[] }} */
   const opts = Object.defineProperty({ _: [] }, "_at", { value: [], enumerable: false });
   for (let i = 0; i < args.length; i += 1) {
@@ -85,6 +87,7 @@ export function parseCliFlags(args, schemaFor) {
       opts[name] = inline === undefined || !FALSE_VALUES.has(inline.toLowerCase());
       continue;
     }
+    if (onUnknown && !schema.value.has(name)) onUnknown(name, opts._);
     if (inline !== undefined) {
       opts[name] = inline;
       continue;
@@ -223,7 +226,11 @@ export async function executeOkfCli(argv, ctx = {}) {
       defaultOffset: opts.offset ? String(opts.offset) : "Z",
       now: opts.now,
     });
-    const text = `${report.dry_run ? "[dry-run] " : ""}Migrated ${report.updated_files.length} file(s) in ${report.bundle} (errors: ${report.validation.errors}, warnings: ${report.validation.warnings}, lost trust I204: ${report.lost_trust_concepts.length}).`;
+    const repoRewrites = report.changes.filter((c) => c.action === "rewrote_workspace_path_to_repo_uri").length;
+    const text = [
+      `${report.dry_run ? "[dry-run] " : ""}Migrated ${report.updated_files.length} file(s) in ${report.bundle} (errors: ${report.validation.errors}, warnings: ${report.validation.warnings}, lost trust I204: ${report.lost_trust_concepts.length}, repo: rewrites: ${repoRewrites}, unresolved paths: ${report.unresolved_paths.length}).`,
+      ...report.unresolved_paths.map((u) => `unresolved: ${u.path} ${u.field} ${JSON.stringify(u.value)}`),
+    ].join("\n");
     return {
       data: report,
       text,

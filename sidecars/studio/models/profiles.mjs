@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { readTextSafe, writeTextAtomic } from "../core/fs-io.mjs";
+import { normalizeHarnessId, resolveHarnessId } from "../core/harness-skills.mjs";
 import { AdaptiveModelRouter } from "./routing.mjs";
 
 const ROLE_SPECS = Object.freeze([
@@ -73,11 +74,15 @@ export class HarnessProfileMaterializer {
   /**
    * @param {string} workspaceRoot
    * @param {any[]} candidates
-   * @param {{ outDir?: string | null, harness?: string, target?: "ide" | "copilot-cli" }} [options]
+   * @param {{ outDir?: string | null, harness?: string | null, target?: "ide" | "copilot-cli" }} [options]
+   *   `harness` defaults to the one resolved from the environment; `generic` is rejected.
    */
-  static materialize(workspaceRoot, candidates, { outDir = null, harness = "agy", target = "ide" } = {}) {
+  static materialize(workspaceRoot, candidates, { outDir = null, harness = null, target = "ide" } = {}) {
     const root = path.resolve(workspaceRoot);
-    const cleanHarness = String(harness || "agy").toLowerCase();
+    const cleanHarness = normalizeHarnessId(harness || resolveHarnessId().harness);
+    if (cleanHarness === "generic") {
+      throw new Error("Cannot write model profiles for an unknown harness; pass --harness <agy|claude|codex|cursor|opencode|vscode>.");
+    }
     const router = new AdaptiveModelRouter();
     ensureLocalProfileExcludes(root);
 
@@ -113,7 +118,7 @@ export class HarnessProfileMaterializer {
           `name = ${JSON.stringify(`flow-model-${spec.role}`)}\ndescription = ${JSON.stringify(spec.description)}\nmodel = ${JSON.stringify(modelName)}\n${effortLine}${roLine}developer_instructions = ${JSON.stringify(spec.instructions)}\n`,
         );
         written[spec.role] = file;
-      } else if (cleanHarness === "cursor" || cleanHarness === "cursor-agent") {
+      } else if (cleanHarness === "cursor") {
         const dir = outDir ? path.resolve(outDir) : path.join(root, ".cursor", "agents");
         const file = path.join(dir, `flow-model-${spec.role}.md`);
         writeTextAtomic(
@@ -121,7 +126,7 @@ export class HarnessProfileMaterializer {
           `---\nname: flow-model-${spec.role}\ndescription: ${spec.description}\nmodel: ${modelName}\nreadonly: ${spec.readonly ? "true" : "false"}\nis_background: false\n---\n\n${spec.instructions}\n`,
         );
         written[spec.role] = file;
-      } else if (cleanHarness === "vscode" || cleanHarness === "copilot") {
+      } else if (cleanHarness === "vscode") {
         const dir = outDir ? path.resolve(outDir) : path.join(root, ".github", "agents");
         const file = path.join(dir, `flow-model-${spec.role}.agent.md`);
         const chainModels = Array.from(new Set([modelName, ...(route.fallback_chain || []).map((f) => f.model)].filter(Boolean)));

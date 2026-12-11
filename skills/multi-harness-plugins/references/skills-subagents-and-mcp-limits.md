@@ -34,6 +34,7 @@ Author skills, subagents, local `.agents/` directories, and MCP configurations f
 - **Cursor**: Loads `.cursor/agents/*.md` plus compatibility `.claude/agents/*.md` and `.codex/agents/`.
 - **Claude Code & VS Code**: Load `.claude/agents/*.md` (and `.github/agents/*.agent.md` in VS Code).
 - **OpenCode V2**: Loads `.opencode/agents/*.md` or registers `.agents/agents/*.md` dynamically via `ctx.agent.transform` inside `.opencode/plugins/<name>.js`.
+- **Mirroring**: `flow agents sync` writes generated pointer subagents for every `.agents/agents/*.md` into `.claude/agents/`, `.codex/agents/`, `.cursor/agents/`, and `.github/agents/` (skipped when `.claude/agents/` covers VS Code), and keeps them out of Git through `info/exclude`.
 
 ### 3. Project-Local Rules & Instructions (`AGENTS.md` & `.agents/rules/`)
 

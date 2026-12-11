@@ -13,6 +13,7 @@ Flow is a multi-harness Spec-Driven Development plugin for **Google Antigravity*
 
 - **Plugin Root Hygiene**: Keep the root free of `AGENTS.md` and `CLAUDE.md` so `make lint` and plugin validation pass. Place contributor instructions in `CONTRIBUTING.md` and workspace-scoped Antigravity rules in `.agents/rules/`.
 - **Quality Checks**: Run `make check` locally before committing or opening a pull request.
+- **Releases**: Bump the version in every manifest together. When the bump merges to `main`, the `Release` workflow waits for approval in the `release` environment, then tags `v<version>` and publishes the GitHub release with `flow-studio-<version>.vsix` and its `.sha256`.
 
 ## Discipline
 

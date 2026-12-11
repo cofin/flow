@@ -57,6 +57,11 @@ export const OKF_KNOWN_KEYS = new Set([
 
 const OPEN_SPEC_STATES = new Set(["draft", "planned", "active", "in_progress", "pending", "paused", "blocked"]);
 
+/** Reserved Markdown file names that carry no frontmatter and are never concepts. */
+export const FRONTMATTER_FREE_NAMES = new Set(["index.md", "log.md", "learnings.md", "planner-notes.md"]);
+const PLANNER_NOTES_HEADINGS = Object.freeze(["Files Written", "Task Summaries", "Root Spec Issues", "Open Questions"]);
+const LEGACY_FLOW_ACTOR_RE = /^flow-[A-Za-z0-9][A-Za-z0-9_-]*$/;
+
 /**
  * OKF v0.3 §11.2: `null`, `""`, and `[]` mean an absent key.
  *
@@ -396,6 +401,71 @@ export function resolveOkfPath(bundleRoot, sourceFile, target, { field = false, 
   return { kind: "missing", resolvedPath: null };
 }
 
+/**
+ * Split a path field value into its path and its `#fragment`, `:start[-end]`, or `::Symbol` tail.
+ *
+ * @param {string} value
+ * @returns {{ head: string, tail: string }}
+ */
+function splitPathTail(value) {
+  const symIdx = value.indexOf("::");
+  let head = symIdx >= 0 ? value.slice(0, symIdx) : value;
+  const hashIdx = head.indexOf("#");
+  if (hashIdx >= 0) head = head.slice(0, hashIdx);
+  const lm = REPO_LINE_SUFFIX_RE.exec(head);
+  if (lm) head = head.slice(0, lm.index);
+  return { head, tail: value.slice(head.length) };
+}
+
+/**
+ * Find the `repo:` URI for a path field value that misses the bundle but names a workspace file:
+ * a bare path that exists from the workspace root (`bare`), or a relative path that leaves the
+ * bundle and lands on a workspace file (`escape`). The `::Symbol` or `:start-end` tail is kept.
+ *
+ * @param {string} bundleRoot
+ * @param {string | null} workspaceRoot
+ * @param {string} sourceFile
+ * @param {unknown} value
+ * @returns {{ kind: "bare" | "escape", ref: string } | null}
+ */
+function workspaceRepoRef(bundleRoot, workspaceRoot, sourceFile, value) {
+  if (!workspaceRoot || typeof value !== "string" || !value || value.startsWith("/") || /^repo:/.test(value)) {
+    return null;
+  }
+  const { head, tail } = splitPathTail(value);
+  const clean = head.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
+  if (!clean || /\s/.test(clean)) return null;
+  const rootReal = realpathOrResolve(bundleRoot);
+  const wsReal = realpathOrResolve(workspaceRoot);
+  const fromFile = path.resolve(path.dirname(realpathOrResolve(sourceFile)), clean);
+  const kind = isInsideRoot(rootReal, fromFile) ? "bare" : "escape";
+  const target = kind === "bare" ? path.resolve(wsReal, clean) : fromFile;
+  if (isInsideRoot(rootReal, target)) return null;
+  const rel = path.relative(wsReal, target).split(path.sep).join("/");
+  const hit = resolveRepoUri(wsReal, `repo:${rel}`);
+  return hit?.exists ? { kind, ref: `repo:${rel}${tail}` } : null;
+}
+
+/**
+ * Infer the workspace that holds a bundle: the nearest ancestor whose discovered bundle
+ * ({@link findWorkspaceBundleRoot}) is this bundle, else the nearest ancestor with `.git`.
+ *
+ * @param {string} bundleRoot
+ * @returns {string | null}
+ */
+export function inferWorkspaceRoot(bundleRoot) {
+  const bundleReal = realpathOrResolve(bundleRoot);
+  let dir = path.dirname(bundleReal);
+  while (true) {
+    const found = findWorkspaceBundleRoot(dir);
+    if (found && realpathOrResolve(found) === bundleReal) return dir;
+    if (fs.existsSync(path.join(dir, ".git"))) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
 const FENCE_OPEN_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const FENCE_CLOSE_RE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 
@@ -528,18 +598,20 @@ function parseNowOption(now) {
 }
 
 /**
- * Validate an OKF v0.3 bundle directory for conformance (`E002`–`E007`), field shape (`W101`–`W127`),
- * informational freshness/trust (`I201`–`I205`), and Flow Spec vs. Knowledge trust boundaries.
+ * Validate an OKF v0.3 bundle directory for conformance (`E002`–`E007`), field shape (`W101`–`W128`),
+ * informational freshness/trust/paths (`I201`–`I206`), and Flow Spec vs. Knowledge trust boundaries.
+ * `workspaceRoot` defaults to {@link inferWorkspaceRoot}.
  *
  * @param {string} bundleDir
- * @param {{ now?: string | number | Date, strict?: boolean }} [options]
+ * @param {{ now?: string | number | Date, strict?: boolean, workspaceRoot?: string | null }} [options]
  */
-export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
+export function validateOkfBundle(bundleDir, { now, strict = false, workspaceRoot } = {}) {
   const root = fs.existsSync(bundleDir) ? fs.realpathSync(bundleDir) : path.resolve(bundleDir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     throw new Error(`${bundleDir} is not a directory`);
   }
   const { ms: nowMs } = parseNowOption(now);
+  const wsRoot = workspaceRoot === undefined ? inferWorkspaceRoot(root) : workspaceRoot;
 
   /** @type {Array<{ path: string, line: number | null, level: "error" | "warning" | "info", code: string, message: string }>} */
   const findings = [];
@@ -604,11 +676,21 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
     return ms;
   };
 
-  const checkPathField = (filePath, field, value) => {
+  const checkPathField = (filePath, field, value, { workspace = false } = {}) => {
     if (typeof value !== "string") return;
     const { kind } = resolveOkfPath(root, filePath, value, { field: true, rootFallback });
+    const hint = workspace && (kind === "missing" || kind === "external") ? workspaceRepoRef(root, wsRoot, filePath, value) : null;
     if (kind === "missing") {
-      add(filePath, 1, "warning", "W116", `${field} ${JSON.stringify(value)} does not resolve to a file in the bundle (section 6.2)`);
+      const suggest = hint ? `; it names a workspace file, so write it as ${hint.ref}` : "";
+      add(filePath, 1, "warning", "W116", `${field} ${JSON.stringify(value)} does not resolve to a file in the bundle (section 6.2)${suggest}`);
+    } else if (hint) {
+      add(
+        filePath,
+        1,
+        "info",
+        "I206",
+        `${field} ${JSON.stringify(value)} names a workspace file outside the bundle, so no check follows it; write it as ${hint.ref} (section 6)`,
+      );
     } else if (kind === "fallback") {
       add(
         filePath,
@@ -698,7 +780,19 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
 
     const { state, meta, body, bodyLine } = checkFrontmatter(filePath, text);
     if (state === "absent") {
-      add(filePath, 1, "warning", "W120", "not a concept: the file has no frontmatter (section 3.2)");
+      if (baseName === "planner-notes.md") {
+        const headings = new Set();
+        for (const [, line] of proseLines(text)) {
+          const m = line.match(HEADING_RE);
+          if (m && m[1].length === 2) headings.add(m[2].trim());
+        }
+        const missing = PLANNER_NOTES_HEADINGS.filter((h) => !headings.has(h));
+        if (missing.length > 0) {
+          add(filePath, 1, "warning", "W128", `planner-notes.md needs the headings ${missing.map((h) => `## ${h}`).join(", ")}`);
+        }
+      } else if (!FRONTMATTER_FREE_NAMES.has(baseName)) {
+        add(filePath, 1, "warning", "W120", "not a concept: the file has no frontmatter (section 3.2)");
+      }
       continue;
     }
     if (state !== "ok") continue;
@@ -842,7 +936,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
         add(filePath, 1, "warning", "W109", `${field}.usage_count needs a usage_window that gives its period (section 5.1)`);
       }
       if (typeof entry.resource === "string" && !/\s/.test(entry.resource)) {
-        checkPathField(filePath, `${field}.resource`, entry.resource);
+        checkPathField(filePath, `${field}.resource`, entry.resource, { workspace: true });
       }
     }
 
@@ -863,7 +957,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
     }
 
     if (!isOkfBlank(meta.resource)) {
-      checkPathField(filePath, "resource", meta.resource);
+      checkPathField(filePath, "resource", meta.resource, { workspace: true });
     }
 
     const reportedFootnotes = new Set();
@@ -939,7 +1033,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false } = {}) {
         if (key === "executor" && !Array.isArray(val.receipt)) {
           add(filePath, 1, "warning", "W114", "executor.receipt lists the fields that a run returns (section 10.2)");
         }
-        checkPathField(filePath, `${key}.resource`, val.resource);
+        checkPathField(filePath, `${key}.resource`, val.resource, { workspace: true });
       }
       if (isOkfBlank(meta.attester)) {
         add(
@@ -1162,20 +1256,25 @@ export function scanOkfBundle(bundleDir, options = {}) {
 
 /**
  * Migrate an OKF v0.1/v0.2 bundle to OKF v0.3 using AST-preserving YAML edits (`migration.md` steps 1–7).
+ * Resource paths that name workspace files become `repo:` URIs; `workspaceRoot` defaults to
+ * {@link inferWorkspaceRoot}. Resource paths that resolve nowhere are listed in `unresolved_paths`.
  *
  * @param {string} bundleDir
- * @param {{ dryRun?: boolean, now?: string | number | Date, defaultOffset?: string }} [options]
+ * @param {{ dryRun?: boolean, now?: string | number | Date, defaultOffset?: string, workspaceRoot?: string | null }} [options]
  */
-export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset = "Z" } = {}) {
+export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset = "Z", workspaceRoot } = {}) {
   const root = fs.existsSync(bundleDir) ? fs.realpathSync(bundleDir) : path.resolve(bundleDir);
   if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) {
     throw new Error(`${bundleDir} is not a directory`);
   }
+  const wsRoot = workspaceRoot === undefined ? inferWorkspaceRoot(root) : workspaceRoot;
 
   /** @type {string[]} */
   const updatedFiles = [];
-  /** @type {Array<{ path: string, action: string }>} */
+  /** @type {Array<{ path: string, action: string, field?: string, from?: string, to?: string }>} */
   const changes = [];
+  /** @type {Array<{ path: string, field: string, value: string }>} */
+  const unresolvedPaths = [];
 
   const rootIndex = path.join(root, "index.md");
   const bundleTitle = `${path.basename(root)} Knowledge Bundle`;
@@ -1227,12 +1326,31 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
     }
   }
 
-  const maybeFixPath = (filePath, rawVal) => {
-    if (typeof rawVal !== "string" || !rawVal || rawVal.startsWith("/") || SCHEME_RE.test(rawVal) || rawVal.startsWith("//")) {
-      return null;
-    }
+  /**
+   * Rewrite a path scalar in place: a bundle-root-only path gains a leading `/`; with `workspace`,
+   * a path naming a workspace file becomes `repo:<path>` (recorded in `fileChanges`) and a path
+   * resolving nowhere is listed. Returns whether the node changed.
+   *
+   * @param {Array<{ path: string, action: string, field?: string, from?: string, to?: string }>} fileChanges
+   */
+  const fixPathNode = (filePath, rel, field, node, fileChanges, { workspace = false } = {}) => {
+    if (!isScalar(node) || typeof node.value !== "string") return false;
+    const rawVal = node.value;
+    if (!rawVal || rawVal.startsWith("/")) return false;
     const { kind } = resolveOkfPath(root, filePath, rawVal, { field: true, rootFallback: true });
-    return kind === "fallback" ? `/${rawVal}` : null;
+    if (kind === "fallback") {
+      node.value = `/${rawVal}`;
+      return true;
+    }
+    if (!workspace || kind === "found") return false;
+    const hint = workspaceRepoRef(root, wsRoot, filePath, rawVal);
+    if (hint) {
+      node.value = hint.ref;
+      fileChanges.push({ path: rel, action: "rewrote_workspace_path_to_repo_uri", field, from: rawVal, to: hint.ref });
+      return true;
+    }
+    if (kind === "missing") unresolvedPaths.push({ path: rel, field, value: rawVal });
+    return false;
   };
 
   const maybeFixNaiveTimestamp = (rawVal) => {
@@ -1320,42 +1438,26 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
       }
     }
 
-    // Step 2: bare bundle-root path fields -> leading /
+    // Step 2: bare bundle-root path fields -> leading /; workspace resource paths -> repo:
+    /** @type {Array<{ path: string, action: string, field?: string, from?: string, to?: string }>} */
+    const fileChanges = [];
     for (const topKey of ["resource", "computation", "superseded_by"]) {
-      const node = doc.get(topKey, true);
-      if (isScalar(node) && typeof node.value === "string") {
-        const fixed = maybeFixPath(filePath, node.value);
-        if (fixed) {
-          node.value = fixed;
-          touched = true;
-        }
-      }
+      const workspace = topKey === "resource";
+      if (fixPathNode(filePath, rel, topKey, doc.get(topKey, true), fileChanges, { workspace })) touched = true;
     }
     for (const mapKey of ["executor", "attester"]) {
       const mapNode = doc.get(mapKey, true);
       if (isMap(mapNode)) {
         const resNode = mapNode.get("resource", true);
-        if (isScalar(resNode) && typeof resNode.value === "string") {
-          const fixed = maybeFixPath(filePath, resNode.value);
-          if (fixed) {
-            resNode.value = fixed;
-            touched = true;
-          }
-        }
+        if (fixPathNode(filePath, rel, `${mapKey}.resource`, resNode, fileChanges, { workspace: true })) touched = true;
       }
     }
     const sourcesNode = doc.get("sources", true);
     if (isSeq(sourcesNode)) {
-      for (const item of sourcesNode.items) {
+      for (const [idx, item] of sourcesNode.items.entries()) {
         if (isMap(item)) {
           const resNode = item.get("resource", true);
-          if (isScalar(resNode) && typeof resNode.value === "string") {
-            const fixed = maybeFixPath(filePath, resNode.value);
-            if (fixed) {
-              resNode.value = fixed;
-              touched = true;
-            }
-          }
+          if (fixPathNode(filePath, rel, `sources[${idx}].resource`, resNode, fileChanges, { workspace: true })) touched = true;
           const lmNode = item.get("last_modified", true);
           if (isScalar(lmNode) && typeof lmNode.value === "string") {
             const fixedTs = maybeFixNaiveTimestamp(lmNode.value);
@@ -1368,9 +1470,16 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
       }
     }
 
-    // Step 6: naive date-times without offset
+    // Step 6: naive date-times without offset; legacy bare Flow producer ids -> agent:<id>
     const genNode = doc.get("generated", true);
     if (isMap(genNode)) {
+      const byNode = genNode.get("by", true);
+      if (isScalar(byNode) && typeof byNode.value === "string" && LEGACY_FLOW_ACTOR_RE.test(byNode.value)) {
+        const actor = `agent:${byNode.value}`;
+        fileChanges.push({ path: rel, action: "normalized_legacy_actor", field: "generated.by", from: byNode.value, to: actor });
+        byNode.value = actor;
+        touched = true;
+      }
       const atNode = genNode.get("at", true);
       if (isScalar(atNode) && typeof atNode.value === "string") {
         const fixedTs = maybeFixNaiveTimestamp(atNode.value);
@@ -1419,13 +1528,13 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
       if (next !== orig) {
         if (!dryRun) fs.writeFileSync(filePath, next, "utf8");
         updatedFiles.push(rel);
-        changes.push({ path: rel, action: "migrated_concept_to_v03" });
+        changes.push({ path: rel, action: "migrated_concept_to_v03" }, ...fileChanges);
       }
     }
   }
 
   // Step 7: run validator and report concepts that lost trust (I204)
-  const validation = validateOkfBundle(root, { now });
+  const validation = validateOkfBundle(root, { now, workspaceRoot: wsRoot });
   const lostTrust = validation.findings.filter((f) => f.code === "I204").map((f) => f.path);
 
   return {
@@ -1435,6 +1544,7 @@ export function migrateOkfBundle(bundleDir, { dryRun = false, now, defaultOffset
     okf_version: "0.3",
     updated_files: updatedFiles,
     changes,
+    unresolved_paths: unresolvedPaths,
     lost_trust_concepts: lostTrust,
     validation: {
       files_checked: validation.files_checked,
@@ -1757,6 +1867,31 @@ export function parseRepoUri(ref) {
   const clean = rest.trim().replace(/\\/g, "/").replace(/^(?:\.\/)+/, "").replace(/^\/+/, "");
   if (!clean) return null;
   return { path: clean, symbol, lineStart, lineEnd };
+}
+
+const DEFINITION_KEYWORDS = "fn|def|function|func|class|struct|enum|trait|interface|type|impl|mod|module|const|let|var|val|static|sub";
+
+/**
+ * Whether `text` holds a `repo:` symbol. `::` and `.` both separate segments (`Type::method` equals
+ * `Type.method`); every segment occurs in the text, and the last segment of a qualified symbol occurs
+ * as a definition (`fn method`, `def method`, `method(`, `method =`, `method:`).
+ *
+ * @param {string} text
+ * @param {string | null} symbol
+ * @returns {boolean}
+ */
+export function repoSymbolDefined(text, symbol) {
+  const segments = String(symbol ?? "")
+    .split(/::|\./)
+    .map((s) => s.trim().replace(/\(\)$/, ""))
+    .filter(Boolean);
+  const src = String(text ?? "");
+  if (!segments.every((seg) => src.includes(seg))) return false;
+  if (segments.length < 2) return true;
+  const name = segments[segments.length - 1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `(?:\\b(?:${DEFINITION_KEYWORDS})\\s+${name}(?![\\w$])|(?<![\\w$])${name}\\s*(?:\\(|=(?![=>])|:(?!:)))`,
+  ).test(src);
 }
 
 /**

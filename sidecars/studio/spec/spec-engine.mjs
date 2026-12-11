@@ -36,8 +36,9 @@ import {
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
-import { computeConceptContentHash } from "../knowledge/okf-v03.mjs";
+import { computeConceptContentHash, repoSymbolDefined } from "../knowledge/okf-v03.mjs";
 import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedback.mjs";
+import { commandTargets, DEFAULT_SLOW_CHECK_TARGETS, slowTargetMatcher } from "./chapter-check.mjs";
 import { SpecMutationLock } from "./spec-lock.mjs";
 
 const VALID_SLUG_RE = /^[a-z0-9][a-z0-9-]{1,62}$/;
@@ -46,9 +47,6 @@ const COMPLETION_STATUSES = new Set(["completed", "blocked"]);
 const DEFERRED_STATES = new Set(["deferred", "skipped"]);
 const CHECKLIST_LINE_RE = /^(\s*-\s*)\[([ xX~!>-])\](\s*)(?:\[([0-9a-fA-F]{6,40})\]\s*)?(.+)$/;
 const TRAILING_SHA_RE = /\s+\[([0-9a-fA-F]{7,40})\]\s*$/;
-const DEFAULT_SLOW_CHECK_TARGETS = Object.freeze(["check", "lint-all", "*-wheel-check", "db-conformance"]);
-const TARGET_RUNNERS = new Set(["make", "just", "task"]);
-const SCRIPT_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
 
 export const FULL_TASK_HEADINGS = Object.freeze([
   "Objective & Scope Boundary",
@@ -325,44 +323,6 @@ function rewriteChecklistLine(raw, index, render) {
     seen += 1;
   }
   return raw;
-}
-
-/**
- * Predicate matching a build target against `slow_check_targets` globs (`*` wildcard).
- *
- * @param {string[]} targets
- * @returns {(target: string) => boolean}
- */
-function slowTargetMatcher(targets) {
-  const patterns = targets.map((t) => new RegExp(`^${t.split("*").map(escapeRegExp).join(".*")}$`));
-  return (target) => patterns.some((re) => re.test(target));
-}
-
-/**
- * Build-tool targets a shell command runs: `make a b`, `just a`, `task a`, `npm run a`, `pnpm a`.
- *
- * @param {string} command
- * @returns {string[]}
- */
-function commandTargets(command) {
-  const out = [];
-  for (const segment of String(command || "").split(/&&|\|\||;|\|/)) {
-    const words = segment.trim().split(/\s+/).filter(Boolean);
-    for (let i = 0; i < words.length; i += 1) {
-      const runner = words[i];
-      if (TARGET_RUNNERS.has(runner)) {
-        out.push(...words.slice(i + 1).filter((w) => !w.startsWith("-") && !w.includes("=")));
-        break;
-      }
-      if (SCRIPT_RUNNERS.has(runner)) {
-        const rest = words.slice(i + 1).filter((w) => !w.startsWith("-"));
-        const script = rest[0] === "run" ? rest[1] : rest[0];
-        if (script && !["install", "ci", "exec", "x", "dlx"].includes(script)) out.push(script);
-        break;
-      }
-    }
-  }
-  return out;
 }
 
 /**
@@ -1633,7 +1593,8 @@ export class SpecEngine {
       for (const ref of [...task.read_set, ...task.symbol_refs]) {
         // `localhost:3000`, `127.0.0.1:8080`, and `[::1]:8080` are network endpoints, not file anchors.
         if (/^(?:localhost|[\w.-]+\.localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-f:.]+\]):\d{1,5}(?:\/\S*)?$/i.test(String(ref).trim())) continue;
-        const rawSym = String(ref).split("::")[1];
+        const refText = String(ref);
+        const rawSym = refText.includes("::") ? refText.slice(refText.indexOf("::") + 2) : "";
         const cleanPath = taskRefPath(ref);
         if (!cleanPath || /^(?:[a-z][a-z0-9+.-]*:|\/)/i.test(cleanPath)) continue;
         let absRef = null;
@@ -1655,9 +1616,9 @@ export class SpecEngine {
           continue;
         }
         if (rawSym && rawSym.trim() && fs.statSync(absRef).isFile()) {
-          const sym = rawSym.trim().split(".")[0];
+          const sym = rawSym.trim();
           const text = readTextSafe(absRef) || "";
-          if (sym && !text.includes(sym)) {
+          if (sym && !repoSymbolDefined(text, sym)) {
             add("TARGET_SYMBOL_MISSING", "warning", task.rel_path, `Symbol '${sym}' was not found verbatim in '${cleanPath}'.`);
           }
         }

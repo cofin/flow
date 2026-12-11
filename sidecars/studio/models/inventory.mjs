@@ -12,6 +12,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { readJsonSafe, readTextSafe, StudioStateStore, whichSync } from "../core/fs-io.mjs";
+import { normalizeHarnessId, resolveHarnessId } from "../core/harness-skills.mjs";
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000;
@@ -165,10 +166,11 @@ export class DynamicModelCatalog {
   }
 
   /**
-   * Discover live models for `harness` and normalize into `(model_id, effort)` candidates.
+   * Discover live models for `harness` (default: resolved from the environment) and normalize into
+   * `(model_id, effort)` candidates. An unknown or `generic` harness yields no candidates.
    *
    * @param {{
-   *   harness: string,
+   *   harness?: string | null,
    *   antigravityCatalog?: any,
    *   codexAppModels?: any[],
    *   customInventory?: any[],
@@ -177,14 +179,15 @@ export class DynamicModelCatalog {
    * }} params
    */
   async discoverHarnessCatalog({
-    harness = "agy",
+    harness = null,
     antigravityCatalog = null,
     codexAppModels = null,
     customInventory = null,
     calibration = null,
     allowNetwork = false,
   } = {}) {
-    const cleanHarness = String(harness || "agy").toLowerCase();
+    const cleanHarness = harness ? String(harness).trim().toLowerCase() : resolveHarnessId({ env: this.env }).harness;
+    const harnessId = normalizeHarnessId(cleanHarness);
     const cfg = calibration || loadModelCalibrationConfig({ projectRoot: this.projectRoot, env: this.env });
     const modelsDev = await this.loadModelsDevMetadata({ allowNetwork });
 
@@ -192,17 +195,17 @@ export class DynamicModelCatalog {
     let rawEntries = [];
     if (Array.isArray(customInventory)) {
       rawEntries = customInventory;
-    } else if (cleanHarness === "agy" || cleanHarness === "antigravity") {
+    } else if (harnessId === "agy") {
       rawEntries = this.#probeAntigravityEntries(antigravityCatalog);
-    } else if (cleanHarness === "codex") {
+    } else if (harnessId === "codex") {
       rawEntries = this.#probeCodexEntries(codexAppModels);
-    } else if (cleanHarness === "claude") {
+    } else if (harnessId === "claude") {
       rawEntries = this.#probeClaudeEntries();
-    } else if (cleanHarness === "opencode") {
+    } else if (harnessId === "opencode") {
       rawEntries = this.#probeOpenCodeEntries();
-    } else if (cleanHarness === "cursor" || cleanHarness === "cursor-agent") {
+    } else if (harnessId === "cursor") {
       rawEntries = this.#probeCursorEntries();
-    } else if (cleanHarness === "vscode" || cleanHarness === "copilot") {
+    } else if (harnessId === "vscode") {
       rawEntries = this.#probeVsCodeEntries();
     }
 
@@ -217,7 +220,7 @@ export class DynamicModelCatalog {
    * @param {{ modelsDev?: Record<string, any>, calibration?: Record<string, any>, nowMs?: number }} [options]
    */
   normalizeCandidates(harness, rawEntries, { modelsDev = {}, calibration = {}, nowMs = Date.now() } = {}) {
-    const cleanHarness = String(harness || "agy").toLowerCase();
+    const cleanHarness = String(harness || "generic").toLowerCase();
     const overrideMap = calibration?.models || {};
     /** @type {any[]} */
     const out = [];

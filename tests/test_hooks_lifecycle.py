@@ -1400,3 +1400,40 @@ def test_pre_tool_guard_read_only_agents_use_tool_names(
         expected=expected,
         fragment="read-only" if expected == "deny" else "",
     )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink shim")
+@pytest.mark.parametrize(("other_version", "expect_note"), [("0.0.1", True), (None, False)])
+def test_session_start_notes_path_flow_cli_version_mismatch(
+    tmp_path: Path, other_version: str | None, expect_note: bool
+) -> None:
+    """SessionStart notes when the `flow` on PATH runs a different Flow version; silent when unknown."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    _seed_flow_workspace(workspace)
+    other = tmp_path / "other-install"
+    (other / "bin").mkdir(parents=True)
+    script = other / "bin" / "flow.mjs"
+    script.write_text("#!/bin/sh\n", encoding="utf-8")
+    script.chmod(0o755)
+    if other_version:
+        (other / "package.json").write_text(json.dumps({"version": other_version}), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "flow").symlink_to(script)
+    this_version = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+
+    out = _run_hook(
+        REPO_ROOT / "hooks" / "session-start.sh",
+        "claude",
+        {},
+        project_dir=workspace,
+        extra_env={
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+            "FLOW_RUNTIME_DIR": str(tmp_path / "rt"),
+        },
+    )
+    context = out["hookSpecificOutput"]["additionalContext"]
+    note = f"The flow CLI on PATH is v{other_version} but this plugin is v{this_version}"
+    assert (note in context) is expect_note
+    assert "Zero-install CLI" not in context

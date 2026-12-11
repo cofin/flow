@@ -337,6 +337,9 @@ if ($IsSubagent) {
         if (-not (Get-Command flow -ErrorAction SilentlyContinue)) {
             $CliScript = Join-Path (Split-Path -Parent $PSScriptRoot) "bin/flow.mjs"
             $BaseMsg = "$BaseMsg Zero-install CLI: run node `"$CliScript`" <cmd> (or npx --yes --package github:cofin/flow flow-okf validate; optional PATH shim: node `"$CliScript`" install-cli)."
+        } else {
+            $CliVersionNote = Get-FlowCliVersionNote (Split-Path -Parent $PSScriptRoot)
+            if ($CliVersionNote) { $BaseMsg = "$BaseMsg $CliVersionNote" }
         }
     } else {
         $SetupTrigger = switch -Regex ($Harness) {

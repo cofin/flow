@@ -10,8 +10,10 @@ import { fileURLToPath } from "node:url";
 
 import { AntigravityBridge } from "../sidecars/studio/bridges/antigravity.mjs";
 import { CrossHarnessRunner } from "../sidecars/studio/bridges/cli.mjs";
+import { syncAgentMirrors } from "../sidecars/studio/core/agent-mirror.mjs";
 import { CliShimInstaller } from "../sidecars/studio/core/cli-shim.mjs";
 import { writeJsonAtomic } from "../sidecars/studio/core/fs-io.mjs";
+import { HARNESS_IDS, normalizeHarnessId, resolveHarnessId } from "../sidecars/studio/core/harness-skills.mjs";
 import { CoAuthorAuditor, PRBodyValidator, StackInspector, StackRestackPlanner } from "../sidecars/studio/core/git-tools.mjs";
 import {
   inspectOrBootstrapWorktree,
@@ -39,7 +41,7 @@ import { SpecEngine } from "../sidecars/studio/spec/spec-engine.mjs";
 import { TaskPlanner } from "../sidecars/studio/spec/task-planner.mjs";
 import { WorkspaceSync } from "../sidecars/studio/spec/workspace-sync.mjs";
 import { executeOkfCli, flagSchema, mergeFlagSchemas, okfFlagSchema, parseCliFlags } from "./flow-okf.mjs";
-import { renderCommandHelp } from "./flow-help.mjs";
+import { COMMAND_HELP, renderCommandHelp } from "./flow-help.mjs";
 
 const BIN_DIR = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(BIN_DIR, "..");
@@ -57,6 +59,7 @@ Usage:
   flow review plan [--range <r>] [--spec <p>] [--mode auto|single|dual|committee|simplify] [--json]
   flow models <inspect|route|materialize> [...]
   flow agent <list|inspect|send|start> [...]
+  flow agents sync [--harness claude|codex|cursor|vscode|all] [--dry-run] [--json]
   flow git <validate-pr-body|stack-check|stack-plan|coauthors> [...]
   flow harness <detect|dispatch|delegate> [...]
   flow health <scan|doctor|self-test|render-rules> [...]
@@ -131,6 +134,7 @@ const COMMAND_FLAGS = {
   "agent inspect": flagSchema([], ["conv", "conversation-id", "steps"]),
   "agent send": flagSchema(["blocking"], ["conv", "conversation-id", "prompt"]),
   "agent start": flagSchema([], ["prompt", "message", "title", "model"]),
+  "agents sync": flagSchema(["dry-run"], ["harness"]),
   "git validate-pr-body": flagSchema([], ["title", "body", "from"]),
   "git stack-check": STACK_FLAGS,
   "git stack-plan": STACK_FLAGS,
@@ -170,13 +174,73 @@ export function flowFlagSchema(positionals) {
   return schema;
 }
 
+/** Groups whose flags are checked; delegated groups (`health`, `inspect`) and unknown groups are not. */
+const CHECKED_GROUPS = new Set(["okf", ...Object.keys(COMMAND_FLAGS).map((k) => k.split(" ")[0])]);
+
 /**
- * Parse `flow` argv with per-command flag schemas (see `parseCliFlags`).
+ * Throw for a flag the named command does not read. Flags before the group are not checked.
+ *
+ * @param {string} name
+ * @param {string[]} positionals
+ */
+function rejectUnknownFlag(name, positionals) {
+  const [group, action] = positionals;
+  if (!group || !CHECKED_GROUPS.has(group)) return;
+  let command = group;
+  if (group === "okf") {
+    if (action && COMMAND_HELP[`okf ${action}`]) command = `okf ${action}`;
+  } else if (action && COMMAND_FLAGS[`${group} ${action}`]) {
+    command = `${group} ${action}`;
+  } else if (!COMMAND_FLAGS[group]) {
+    const known = Object.entries(COMMAND_FLAGS).some(
+      ([k, schema]) => k.startsWith(`${group} `) && (schema.boolean.has(name) || schema.value.has(name)),
+    );
+    if (known) return;
+  }
+  throw new Error(`Unknown flag '--${name}' for 'flow ${command}'. Run 'flow ${command} --help'.`);
+}
+
+/**
+ * Parse `flow` argv with per-command flag schemas (see `parseCliFlags`), rejecting flags the command does not read.
  *
  * @param {string[]} args
  */
 export function parseFlowFlags(args) {
-  return parseCliFlags(args, flowFlagSchema);
+  return parseCliFlags(args, flowFlagSchema, { onUnknown: rejectUnknownFlag });
+}
+
+/**
+ * Resolve `--harness` (validated), else the harness detected from `env`.
+ *
+ * @param {string | undefined} explicit
+ * @param {NodeJS.ProcessEnv} env
+ */
+function resolveCliHarness(explicit, env) {
+  const raw = String(explicit ?? "").trim();
+  if (raw && normalizeHarnessId(raw) === "generic" && raw.toLowerCase() !== "generic") {
+    throw new Error(`Unknown harness '${raw}'. Use one of: ${HARNESS_IDS.join(", ")}.`);
+  }
+  return resolveHarnessId({ explicit: raw || null, env });
+}
+
+/**
+ * Harness echo for model routes: `harness`, `harness_source`, and an override hint when the inventory is empty.
+ *
+ * @param {{ harness: string, source: string }} resolved
+ * @param {boolean} inventoryEmpty
+ */
+function harnessEcho(resolved, inventoryEmpty) {
+  return {
+    harness: resolved.harness,
+    harness_source: resolved.source,
+    ...(inventoryEmpty
+      ? {
+          inventory_empty: true,
+          ...(resolved.source === "flag" ? {} : { assumed_harness: resolved.harness }),
+          override_hint: `pass --harness <${HARNESS_IDS.filter((h) => h !== "generic").join("|")}>`,
+        }
+      : {}),
+  };
 }
 
 function splitCsv(val) {
@@ -198,10 +262,22 @@ export function formatFlowText(commandKey, result) {
     return WorkspaceSync.renderText(result);
   }
   if (commandKey === "install-cli" && result) {
-    if (result.installed) {
+    if (result.mode) {
       return `Installed flow shim at ${result.shim_path} (on PATH: ${result.on_path ? "yes" : "no"}).`;
     }
-    return `flow shim (${result.shim_path || "uninstalled"}): exists=${Boolean(result.installed)}, onPath=${Boolean(result.on_path)}`;
+    const version = (v) => (v ? ` (v${v})` : "");
+    const lines = [
+      `flow shim (${result.shim_path}): exists=${Boolean(result.exists)}, current=${Boolean(result.current)}, target=${result.target || "none"}${version(result.target_version)}, onPath=${Boolean(result.on_path)}`,
+    ];
+    const repoint = `node "${result.target_path}" install-cli`;
+    if (result.exists && !result.current) {
+      lines.push(
+        `The shim points at another Flow install, not this one${version(result.version)}. Run '${repoint}' to repoint it.`,
+      );
+    } else if (!result.exists) {
+      lines.push(`Run '${repoint}' to install it.`);
+    }
+    return lines.join("\n");
   }
   if (commandKey === "status" && result && Array.isArray(result.specs)) {
     const lines = [`Workspace: ${result.workspace}`];
@@ -671,11 +747,12 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
 
   if (group === "review") {
     if (action === "plan") {
-      const harness = String(globalOpts.harness || "agy");
-      const catalog = new DynamicModelCatalog({ projectRoot: ws });
+      const resolved = resolveCliHarness(globalOpts.harness, env);
+      const harness = resolved.harness;
+      const catalog = new DynamicModelCatalog({ projectRoot: ws, env });
       const candidates = await catalog.discoverHarnessCatalog({ harness });
       const router = new AdaptiveModelRouter();
-      const data = ReviewRoster.plan(ws, {
+      const plan = ReviewRoster.plan(ws, {
         range: String(globalOpts.range || "HEAD~1..HEAD"),
         specPath: globalOpts.spec || null,
         mode: String(globalOpts.mode || "auto"),
@@ -683,15 +760,17 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
         authorVendor: globalOpts["author-vendor"] || null,
         router: { route: (rOpts) => router.select(candidates, rOpts) },
       });
+      const data = { ...plan, ...harnessEcho(resolved, candidates.length === 0) };
       return { commandKey: "review.plan", data, json: wantJson };
     }
     throw new Error(`Unknown review action: ${action}`);
   }
 
   if (group === "models") {
-    const catalog = new DynamicModelCatalog({ projectRoot: ws });
+    const catalog = new DynamicModelCatalog({ projectRoot: ws, env });
     const calibration = loadModelCalibrationConfig({ projectRoot: ws, configPath: globalOpts.config || null });
-    const harness = String(globalOpts.harness || "agy");
+    const resolved = resolveCliHarness(globalOpts.harness, env);
+    const harness = resolved.harness;
     let customInventory = null;
     if (globalOpts["models-file"]) {
       customInventory = JSON.parse(fs.readFileSync(path.resolve(String(globalOpts["models-file"])), "utf8"));
@@ -704,7 +783,8 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
     });
 
     if (action === "inspect") {
-      return { commandKey: "models.inspect", data: { harness, candidate_count: candidates.length, candidates }, json: wantJson };
+      const data = { ...harnessEcho(resolved, candidates.length === 0), candidate_count: candidates.length, candidates };
+      return { commandKey: "models.inspect", data, json: wantJson };
     }
     if (action === "route") {
       const taskKind = String(globalOpts.kind || globalOpts["task-kind"] || "implementation");
@@ -729,7 +809,8 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
         authorVendor: globalOpts["author-vendor"] || null,
         requireVendorDiversity: Boolean(globalOpts["cross-vendor"]),
       });
-      return { commandKey: "models.route", data: { ...route, decision: evalRes, route }, json: wantJson };
+      const data = { ...route, ...harnessEcho(resolved, candidates.length === 0), decision: evalRes, route };
+      return { commandKey: "models.route", data, json: wantJson };
     }
     if (action === "materialize") {
       const written = HarnessProfileMaterializer.materialize(ws, candidates, {
@@ -737,7 +818,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
         outDir: globalOpts["out-dir"] || null,
         target: globalOpts.target === "copilot-cli" ? "copilot-cli" : "ide",
       });
-      return { commandKey: "models.materialize", data: { harness, written }, json: wantJson };
+      return { commandKey: "models.materialize", data: { harness, harness_source: resolved.source, written }, json: wantJson };
     }
     throw new Error(`Unknown models action: ${action}`);
   }
@@ -777,6 +858,14 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       return { commandKey: "agent.start", data, json: wantJson };
     }
     throw new Error(`Unknown agent action: ${action}`);
+  }
+
+  if (group === "agents") {
+    if (action === "sync") {
+      const data = syncAgentMirrors(ws, { harness: globalOpts.harness || null, dryRun: Boolean(globalOpts["dry-run"]) });
+      return { commandKey: "agents.sync", data, json: wantJson };
+    }
+    throw new Error(`Unknown agents action: ${action}`);
   }
 
   if (group === "git") {

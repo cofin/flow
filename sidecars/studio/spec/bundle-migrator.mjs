@@ -16,7 +16,7 @@ import {
   stripBodyHorizontalRules,
   stripDocumentHorizontalRules,
 } from "../core/frontmatter.mjs";
-import { isClosedState, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
+import { isClosedState, readTextSafe, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
 import {
   DEFAULT_FEEDBACK_STORE_DIR,
   DEFAULT_SPEC_BRANCH,
@@ -24,8 +24,57 @@ import {
   FRONTMATTER_FREE_NAMES,
   readSetupConfig,
 } from "../core/worktree.mjs";
+import { migrateOkfBundle, OKF_VERSION, validateOkfBundle } from "../knowledge/okf-v03.mjs";
 import { AgentsBranchSync } from "./git-spec-branch.mjs";
 import { SpecEngine } from "./spec-engine.mjs";
+import { auditFastChapterCheck, DEFAULT_SLOW_CHECK_TARGETS } from "./chapter-check.mjs";
+
+/**
+ * `"outdated"` when `declared` is an OKF version older than {@link OKF_VERSION}, `"missing"` when blank,
+ * `"current"` when equal, and `"other"` for newer or unparseable values.
+ *
+ * @param {unknown} declared
+ * @returns {"current" | "missing" | "outdated" | "other"}
+ */
+function okfVersionStatus(declared) {
+  const raw = String(declared ?? "").trim();
+  if (!raw) return "missing";
+  if (raw === OKF_VERSION) return "current";
+  const parse = (v) => (/^\d+(\.\d+)*$/.test(v) ? v.split(".").map(Number) : null);
+  const have = parse(raw);
+  const want = parse(OKF_VERSION);
+  if (!have || !want) return "other";
+  for (let i = 0; i < Math.max(have.length, want.length); i += 1) {
+    const diff = (have[i] ?? 0) - (want[i] ?? 0);
+    if (diff !== 0) return diff < 0 ? "outdated" : "other";
+  }
+  return "current";
+}
+
+/**
+ * Validator totals, per-code counts, and the five most frequent codes for `flow setup audit`.
+ *
+ * @param {ReturnType<typeof validateOkfBundle>} report
+ */
+function summarizeOkfValidation(report) {
+  /** @type {Map<string, { code: string, level: string, count: number }>} */
+  const byCode = new Map();
+  for (const f of report.findings) {
+    const entry = byCode.get(f.code) || { code: f.code, level: f.level, count: 0 };
+    entry.count += 1;
+    byCode.set(f.code, entry);
+  }
+  const ranked = [...byCode.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code));
+  return {
+    okf_version: report.okf_version,
+    files_checked: report.files_checked,
+    errors: report.errors,
+    warnings: report.warnings,
+    info: report.info,
+    by_code: Object.fromEntries(ranked.map((e) => [e.code, e.count])),
+    top_codes: ranked.slice(0, 5),
+  };
+}
 
 /**
  * Audits `.agents/` setup, migrates legacy spec layouts, strips stray frontmatter/HRs,
@@ -98,7 +147,9 @@ export class WorkspaceBundleMigrator {
     }
     if (rawSetup) {
       if (String(rawSetup.bundle_root || "").trim() !== ".agents/bundles") setupIssues.push({ code: "nonstandard_bundle_root" });
-      if (String(rawSetup.okf_version || "").trim() !== "0.3") setupIssues.push({ code: "missing_okf_version" });
+      const setupVersion = okfVersionStatus(rawSetup.okf_version);
+      if (setupVersion === "outdated") setupIssues.push({ code: "okf_version_outdated", detail: String(rawSetup.okf_version) });
+      else if (setupVersion !== "current") setupIssues.push({ code: "missing_okf_version" });
       if (!rawSetup.workflow_preferences || typeof rawSetup.workflow_preferences !== "object") {
         setupIssues.push({ code: "missing_workflow_preferences" });
       }
@@ -111,13 +162,14 @@ export class WorkspaceBundleMigrator {
     const bundleDir = path.join(this.effectiveRoot, ".agents", "bundles");
     const rootIndexPath = path.join(bundleDir, "index.md");
     const missingBundleIndex = !fs.existsSync(rootIndexPath);
-    let rootIndexVersionBad = false;
+    let rootIndexVersion = "current";
+    let rootIndexDeclared = "";
     if (!missingBundleIndex) {
       const idxDoc = FrontmatterDocument.parse(fs.readFileSync(rootIndexPath, "utf8"));
-      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== "0.3") {
-        rootIndexVersionBad = true;
-      }
+      rootIndexDeclared = idxDoc.hasFrontmatter ? idxDoc.text("okf_version") : "";
+      rootIndexVersion = okfVersionStatus(rootIndexDeclared);
     }
+    const rootIndexVersionBad = rootIndexVersion !== "current";
 
     const legacySpecRoots = [];
     for (const cand of discoverSpecRoots(this.effectiveRoot)) {
@@ -193,8 +245,38 @@ export class WorkspaceBundleMigrator {
     );
     const deprecatedArtifacts = deprecatedEntries.map((d) => d.path);
 
+    let okfValidation = null;
+    if (fs.existsSync(bundleDir) && fs.statSync(bundleDir).isDirectory()) {
+      try {
+        okfValidation = summarizeOkfValidation(validateOkfBundle(bundleDir, { workspaceRoot: this.effectiveRoot }));
+      } catch (err) {
+        okfValidation = { error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const workflowPath = path.join(bundleDir, "knowledge", "workflow.md");
+    const workflowRel = toPosixRelative(this.effectiveRoot, workflowPath);
+    const prefs = this.setup.workflow_preferences || {};
+    const fastCheck = fs.existsSync(workflowPath)
+      ? auditFastChapterCheck(readTextSafe(workflowPath) || "", {
+          cwd: this.workspace,
+          slowTargets: Array.isArray(prefs.slow_check_targets) ? prefs.slow_check_targets.map(String) : [...DEFAULT_SLOW_CHECK_TARGETS],
+        })
+      : null;
+
     const issues = [];
     for (const { code, detail } of setupIssues) {
+      if (code === "okf_version_outdated") {
+        issues.push({
+          code,
+          severity: "warning",
+          path: ".agents/setup-state.json",
+          message: `setup-state.json declares okf_version ${detail}; Flow writes OKF ${OKF_VERSION}. Run flow okf migrate (flow setup apply runs it).`,
+          suggestion: "flow okf migrate",
+          auto_fixable: true,
+        });
+        continue;
+      }
       issues.push({
         code,
         severity: "warning",
@@ -203,12 +285,21 @@ export class WorkspaceBundleMigrator {
         auto_fixable: true,
       });
     }
-    if (missingBundleIndex || rootIndexVersionBad) {
+    if (rootIndexVersion === "outdated") {
+      issues.push({
+        code: "okf_version_outdated",
+        severity: "warning",
+        path: ".agents/bundles/index.md",
+        message: `Root index.md declares okf_version ${rootIndexDeclared}; Flow writes OKF ${OKF_VERSION}. Run flow okf migrate (flow setup apply runs it).`,
+        suggestion: "flow okf migrate",
+        auto_fixable: true,
+      });
+    } else if (missingBundleIndex || rootIndexVersionBad) {
       issues.push({
         code: missingBundleIndex ? "missing_bundle_index" : "bundle_index_okf_version",
         severity: missingBundleIndex ? "error" : "warning",
         path: ".agents/bundles/index.md",
-        message: missingBundleIndex ? "Missing .agents/bundles/index.md." : 'Root index.md should declare okf_version: "0.3".',
+        message: missingBundleIndex ? "Missing .agents/bundles/index.md." : `Root index.md should declare okf_version: "${OKF_VERSION}".`,
         auto_fixable: true,
       });
     }
@@ -297,6 +388,26 @@ export class WorkspaceBundleMigrator {
         auto_fixable: true,
       });
     }
+    for (const item of fastCheck?.slow || []) {
+      const suggestion = `replace it with a scoped check (lint on touched files, one crate or package, targeted tests), or drop '${item.pattern}' from workflow_preferences.slow_check_targets`;
+      issues.push({
+        code: "fast_check_slow_target",
+        severity: "warning",
+        path: workflowRel,
+        message: `Fast Chapter Check runs slow target '${item.target}' (${item.command}); ${suggestion}.`,
+        suggestion,
+        auto_fixable: false,
+      });
+    }
+    for (const item of fastCheck?.make.unresolved || []) {
+      issues.push({
+        code: "make_target_unresolved",
+        severity: "warning",
+        path: workflowRel,
+        message: `'make ${item.target}' (${item.command}) does not resolve: ${item.detail}`,
+        auto_fixable: false,
+      });
+    }
 
     const needsMigration =
       setupIssues.length > 0 ||
@@ -326,6 +437,8 @@ export class WorkspaceBundleMigrator {
       broken_links: brokenLinks,
       skipped_spec_dirs: skippedSpecDirs,
       research_to_promote: researchToPromote,
+      okf_validation: okfValidation,
+      fast_check: fastCheck,
     };
   }
 
@@ -376,7 +489,7 @@ export class WorkspaceBundleMigrator {
       setup_status: "complete",
       last_successful_step: "complete",
       schema_version: "0.3",
-      okf_version: "0.3",
+      okf_version: OKF_VERSION,
       root_directory: ".agents",
       bundle_root: ".agents/bundles",
       workflow_preferences: {
@@ -428,6 +541,20 @@ export class WorkspaceBundleMigrator {
     }
 
     const rootIndexPath = path.join(bundleDir, "index.md");
+    let okfMigrated = false;
+    if (fs.existsSync(rootIndexPath)) {
+      const idxDoc = FrontmatterDocument.parse(fs.readFileSync(rootIndexPath, "utf8"));
+      const status = okfVersionStatus(idxDoc.hasFrontmatter ? idxDoc.text("okf_version") : "");
+      if (status === "outdated" || status === "missing") {
+        const migrated = migrateOkfBundle(bundleDir, { dryRun, workspaceRoot: this.effectiveRoot });
+        okfMigrated = true;
+        for (const rel of migrated.updated_files) {
+          const full = `.agents/bundles/${rel}`;
+          if (!updatedFiles.includes(full)) updatedFiles.push(full);
+        }
+        actions.push("okf_migrated");
+      }
+    }
     if (fs.existsSync(bundleDir)) {
       for (const file of walkFiles(bundleDir, { extensions: [".md"] })) {
         const orig = fs.readFileSync(file, "utf8");
@@ -452,7 +579,7 @@ export class WorkspaceBundleMigrator {
       const bundleName = path.basename(this.effectiveRoot);
       const lines = [
         "---",
-        'okf_version: "0.3"',
+        `okf_version: "${OKF_VERSION}"`,
         `title: "${bundleName} Bundle"`,
         `description: "Open Knowledge Format v0.3 bundle for ${bundleName}."`,
         `bundle: ${bundleName}`,
@@ -464,14 +591,14 @@ export class WorkspaceBundleMigrator {
       if (!dryRun) writeTextAtomic(rootIndexPath, lines.join("\n"));
       updatedFiles.push(".agents/bundles/index.md");
       actions.push("created_bundle_index");
-    } else {
+    } else if (!okfMigrated) {
       // Preserve existing root index.md frontmatter per OKF v0.3 §8.1 while upgrading okf_version -> "0.3"
       const curRoot = fs.readFileSync(rootIndexPath, "utf8");
       const idxDoc = FrontmatterDocument.parse(curRoot);
       const bundleName = path.basename(this.effectiveRoot);
-      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== "0.3") {
+      if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== OKF_VERSION) {
         /** @type {Record<string, any>} */
-        const patch = { okf_version: "0.3" };
+        const patch = { okf_version: OKF_VERSION };
         if (!idxDoc.text("title")) patch.title = extractH1(idxDoc.body) || `${bundleName} Bundle`;
         if (!idxDoc.text("description")) patch.description = `Open Knowledge Format v0.3 bundle for ${bundleName}.`;
         const nextRoot = FrontmatterCodec.updateKeys(curRoot, patch);

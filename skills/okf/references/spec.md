@@ -53,8 +53,10 @@ path/to/bundle/
 | --- | --- |
 | `index.md` | Directory listing for progressive disclosure. Bundle root index carries `okf_version: "0.3"`, `title`, `description`, and optional SPDX `license`; nested `index.md` files have no frontmatter (`E004`). |
 | `log.md` | Chronological update history grouped under `## YYYY-MM-DD` headings (`E005`, newest first `W118`), with zero frontmatter (`E006`). |
+| `learnings.md` | Running notes with no frontmatter. |
+| `planner-notes.md` | Planner hand-off with no frontmatter and the headings `## Files Written`, `## Task Summaries`, `## Root Spec Issues`, `## Open Questions` (`W128`). |
 
-All other `.md` files with frontmatter and a non-empty `type:` are concept documents (files without frontmatter or `type` are skipped with `W120`); dot-paths and symlinks leaving the bundle root are excluded (§3.2).
+All other `.md` files with frontmatter and a non-empty `type:` are concept documents (other files without frontmatter or `type` are skipped with `W120`); dot-paths and symlinks leaving the bundle root are excluded (§3.2).
 
 ---
 

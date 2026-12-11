@@ -768,3 +768,60 @@ def test_vscode_extension_installer_help_prints_usage_without_installing(tmp_pat
     assert "--target <name>" in proc.stdout
     assert "--update-only" in proc.stdout
     assert not ext_dir.exists()
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node is required")
+def test_vscode_extension_installer_builds_locally_when_release_asset_is_missing(tmp_path: Path) -> None:
+    """A 404 for the release checksum falls back to a local build; other download errors still fail."""
+    assert NODE_BIN is not None
+    version = json.loads((EXT_DIR / "package.json").read_text(encoding="utf-8"))["version"]
+    if (REPO_ROOT / "dist" / f"flow-studio-{version}.vsix").exists():
+        pytest.skip("a local make vsix build takes precedence over the release download")
+    probe = f"""
+import {{ AssetNotFoundError, resolveVsix }} from {json.dumps((EXT_DIR / "install.mjs").as_uri())};
+const built = [];
+const missing = await resolveVsix({{
+  version: "{version}",
+  fetchAsset: async (url) => {{ throw new AssetNotFoundError(url); }},
+  buildLocal: (v) => {{ built.push(v); return "/built/flow-studio.vsix"; }},
+}});
+let offline = null;
+try {{
+  await resolveVsix({{
+    version: "{version}",
+    fetchAsset: async () => {{ throw new Error("network down"); }},
+    buildLocal: () => {{ throw new Error("must not build"); }},
+  }});
+}} catch (err) {{
+  offline = err.message;
+}}
+process.stdout.write(JSON.stringify({{ missing, built, offline }}) + "\\n");
+"""
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", probe],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "XDG_CACHE_HOME": str(tmp_path / "cache"), "LOCALAPPDATA": str(tmp_path / "cache")},
+        check=True,
+    )
+    out = json.loads(proc.stdout)
+    assert out == {"missing": "/built/flow-studio.vsix", "built": [version], "offline": "network down"}
+
+
+@pytest.mark.skipif(NODE_BIN is None or os.name == "nt", reason="node and a POSIX shell are required")
+@pytest.mark.parametrize(("args", "expected"), ((("--target", "vscode"), 1), (("--update-only",), 0)))
+def test_vscode_extension_installer_exits_nonzero_when_nothing_installs(
+    tmp_path: Path, args: tuple[str, ...], expected: int
+) -> None:
+    """With no editor CLI on PATH the installer fails, except --update-only where nothing to update is success."""
+    assert NODE_BIN is not None
+    empty_bin = tmp_path / "bin"
+    empty_bin.mkdir()
+    proc = subprocess.run(
+        [NODE_BIN, str(EXT_DIR / "install.mjs"), *args],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "PATH": str(empty_bin)},
+        check=False,
+    )
+    assert proc.returncode == expected

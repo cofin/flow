@@ -20,7 +20,10 @@ Initialize or align a repository for Spec-Driven Development with Flow's core co
        1. Promote research used by an existing flow into `.agents/bundles/specs/<flow_id>/research/` (`state: promoted`, `promoted_to: <flow_id>`).
        2. Adopt actionable orphaned research into a `state: planned` spec, or keep open research as `<slug>_<YYYYMMDD>.md` (`state: open`).
        3. Fold spent research from archived flows into the matching `knowledge/**` chapter and remove the spent file after user confirmation.
+     - **OKF Version**: `okf_version_outdated` means the root `index.md` or `setup-state.json` declares an OKF version older than `0.3`; `flow setup apply` runs `flow okf migrate`. Use the audit's `okf_validation` counts (`by_code`, `top_codes`) to choose between migration and rewriting `sources:`.
      - **Workflow & Truth Block Sync**: Sync `.agents/bundles/knowledge/workflow.md` with [`../../../templates/agent/workflow.md`](../../../templates/agent/workflow.md) while keeping local `<= 40`-line `<!-- truth: start -->` truth blocks.
+     - **Fast Chapter Check**: Fix each `fast_check_slow_target` (a fast chapter check runs a `slow_check_targets` match) by scoping the command (lint on touched files, one crate or package, targeted tests) or by dropping the pattern from `slow_check_targets`.
+     - **Make Targets**: Fix or remove each `make_target_unresolved` command in `workflow.md` (no rule for the target in the workspace Makefile or its includes).
      - **Spec-to-Codebase Verification**: For every `planned` or `active` spec under `specs/<flow_id>/`, verify `tasks/*.md` frontmatter (`state`, `commit`) against live Git history and sync `spec.md` checklists.
 
 ## Phase 1: Toolchain & Subsystem Discovery
@@ -49,7 +52,7 @@ Create the OKF v0.3 bundle layout (only root `index.md` carries `okf_version: "0
 │   ├── index.md                    # Frontmatter-free catalog
 │   ├── workflow.md                 # Verified setup, lint, typecheck, focused test, and full verification checks
 │   ├── architecture/<area>.md      # Deep modules, public interfaces vs. hidden implementation, adapters
-│   ├── patterns/<topic>.md         # Idiomatic patterns anchored to path/to/file::Symbol + anti-patterns
+│   ├── patterns/<topic>.md         # Idiomatic patterns anchored to repo:path/to/file::Symbol + anti-patterns
 │   ├── domains/<domain>.md         # Domain glossary, entity lifecycles, and invariants
 │   ├── testing/<topic>.md          # Public interface TDD rules, dependency categories, canonical test file map
 │   ├── gotchas/<area>.md           # Non-obvious footguns and runtime traps
@@ -66,6 +69,7 @@ Create the OKF v0.3 bundle layout (only root `index.md` carries `okf_version: "0
   3. **Tech Stack (`product/tech-stack.md`)**: Auto-detected stack confirmed with the user.
   4. **Workflow (`knowledge/workflow.md`)**: Verified setup, lint, typecheck, focused test, and full check commands.
 - Every concept document carries OKF v0.3 YAML frontmatter (`type`, `title`, `description`, `status: stable`, `tags`, `generated`, `verified`, `sources`), a `<= 40`-line `<!-- truth: start -->` truth block, and `[^id]` footnotes.
+- Frontmatter `sources[].resource` cites workspace files as `repo:path/to/file::Symbol` and bundle files as `/path` or file-relative paths; prose and `[^id]` footnotes cite bare `path/to/file::Symbol`.
 
 ## Phase 3: Seed Disciplines, Skills & Subagents
 
@@ -79,7 +83,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
 2. **Generate Stack-Specific Domain Skills (`.agents/skills/<domain>/`)**:
    - For each discovered technical domain (`1-6` domains matching the repo's real stack):
      - `SKILL.md` (`<= 200` lines, `< 24,000` bytes) with YAML frontmatter (`name`, `description`), a `<= 40`-line `<!-- truth: start -->` truth block, and links to `references/*.md`.
-     - `references/*.md` with concrete `path/to/file::Symbol` patterns, module interfaces, anti-patterns, and verification commands.
+     - `references/*.md` with concrete `path/to/file::Symbol` patterns (prose citations; frontmatter `sources[].resource` uses `repo:path/to/file::Symbol`), module interfaces, anti-patterns, and verification commands.
 3. **Generate Domain Review Skills (`.agents/skills/review-<domain>/`)**:
    - `SKILL.md` scoping the independent review lens to its domain paths and checklists.
    - `references/checklist.md` with domain review rules (`<PREFIX>-01..NN`).
@@ -88,6 +92,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
    - `.agents/skills/index.md` mapping `Domain | Rule Prefix | Engineering Skill | Review Skill | Reviewer Subagent | Specialist Subagent | Knowledge Chapters`.
    - `.agents/agents/<domain>-reviewer.md`: Read-only independent reviewer (`model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, `commandExecutionPolicy: sandbox`, YAML list `disallowedTools: [Write, Edit, MultiEdit, NotebookEdit, write_file, edit_file]`, H1 `# ` headers).
    - `.agents/agents/<domain>-specialist.md`: Write-enabled domain specialist (`model: inherit`, `mainAgent: false`, `subagent: true`, `commandExecutionPolicy: sandbox`, H1 `# ` headers).
+   - Omit `tools:` from `.agents/agents/*.md`; tool names differ per harness.
    - Never copy Flow's global plugin skills (`flow`, `flow-*`, `okf`, `debloat`, `multi-harness-plugins`) into `.agents/skills/`.
 
 ## Phase 4: Tracking Policy, Hooks & `setup-state.json`
@@ -102,7 +107,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
      - **Claude Code**: Offer to merge `plansDirectory: ".agents/bundles/specs"` and read/test `permissions.allow` entries into `.claude/settings.local.json` (backing up to `.claude/settings.local.json.bak` first, never overwriting user permissions) so background subagents do not stall.
      - **Codex CLI**: Confirm native discovery of `AGENTS.md`, `.agents/skills/`, and `.codex/agents/*.toml`. Under `local-only` stealth mode in worktrees, note adding the primary checkout's `.agents` path to `sandbox_workspace_write.writable_roots` in `.codex/config.toml`.
      - **OpenCode**: Offer to merge Flow-recommended instructions into `opencode.json` if present.
-     - **Google Antigravity / Cursor / VS Code**: Confirm native discovery of `AGENTS.md`, `.agents/skills/`, `.agents/agents/`, and `SessionStart` + `Stop` hooks. Keep fast chapter check commands offline-safe on Antigravity.
+     - **Google Antigravity / Cursor / VS Code**: Confirm native discovery of `AGENTS.md`, `.agents/skills/`, and `SessionStart` + `Stop` hooks (Antigravity also loads `.agents/agents/`). Keep fast chapter check commands offline-safe on Antigravity.
 3. **Update Root `AGENTS.md` & Write `.agents/setup-state.json`**:
    - Ensure root `AGENTS.md` (`<= 100` lines) links to `.agents/bundles/index.md`, `.agents/bundles/knowledge/workflow.md`, and `.agents/skills/index.md` while keeping `<!-- project-customization: start -->` blocks.
    - Write `.agents/setup-state.json`:
@@ -113,7 +118,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
        "last_successful_step": "complete",
        "root_directory": ".agents",
        "bundle_root": ".agents/bundles",
-       "okf_version": "0.2",
+       "okf_version": "0.3",
        "stop_check": "enforce",
        "workflow_preferences": {
          "ignore_policy": "shared",
@@ -126,7 +131,8 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
 
    - `spec_branch` names the one shared spec branch Flow Studio reads besides the working tree; it is skipped when the branch does not exist.
 
-   - Optional `workflow_preferences.slow_check_targets` (default `["check", "lint-all", "*-wheel-check", "db-conformance"]`) lists build targets `flow spec preflight` warns about in chapter checks; `[]` turns the warning off.
+   - Optional `workflow_preferences.slow_check_targets` (default `["check", "lint-all", "*-wheel-check", "db-conformance"]`) lists build targets `flow spec preflight` warns about in chapter checks and `flow setup audit` flags in the Fast Chapter Check; `[]` turns both off.
 
    - Keep any existing optional `knowledge_catalog` block (`enabled`, `project_id`, `location`, `entry_group`, `entry_groups`, `content_layout`, `last_synced_sha256`) when updating `.agents/setup-state.json`.
-4. Run `flow setup audit` and fix every `broken_link` (relative links in bundle `index.md` files and `.agents/skills/index.md`), then ask whether to start the first flow (`/flow:spec` or `/flow:prd`).
+4. Run `flow agents sync --harness <detected harnesses: claude,codex,cursor,vscode>` so those harnesses load `.agents/agents/*.md` through generated pointer files, which it lists in `.git/info/exclude`; rerun it whenever `.agents/agents/` changes.
+5. Run `flow setup audit` and fix every `broken_link` (relative links in bundle `index.md` files and `.agents/skills/index.md`), then ask whether to start the first flow (`/flow:spec` or `/flow:prd`).

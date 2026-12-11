@@ -11,6 +11,7 @@ import path from "node:path";
 
 import { readTextSafe, resolveConfinedPath, toPosixRelative } from "../core/fs-io.mjs";
 import { FrontmatterDocument } from "../core/frontmatter.mjs";
+import { normalizeHarnessId, resolveHarnessId } from "../core/harness-skills.mjs";
 import { resolveWorktreeContext } from "../core/worktree.mjs";
 
 const SQL_PATH_RE = /(?:^|\/)(?:migrations|alembic|queries|sql)(?:\/|$)|\.sql$/i;
@@ -50,7 +51,7 @@ export class ReviewRoster {
    *   range?: string,
    *   specPath?: string | null,
    *   mode?: "auto" | "single" | "dual" | "committee" | "simplify",
-   *   harness?: string,
+   *   harness?: string | null,
    *   authorVendor?: string | null,
    *   router?: any,
    * }} [options]
@@ -61,7 +62,7 @@ export class ReviewRoster {
       range = "HEAD~1..HEAD",
       specPath = null,
       mode = "auto",
-      harness = "agy",
+      harness = null,
       authorVendor = null,
       router = null,
     } = {},
@@ -69,6 +70,7 @@ export class ReviewRoster {
     const root = path.resolve(workspacePath);
     const { effectiveAgentsRoot: effectiveRoot } = resolveWorktreeContext(root);
     range = ReviewRoster.normalizeRange(range);
+    harness = normalizeHarnessId(harness || resolveHarnessId().harness);
     const diffInfo = ReviewRoster.#inspectDiff(root, range);
 
     let specDegraded = false;
@@ -240,6 +242,7 @@ export class ReviewRoster {
     return {
       range,
       workspace: root,
+      harness,
       mode: isSmallSingleSurface ? "single" : mode === "committee" ? "committee" : mode === "simplify" ? "simplify" : "dual",
       spec_path: resolvedSpecRel,
       escalation_reasons: escalationReasons,

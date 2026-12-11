@@ -314,6 +314,11 @@ else
     fi
     if ! command -v flow >/dev/null 2>&1; then
       BASE_MSG="$BASE_MSG Zero-install CLI: run node \"$HOOK_DIR/../bin/flow.mjs\" <cmd> (or npx --yes --package github:cofin/flow flow-okf validate; optional PATH shim: node \"$HOOK_DIR/../bin/flow.mjs\" install-cli)."
+    else
+      CLI_VERSION_NOTE="$(flow_cli_version_note "$(dirname -- "$HOOK_DIR")")"
+      if [ -n "$CLI_VERSION_NOTE" ]; then
+        BASE_MSG="$BASE_MSG $CLI_VERSION_NOTE"
+      fi
     fi
   else
     case "$HARNESS" in

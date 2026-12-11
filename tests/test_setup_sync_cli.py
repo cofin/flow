@@ -521,3 +521,202 @@ def test_worktree_bootstrap_never_links_over_tracked_agents(tmp_path: Path, poli
     _flow(wt, "worktree", "bootstrap")
     assert not (wt / ".agents").exists()
     assert _git(wt, "status", "--porcelain", "--", ".agents").startswith("D")
+
+
+def test_setup_audit_flags_outdated_okf_version_and_apply_migrates(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    state_path = tmp_path / ".agents" / "setup-state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["okf_version"] = "0.2"
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.2"\ntitle: Root\ndescription: Root bundle.\n---\n\n# Root\n',
+        encoding="utf-8",
+    )
+    (bundle / "knowledge").mkdir()
+    (bundle / "knowledge" / "guide.md").write_text(
+        "---\ntype: Guide\ntitle: Guide\ndescription: A guide.\nresource: knowledge/guide.md\n---\n\n# Guide\n",
+        encoding="utf-8",
+    )
+
+    audit = _flow(tmp_path, "setup", "audit")
+    outdated = [i for i in audit["issues"] if i["code"] == "okf_version_outdated"]
+    assert sorted(i["path"] for i in outdated) == [".agents/bundles/index.md", ".agents/setup-state.json"]
+    assert all(i["auto_fixable"] and "flow okf migrate" in i["message"] for i in outdated)
+    assert audit["needs_migration"] is True
+    summary = audit["okf_validation"]
+    assert summary["okf_version"] == "0.2"
+    assert summary["by_code"]["W119"] == 1
+    assert summary["top_codes"][0] == {"code": "W119", "level": "warning", "count": 1}
+    assert summary["warnings"] >= 1
+
+    applied = _flow(tmp_path, "setup", "apply")
+    assert "okf_migrated" in applied["actions"]
+    assert 'okf_version: "0.3"' in (bundle / "index.md").read_text(encoding="utf-8")
+    assert "resource: /knowledge/guide.md" in (bundle / "knowledge" / "guide.md").read_text(encoding="utf-8")
+    assert json.loads(state_path.read_text(encoding="utf-8"))["okf_version"] == "0.3"
+    after = _flow(tmp_path, "setup", "audit")
+    assert "okf_version_outdated" not in _codes(after)
+    assert "W119" not in after["okf_validation"]["by_code"]
+
+
+WORKFLOW_MD = """---
+type: Guide
+title: Workflow
+description: Verification commands.
+---
+
+# Workflow
+
+```bash
+# fast chapter check (< 60s - run once per chapter group): make lint-all && make lint
+# full release check (run once at finish): make check && make core-wheel-check && make missing-target
+# docs check: make docs && make -f docs/Makefile html && make -C sub anything
+```
+
+## Fast Chapter Gate
+
+- `just clippy-all` then `npm run test`
+"""
+
+
+def test_setup_audit_checks_fast_chapter_check_and_make_targets(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "knowledge").mkdir()
+    (bundle / "knowledge" / "workflow.md").write_text(WORKFLOW_MD, encoding="utf-8")
+    marker = tmp_path / "executed"
+    (tmp_path / "Makefile").write_text(
+        f"X := $(shell touch {marker})\n.PHONY: lint check\nlint check:\n\t+touch {marker}\n"
+        "%-wheel-check: ; @echo $@\ninclude mk/docs.mk\nVAR = not:a-rule\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mk").mkdir()
+    (tmp_path / "mk" / "docs.mk").write_text("docs:: build\n\t@echo docs\n", encoding="utf-8")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "Makefile").write_text("html:\n\t@echo html\n", encoding="utf-8")
+
+    audit = _flow(tmp_path, "setup", "audit")
+    workflow_rel = ".agents/bundles/knowledge/workflow.md"
+    slow = [i for i in audit["issues"] if i["code"] == "fast_check_slow_target"]
+    assert [i["message"].split("'")[1] for i in slow] == ["lint-all"]
+    assert all(i["path"] == workflow_rel and "slow_check_targets" in i["suggestion"] for i in slow)
+    unresolved = sorted(i["message"].split("'")[1] for i in audit["issues"] if i["code"] == "make_target_unresolved")
+    assert unresolved == ["make lint-all", "make missing-target"]
+    assert not marker.exists()
+    fast = audit["fast_check"]
+    assert fast["commands"] == ["make lint-all && make lint", "just clippy-all", "npm run test"]
+    assert fast["make"]["makefile"] == "Makefile"
+    assert audit["needs_migration"] is False
+
+    state_path = tmp_path / ".agents" / "setup-state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["workflow_preferences"]["slow_check_targets"] = ["clippy-*"]
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    custom = _flow(tmp_path, "setup", "audit")
+    assert [i["message"].split("'")[1] for i in custom["issues"] if i["code"] == "fast_check_slow_target"] == [
+        "clippy-all"
+    ]
+
+    (tmp_path / "Makefile").unlink()
+    bare = _flow(tmp_path, "setup", "audit")["fast_check"]["make"]
+    assert bare["makefile"] is None
+    assert {u["target"] for u in bare["unresolved"]} == {
+        "lint-all",
+        "lint",
+        "check",
+        "core-wheel-check",
+        "missing-target",
+        "docs",
+    }
+    assert all("no GNUmakefile" in u["detail"] for u in bare["unresolved"])
+
+
+def _parse_flow_error(*argv: str) -> str:
+    assert NODE_BIN is not None
+    js = (
+        f"import {{ parseFlowFlags }} from {json.dumps(FLOW_BIN.as_uri())};"
+        f"try {{ parseFlowFlags({json.dumps(list(argv))}); process.stdout.write('ok'); }}"
+        "catch (err) { process.stdout.write(err.message); }"
+    )
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    return proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("argv", "expected"),
+    [
+        (
+            ["spec", "claim", "x", "--bogus"],
+            "Unknown flag '--bogus' for 'flow spec claim'. Run 'flow spec claim --help'.",
+        ),
+        (["okf", "scan", "--bogus=1"], "Unknown flag '--bogus' for 'flow okf scan'. Run 'flow okf scan --help'."),
+        (["spec", "--bogus", "claim"], "Unknown flag '--bogus' for 'flow spec'. Run 'flow spec --help'."),
+        (["install-cli", "--force"], "Unknown flag '--force' for 'flow install-cli'. Run 'flow install-cli --help'."),
+        (["spec", "--flow", "a", "claim"], "ok"),
+        (["spec", "--branch", "b", "pr"], "ok"),
+        (
+            ["spec", "share", "a", "--branch"],
+            "Unknown flag '--branch' for 'flow spec share'. Run 'flow spec share --help'.",
+        ),
+        (["health", "scan", "--format", "json"], "ok"),
+        (["nosuch", "--anything"], "ok"),
+    ],
+)
+def test_flow_flags_reject_flags_the_command_does_not_read(argv: list[str], expected: str) -> None:
+    assert _parse_flow_error(*argv) == expected
+
+
+def _install_cli(tmp_path: Path, bin_dir: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    assert NODE_BIN is not None
+    env = {"FLOW_CLI_BIN_DIR": str(bin_dir), "PATH": str(bin_dir), "HOME": str(tmp_path)}
+    return subprocess.run(
+        [NODE_BIN, str(FLOW_BIN), "install-cli", *args],
+        cwd=str(tmp_path),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+
+
+def test_install_cli_status_separates_existing_stale_shim_from_current(tmp_path: Path) -> None:
+    import sys
+
+    if sys.platform == "win32":
+        pytest.skip("POSIX symlink shim")
+    other = tmp_path / "other-install"
+    (other / "bin").mkdir(parents=True)
+    (other / "bin" / "flow.mjs").write_text("// old\n", encoding="utf-8")
+    (other / "package.json").write_text(json.dumps({"name": "flow", "version": "0.0.1"}), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "flow").symlink_to(other / "bin" / "flow.mjs")
+    this_version = json.loads((REPO_ROOT / "package.json").read_text(encoding="utf-8"))["version"]
+
+    stale = json.loads(_install_cli(tmp_path, bin_dir, "--status", "--json").stdout)
+    assert (stale["exists"], stale["current"], stale["installed"]) == (True, False, False)
+    assert stale["target"] == str((other / "bin" / "flow.mjs").resolve())
+    assert stale["target_version"] == "0.0.1"
+    assert stale["version"] == this_version
+    assert stale["on_path"] is True
+
+    text = _install_cli(tmp_path, bin_dir, "--status").stdout
+    assert "exists=true, current=false" in text
+    assert "(v0.0.1)" in text
+    assert (
+        f"""points at another Flow install, not this one (v{this_version}). Run 'node "{FLOW_BIN}" install-cli'"""
+        in text
+    )
+
+    _install_cli(tmp_path, bin_dir)
+    current = json.loads(_install_cli(tmp_path, bin_dir, "--status", "--json").stdout)
+    assert (current["exists"], current["current"], current["target_version"]) == (True, True, this_version)
+    assert "another Flow install" not in _install_cli(tmp_path, bin_dir, "--status").stdout
+
+    (bin_dir / "flow").unlink()
+    missing_text = _install_cli(tmp_path, bin_dir, "--status").stdout
+    assert "exists=false, current=false, target=none" in missing_text
+    assert "install-cli' to install it." in missing_text

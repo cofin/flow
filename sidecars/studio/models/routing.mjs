@@ -140,6 +140,8 @@ export class AdaptiveModelRouter {
   /**
    * Rank eligible `(model, effort)` candidates for a task and enforce the
    * strong-model capability floor for planning and high-risk review.
+   * `degraded` means the inventory has models but none meets the need; an empty inventory
+   * sets `inventory_empty` instead.
    *
    * @param {any[]} candidates
    * @param {{
@@ -176,12 +178,16 @@ export class AdaptiveModelRouter {
     );
 
     if (eligible.length === 0) {
+      const inventoryEmpty = !candidates || candidates.length === 0;
       return {
         model: null,
         effort: needsStrongModel ? "xhigh" : taskKind === "sync" ? "low" : "medium",
         role: needsStrongModel ? "strong" : taskKind === "sync" ? "light" : "standard",
-        degraded: true,
-        degraded_reason: "No eligible tool-calling models found in harness inventory.",
+        degraded: !inventoryEmpty,
+        degraded_reason: inventoryEmpty
+          ? null
+          : "No inventory model is usable (quota exhausted, no tool calling, or context window too small).",
+        inventory_empty: inventoryEmpty,
         fallback_chain: [],
       };
     }
@@ -252,6 +258,7 @@ export class AdaptiveModelRouter {
       degraded_reason: degraded
         ? `Selected model capability (${winner.capability_index}) is below strong-model floor (${STRONG_CAPABILITY_FLOOR}).`
         : null,
+      inventory_empty: false,
       fallback_chain: fallbackChain.slice(0, 6),
     };
   }

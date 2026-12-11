@@ -1653,12 +1653,12 @@ export class SpecPrPublisher {
     if (!cleanFlow) throw new Error("flowId is required.");
     if (fs.existsSync(path.join(this.effectiveRoot, "plugin.json")) || this.setup.ignore_policy === "local-only") {
       throw new Error(
-        `Cannot commit .agents specs onto code branches when ignore_policy is local-only or in a plugin repository; use 'flow spec share ${cleanFlow} --branch' instead.`,
+        `Cannot commit .agents specs onto code branches when ignore_policy is local-only or in a plugin repository; use 'flow spec share ${cleanFlow}' instead.`,
       );
     }
     if (this.git.readGit(["check-ignore", "-q", this.setup.root_directory || ".agents"]).status === 0) {
       throw new Error(
-        `Directory '${this.setup.root_directory || ".agents"}' is gitignored; update ignore_policy to 'shared' or use 'flow spec share ${cleanFlow} --branch'.`,
+        `Directory '${this.setup.root_directory || ".agents"}' is gitignored; update ignore_policy to 'shared' or use 'flow spec share ${cleanFlow}'.`,
       );
     }
 

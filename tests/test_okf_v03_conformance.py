@@ -213,7 +213,9 @@ def test_preflight_plan_anchors_use_content_hash_for_markdown(tmp_path: Path) ->
     bundle = tmp_path / ".agents" / "bundles"
     _write(bundle / "index.md", '---\nokf_version: "0.3"\n---\n\n# Root\n')
     _write(tmp_path / "docs" / "auth.md", CONCEPT)
-    _write(tmp_path / "src" / "core.py", "def run():\n    return 1\n")
+    _write(
+        tmp_path / "src" / "core.py", "def run():\n    return 1\n\n\nclass Pool:\n    def reset(self):\n        pass\n"
+    )
     plan = _commit_all(tmp_path, "docs: auth")
     _write(
         bundle / "specs" / "anchors" / "spec.md",
@@ -226,6 +228,8 @@ def test_preflight_plan_anchors_use_content_hash_for_markdown(tmp_path: Path) ->
         "repo:src/core.py::run",
         "repo:src/core.py:1-2",
         "repo:src/core.py::Vanished",
+        "repo:src/core.py::Pool::reset",
+        "repo:src/core.py::Pool.gone",
         "repo:src/gone.py",
         "127.0.0.1:8080",
         "localhost:3000",
@@ -258,7 +262,7 @@ def test_preflight_plan_anchors_use_content_hash_for_markdown(tmp_path: Path) ->
     missing = [f["message"] for f in findings if f["code"] == "TARGET_PATH_MISSING"]
     assert len(missing) == 1 and "'src/gone.py'" in missing[0]
     symbols = [f["message"] for f in findings if f["code"] == "TARGET_SYMBOL_MISSING"]
-    assert len(symbols) == 1 and "'Vanished'" in symbols[0]
+    assert len(symbols) == 2 and "'Vanished'" in symbols[0] and "'Pool.gone'" in symbols[1]
     assert not any(f["code"] == "PLAN_ANCHORS_STALE" for f in findings)
 
     _write(tmp_path / "docs" / "auth.md", CONCEPT_REFORMATTED)
@@ -442,6 +446,39 @@ def test_bundle_graph_resolves_repo_sources_against_workspace(tmp_path: Path) ->
         ("repo:src/a.py::Vanished", "missing_symbol"),
         ("repo:../../etc/passwd", "outside_workspace"),
     }
+
+
+def test_bundle_graph_checks_every_symbol_segment(tmp_path: Path) -> None:
+    """`Type::method` equals `Type.method`, and the last segment must occur as a definition."""
+    _write(
+        tmp_path / "src" / "session" / "connection.rs",
+        "pub struct Connection {}\n\nimpl Connection {\n    pub async fn reset_for_pool_return(&mut self) {}\n}\n",
+    )
+    _write(
+        tmp_path / "src" / "a.py", "class Runner:\n    # mentioned only in prose\n    def run(self):\n        pass\n"
+    )
+    rs = "repo:src/session/connection.rs::Connection"
+    refs = {
+        f"{rs}::reset_for_pool_return": None,
+        f"{rs}.reset_for_pool_return": None,
+        rs: None,
+        f"{rs}::anything": "missing_symbol",
+        f"{rs}.anything": "missing_symbol",
+        "repo:src/a.py::Runner.run": None,
+        "repo:src/a.py::Runner.mentioned": "missing_symbol",
+    }
+    bundle = tmp_path / ".agents" / "bundles"
+    sources = "".join(f"  - id: s{i}\n    resource: {ref}\n" for i, ref in enumerate(refs))
+    _write(
+        bundle / "knowledge" / "session.md",
+        f"---\ntype: Concept\ntitle: Session\ndescription: Session.\nsources:\n{sources}---\n\n# Session\n",
+    )
+    js = (
+        f"import {{ BundleGraph }} from {json.dumps(GRAPH_URI)};"
+        f"const g = BundleGraph.load({json.dumps(str(bundle))});"
+        "process.stdout.write(JSON.stringify(g.notes[0].repoSources) + '\\n');"
+    )
+    assert {r["resource"]: r["problem"] for r in _node(js)} == refs
 
 
 def test_studio_catalog_indexes_underscore_root_and_checks_repo_sources(tmp_path: Path) -> None:

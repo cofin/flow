@@ -7,6 +7,34 @@ import os from "node:os";
 import path from "node:path";
 
 /**
+ * @param {string} a
+ * @param {string} b
+ */
+function samePath(a, b) {
+  if (path.resolve(a) === path.resolve(b)) return true;
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Version from a Flow install's `package.json`, or `null` when unreadable.
+ *
+ * @param {string} root
+ * @returns {string | null}
+ */
+function readInstallVersion(root) {
+  try {
+    const version = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8")).version;
+    return typeof version === "string" && version ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Installs and checks `~/.local/bin/flow` (or `flow.cmd` on Windows) pointing at `bin/flow.mjs`.
  */
 export class CliShimInstaller {
@@ -35,23 +63,33 @@ export class CliShimInstaller {
   }
 
   /**
-   * Report whether the `flow` shim is installed and whether `binDir` is on `PATH`.
+   * Report the `flow` shim: whether it `exists`, whether it is `current` (runs this install),
+   * the script it runs (`target`) with that install's version, and whether `binDir` is on `PATH`.
    */
   status() {
     const shim = this.shimPath;
-    const target = this.targetScript;
-    let installed = false;
+    const expected = this.targetScript;
+    let exists = false;
+    /** @type {string | null} */
+    let target = null;
     try {
       const st = fs.lstatSync(shim);
+      exists = true;
       if (st.isSymbolicLink()) {
-        const linked = path.resolve(path.dirname(shim), fs.readlinkSync(shim));
-        installed = linked === target;
+        target = path.resolve(path.dirname(shim), fs.readlinkSync(shim));
+        try {
+          target = fs.realpathSync(target);
+        } catch {
+          // Dangling link: report the recorded target.
+        }
       } else if (st.isFile()) {
-        installed = true;
+        const quoted = [...fs.readFileSync(shim, "utf8").matchAll(/"([^"\r\n]+)"/g)].map((m) => m[1]);
+        target = quoted.find((p) => path.basename(p) === "flow.mjs") || null;
       }
     } catch {
-      installed = false;
+      // Absent or unreadable shim.
     }
+    const current = Boolean(target) && samePath(/** @type {string} */ (target), expected);
 
     const pathSep = process.platform === "win32" ? ";" : ":";
     const pathDirs = String(this.env.PATH || "")
@@ -59,9 +97,14 @@ export class CliShimInstaller {
       .filter(Boolean)
       .map((dir) => path.resolve(dir));
     return {
-      installed,
+      installed: current,
+      exists,
+      current,
       shim_path: shim,
-      target_path: target,
+      target,
+      target_version: target ? readInstallVersion(path.dirname(path.dirname(target))) : null,
+      target_path: expected,
+      version: readInstallVersion(this.pluginRoot),
       bin_dir: this.binDir,
       on_path: pathDirs.includes(this.binDir),
     };
