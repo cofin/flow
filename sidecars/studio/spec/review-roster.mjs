@@ -11,7 +11,9 @@ import path from "node:path";
 
 import { readTextSafe, resolveConfinedPath, toPosixRelative } from "../core/fs-io.mjs";
 import { FrontmatterDocument } from "../core/frontmatter.mjs";
+import { HARNESS_OVERRIDE_HINT, resolveHarnessId } from "../core/harness-skills.mjs";
 import { resolveWorktreeContext } from "../core/worktree.mjs";
+import { AdaptiveModelRouter } from "../models/routing.mjs";
 
 const SQL_PATH_RE = /(?:^|\/)(?:migrations|alembic|queries|sql)(?:\/|$)|\.sql$/i;
 const AUTH_PATH_RE = /(?:auth|security|iam|oauth|iap|token|credential|crypto|permission|rbac|acl)/i;
@@ -43,6 +45,37 @@ function gitSupportsEndOfOptions() {
 
 export class ReviewRoster {
   /**
+   * Resolve the harness, discover its models through `catalog`, and plan a roster routed over them.
+   * Adds `harness_source`, plus `override_hint` when the inventory is empty.
+   *
+   * @param {string} workspacePath
+   * @param {{
+   *   catalog: { discoverHarnessCatalog: (options: { harness: string }) => Promise<any[]> },
+   *   harness?: string | null,
+   *   env?: NodeJS.ProcessEnv,
+   *   range?: string,
+   *   specPath?: string | null,
+   *   mode?: "auto" | "single" | "dual" | "committee" | "simplify",
+   *   authorVendor?: string | null,
+   * }} options
+   */
+  static async planForHarness(workspacePath, { catalog, harness = null, env = process.env, ...planOptions }) {
+    const resolved = resolveHarnessId({ explicit: harness, env });
+    const candidates = await catalog.discoverHarnessCatalog({ harness: resolved.harness });
+    const router = new AdaptiveModelRouter();
+    const plan = ReviewRoster.plan(workspacePath, {
+      ...planOptions,
+      harness: resolved.harness,
+      router: { route: (rOpts) => router.select(candidates, rOpts) },
+    });
+    return {
+      ...plan,
+      harness_source: resolved.source,
+      ...(plan.inventory_empty ? { override_hint: HARNESS_OVERRIDE_HINT } : {}),
+    };
+  }
+
+  /**
    * Plan a deterministic review roster for a workspace Git range and optional spec.
    *
    * @param {string} workspacePath
@@ -50,10 +83,12 @@ export class ReviewRoster {
    *   range?: string,
    *   specPath?: string | null,
    *   mode?: "auto" | "single" | "dual" | "committee" | "simplify",
-   *   harness?: string,
+   *   harness?: string | null,
    *   authorVendor?: string | null,
    *   router?: any,
+   *   env?: NodeJS.ProcessEnv,
    * }} [options]
+   *   `harness` defaults to the one resolved from `env`.
    */
   static plan(
     workspacePath,
@@ -61,14 +96,16 @@ export class ReviewRoster {
       range = "HEAD~1..HEAD",
       specPath = null,
       mode = "auto",
-      harness = "agy",
+      harness = null,
       authorVendor = null,
       router = null,
+      env = process.env,
     } = {},
   ) {
     const root = path.resolve(workspacePath);
     const { effectiveAgentsRoot: effectiveRoot } = resolveWorktreeContext(root);
     range = ReviewRoster.normalizeRange(range);
+    harness = resolveHarnessId({ explicit: harness, env }).harness;
     const diffInfo = ReviewRoster.#inspectDiff(root, range);
 
     let specDegraded = false;
@@ -240,6 +277,8 @@ export class ReviewRoster {
     return {
       range,
       workspace: root,
+      harness,
+      inventory_empty: Boolean(advRoute.inventory_empty),
       mode: isSmallSingleSurface ? "single" : mode === "committee" ? "committee" : mode === "simplify" ? "simplify" : "dual",
       spec_path: resolvedSpecRel,
       escalation_reasons: escalationReasons,

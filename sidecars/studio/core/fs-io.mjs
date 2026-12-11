@@ -9,6 +9,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { normalizeHarnessId } from "./harness-skills.mjs";
+
 const IS_WIN = process.platform === "win32";
 const LIVE_STATE_TTL_MS = 10 * 60 * 1000;
 const KNOWN_CLAIM_HARNESSES = new Set(["agy", "claude", "codex", "cursor", "opencode", "vscode", "cli"]);
@@ -709,11 +711,12 @@ export class StudioStateStore {
    * @param {{ harness: string, model: string, effort?: string, reason?: string, ttlMs?: number, nowMs?: number }} params
    */
   recordCooldown({ harness, model, effort = "default", reason = "rate_limit", ttlMs = 180000, nowMs = Date.now() }) {
-    const key = `${String(harness || "").toLowerCase()}:${model}:${effort || "default"}`;
+    const harnessId = normalizeHarnessId(harness);
+    const key = `${harnessId}:${model}:${effort || "default"}`;
     const untilMs = nowMs + Math.max(5000, Number(ttlMs) || 180000);
     return this.update((s) => {
       s.modelCooldowns[key] = {
-        harness: String(harness || "").toLowerCase(),
+        harness: harnessId,
         model,
         effort: effort || "default",
         reason,
@@ -733,8 +736,9 @@ export class StudioStateStore {
    */
   getAvailabilityFactor(harness, model, effort = "default", nowMs = Date.now()) {
     const state = this.load();
-    const exactKey = `${String(harness || "").toLowerCase()}:${model}:${effort || "default"}`;
-    const baseKey = `${String(harness || "").toLowerCase()}:${model}:default`;
+    const harnessId = normalizeHarnessId(harness);
+    const exactKey = `${harnessId}:${model}:${effort || "default"}`;
+    const baseKey = `${harnessId}:${model}:default`;
     const hit = state.modelCooldowns[exactKey] || state.modelCooldowns[baseKey];
     if (!hit || !Number.isFinite(Number(hit.untilMs))) return 1.0;
     if (nowMs >= Number(hit.untilMs)) return 1.0;

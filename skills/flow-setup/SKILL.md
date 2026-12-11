@@ -27,12 +27,12 @@ Use for Flow `setup` (`/flow-setup` in Antigravity and Cursor, `/flow:flow-setup
    - Generate domain skills (`.agents/skills/<domain>/SKILL.md` `<= 200` lines + `references/*.md`), review skills (`.agents/skills/review-<domain>/SKILL.md` + `references/checklist.md` + `references/false-positive-suppressions.md`), and `.agents/skills/index.md`. Pair them with project subagents (`.agents/agents/<domain>-reviewer.md` and `.agents/agents/<domain>-specialist.md`) using H1 headings, `mainAgent: false`, `subagent: true`, `model: inherit`, and `commandExecutionPolicy: sandbox`.
 4. **Worktrees, Permissions, `Stop` Hooks, `AGENTS.md`, & Setup State**:
    - Ask once whether `.agents/` is **`shared`** (tracked in Git, Recommended) or **`local-only`** (stealth mode via `.git/info/exclude`). In linked `git worktree` checkouts, edit worktree `.agents/` when `shared` or the primary checkout's `.agents/` when `local-only`, and verify `.venv` / `node_modules` symlinks.
-   - Offer opt-in non-destructive harness permissions (`.claude/settings.local.json` with backup, Codex `writable_roots`, `.cursor/hooks.json`, `opencode.json`). Update root `AGENTS.md` (preserving `<!-- project-customization: start -->` blocks) and write `.agents/setup-state.json` (`workflow_preferences.ignore_policy`, `workflow_preferences.model_routing: "auto"`).
+   - Offer opt-in non-destructive harness permissions (`.claude/settings.local.json` with backup, Codex `writable_roots`, `.cursor/hooks.json`, `opencode.json`). Update root `AGENTS.md` (preserving `<!-- project-customization: start -->` blocks) and write `.agents/setup-state.json` (`okf_version: "0.3"`, `workflow_preferences.ignore_policy`, `workflow_preferences.model_routing: "auto"`).
 
 ## Guardrails
 
 - Never copy Flow's global plugin skills (`flow`, `flow-*`, `okf`, `debloat`, `multi-harness-plugins`) into `.agents/skills/`, so repositories stay on one version without stale duplicates.
-- Cite real repository paths (`path/to/file::Symbol`) in `sources:` and `[^id]` footnotes for every knowledge chapter so claims remain checkable against code.
+- Cite workspace files in frontmatter `sources[].resource` as `repo:path/to/file::Symbol` (bundle files as `/path` or file-relative), and use bare `path/to/file::Symbol` only in prose and `[^id]` footnotes, so claims remain checkable.
 - Preserve existing developer content inside `<!-- project-customization: start -->` and `<!-- truth: start -->` blocks during alignment so re-running setup never drops team rules.
 
 ## Example
@@ -40,6 +40,7 @@ Use for Flow `setup` (`/flow-setup` in Antigravity and Cursor, `/flow:flow-setup
 ```bash
 flow setup audit --json
 flow setup apply --migrate-specs --policy shared
+flow agents sync --harness claude,codex
 ```
 
 ## Output

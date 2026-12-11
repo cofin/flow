@@ -240,3 +240,39 @@ flow_sibling_plugin_present() {
   fi
   return 1
 }
+
+# Print the `version` from "$1/package.json", or nothing when unreadable.
+flow_package_version() {
+  sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n 1
+}
+
+# Print the "name" field of the package.json under $1, or nothing.
+flow_package_name() {
+  sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$1/package.json" 2>/dev/null | head -n 1
+}
+
+# Print a note when the `flow` on PATH runs a Flow install (`bin/flow.mjs` of package `flow`) whose version differs from the plugin at $1; silent otherwise.
+flow_cli_version_note() {
+  _fcv_bin="$(command -v flow 2>/dev/null)" || return 0
+  [ -n "$_fcv_bin" ] || return 0
+  _fcv_target="$_fcv_bin"
+  if [ -L "$_fcv_bin" ]; then
+    _fcv_target="$(readlink "$_fcv_bin" 2>/dev/null)" || return 0
+    case "$_fcv_target" in
+      /*) ;;
+      *) _fcv_target="$(dirname -- "$_fcv_bin")/$_fcv_target" ;;
+    esac
+  fi
+  case "$_fcv_target" in
+    */bin/flow.mjs) ;;
+    *) return 0 ;;
+  esac
+  _fcv_root="$(dirname -- "$(dirname -- "$_fcv_target")")"
+  [ "$(flow_package_name "$_fcv_root")" = "flow" ] || return 0
+  _fcv_cli="$(flow_package_version "$_fcv_root")"
+  _fcv_plugin="$(flow_package_version "$1")"
+  if [ -n "$_fcv_cli" ] && [ -n "$_fcv_plugin" ] && [ "$_fcv_cli" != "$_fcv_plugin" ]; then
+    printf 'The flow CLI on PATH is v%s but this plugin is v%s; repoint it: node "%s/bin/flow.mjs" install-cli.' "$_fcv_cli" "$_fcv_plugin" "$1"
+  fi
+  return 0
+}

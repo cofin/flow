@@ -30,7 +30,7 @@ Choose the lightest execution mechanism that fits the job, route live model role
 
 ### 2. Route Models Without Hardcoding IDs
 
-1. Query `flow models route --task-kind <kind> --json` to pick `(model, effort)` dynamically for `strong`, `standard`, `fast`, or `light` roles. Keep user overrides in `~/.config/flow/models.json`, never inside tracked repo specs or skills.
+1. Query `flow models route --task-kind <kind> --json` to pick `(model, effort)` dynamically for `strong`, `standard`, `fast`, or `light` roles; the harness is detected from the environment and `--harness <id>` overrides it. Stamp `planning_quality: degraded` only when the route returns `degraded: true`; `inventory_empty: true` (no models found for the harness) is not degraded, so rerun with `--harness <id>`. Keep user overrides in `~/.config/flow/models.json`, never inside tracked repo specs or skills.
 2. Materialize harness-specific agent profiles with `flow models materialize --harness <harness>` when delegating to `claude`, `codex`, `cursor`, `vscode`, or `opencode`.
 3. Reserve the `strong` role for planning, spec review, bug diagnosis, and cross-vendor checks. Use `standard` or `fast` for well-scoped implementation tasks with compact briefs.
 

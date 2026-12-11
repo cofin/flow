@@ -831,17 +831,14 @@ export class StudioApiService {
     }
 
     if (routePath === "/api/review-plan") {
-      const ws = this.resolveWorkspace(data);
-      const harness = String(data.harness || "agy");
-      const candidates = await this.harnessRunner.modelCatalog.discoverHarnessCatalog({ harness });
-      const router = new AdaptiveModelRouter();
-      return ReviewRoster.plan(ws, {
+      return ReviewRoster.planForHarness(this.resolveWorkspace(data), {
+        catalog: this.harnessRunner.modelCatalog,
+        harness: data.harness,
+        env: this.env,
         range: String(data.range || "HEAD~1..HEAD"),
         specPath: data.specPath || null,
         mode: String(data.mode || "auto"),
-        harness,
         authorVendor: data.authorVendor || null,
-        router: { route: (rOpts) => router.select(candidates, rOpts) },
       });
     }
 

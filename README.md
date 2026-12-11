@@ -115,14 +115,24 @@ Install the packaged plugin. It registers Flow's skills and subagents and adds t
 opencode plugin add github:cofin/flow
 ```
 
-For local development, add the checkout directory to the OpenCode `plugins` configuration instead.
+`github:cofin/flow` is the only supported specifier. `opencode plugin update` handles npm plugins only, so upgrade a Git install by removing it, clearing its cached build, and adding it again (restart `opencode serve` if it runs as a service):
+
+```bash
+opencode plugin remove github:cofin/flow
+rm -rf ~/.cache/opencode/npm/git-flow-*
+opencode plugin add github:cofin/flow
+```
+
+Flow warns at startup when it is registered more than once (other `plugin`/`plugins` specifiers, `~/.config/opencode/plugins/flow*`, `~/.config/opencode/flow`) and when a newer release exists. Remove every registration except `github:cofin/flow`. Set `FLOW_UPDATE_CHECK=0` to skip the release check.
+
+For local development, add the checkout directory to the OpenCode `plugins` configuration instead of the Git specifier.
 
 If OpenCode reports `Plugin must export a default definition with an id and an effect or setup function` for `~/.config/opencode/plugins/flow.js`, that file is a standalone copy from before Flow 0.26 that OpenCode V2 rejects. Delete it and install the package with the command above.
 
 ### VS Code / Copilot ( plus Windsurf & Positron )
 
 1. **Chat / Agent Plugin**: Install Flow through **Chat: Install Plugin From Source**. From a local checkout, `make install-vscode` builds and installs the extension.
-2. **Flow Studio Extension (`vscode-extension/`)**: Run the one-line installer (no Git clone needed). It installs the release `.vsix` with each editor CLI on `PATH`; from a Remote-SSH or WSL terminal it installs on the remote host. Then reload the window (`Developer: Reload Window`):
+2. **Flow Studio Extension (`vscode-extension/`)**: Run the one-line installer (no Git clone needed). It installs the release `.vsix` (or builds it from the package when the release has none) with each editor CLI on `PATH`, and exits non-zero when no editor CLI is found; from a Remote-SSH or WSL terminal it installs on the remote host. Then reload the window (`Developer: Reload Window`):
 
 ```bash
 # Install into every editor CLI on PATH (code, code-insiders, cursor, windsurf, positron)

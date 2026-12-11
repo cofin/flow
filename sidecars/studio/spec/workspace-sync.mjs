@@ -10,6 +10,7 @@ import { GitRunner } from "../core/git.mjs";
 import { DEFAULT_SPEC_BRANCH } from "../core/worktree.mjs";
 import { AgentsBranchSync, OrphanSpecBranchSync } from "./git-spec-branch.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
+import { escapeRegExp } from "../knowledge/okf-v03.mjs";
 import { SpecActivity } from "./spec-activity.mjs";
 import { SpecEngine, taskRefPath, writeTaskUpdates } from "./spec-engine.mjs";
 
@@ -398,9 +399,7 @@ export class WorkspaceSync {
 
   static #commitNamesTask(message, spec, task) {
     const names = task.worksheet_format === "checklist" ? [task.id] : [task.id, task.stem, task.short_id];
-    const escaped = names
-      .filter(Boolean)
-      .map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const escaped = names.filter(Boolean).map(escapeRegExp);
     if (escaped.length === 0) return false;
     return new RegExp(`(?:^|[^A-Za-z0-9_:])(?:${escaped.join("|")})(?![A-Za-z0-9_])`).test(message);
   }

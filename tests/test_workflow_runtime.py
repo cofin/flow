@@ -717,3 +717,53 @@ def test_fence_untrusted_output_redacts_and_neutralizes_closing_tags() -> None:
     assert "FAILED tests/test_x.py::test_y - AssertionError" in inner
     assert "max_tokens: 5 and token == expected" in inner
     assert redact_secrets("nothing secret here") == "nothing secret here"
+
+
+FLOW_GROUPS = {
+    "sync",
+    "status",
+    "spec",
+    "tasks",
+    "setup",
+    "okf",
+    "catalog",
+    "review",
+    "models",
+    "agent",
+    "agents",
+    "git",
+}
+
+
+def _workflow_cli_argvs() -> list[list[str]]:
+    """`flow <group> <action> --flag ...` argv literals in shipped workflow scripts, flags only."""
+    argvs: list[list[str]] = []
+    for script in sorted((REPO_ROOT / "workflows").rglob("*.py")):
+        for node in ast.walk(ast.parse(script.read_text(encoding="utf-8"), filename=str(script))):
+            if not isinstance(node, ast.List) or len(node.elts) < 2:
+                continue
+            words = [e.value for e in node.elts if isinstance(e, ast.Constant) and isinstance(e.value, str)]
+            if len(words) < 2 or words[0] not in FLOW_GROUPS or words[0] != getattr(node.elts[0], "value", None):
+                continue
+            argvs.append([words[0], words[1], *(w for w in words[2:] if w.startswith("--"))])
+    return argvs
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node is required")
+def test_workflow_cli_calls_use_flags_the_command_reads() -> None:
+    """Every flow CLI call built in workflows/ passes flag-schema validation."""
+    assert NODE_BIN is not None
+    argvs = _workflow_cli_argvs()
+    assert any(argv[:2] == ["models", "route"] for argv in argvs)
+    js = (
+        f"import {{ parseFlowFlags }} from {json.dumps((REPO_ROOT / 'bin' / 'flow.mjs').as_uri())};"
+        f"const errors = [];"
+        f"for (const argv of {json.dumps(argvs)}) {{"
+        "  try { parseFlowFlags(argv); } catch (err) { errors.push(err.message); }"
+        "}"
+        "process.stdout.write(JSON.stringify(errors));"
+    )
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
+    )
+    assert json.loads(proc.stdout) == []

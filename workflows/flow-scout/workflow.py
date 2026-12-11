@@ -64,7 +64,7 @@ federated_hits: list[dict] = []
 if federated_query:
     _, fed_out, _, _ = run_node_cli(
         plugin_root,
-        ["catalog", "search", "--query", federated_query, "--mode", "federated", "--planes", ",".join(planes), "--root", str(Path.cwd())],
+        ["catalog", "search", "--query", federated_query, "--planes", ",".join(planes), "--root", str(Path.cwd())],
     )
     if isinstance(fed_out, dict):
         federated_hits = list(fed_out.get("hits", []))[:12]

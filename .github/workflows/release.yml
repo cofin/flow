@@ -2,13 +2,50 @@ name: Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [ main ]
+    paths:
+      - package.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
+  detect:
+    name: Detect Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare package version with existing tags
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if gh release view "v${version}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v${version} already exists."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
   release:
     name: Create Release
+    needs: detect
+    if: needs.detect.outputs.publish == 'true'
     runs-on: ubuntu-latest
+    environment: release
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,13 +64,7 @@ jobs:
       - name: Validate shipped manifests
         env:
           UV_PYTHON: "3.12"
-        run: |
-          uv run python tools/validate.py
-
-      - name: Build package
-        env:
-          UV_PYTHON: "3.12"
-        run: make build
+        run: uv run python tools/validate.py
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -43,11 +74,21 @@ jobs:
       - name: Package Flow Studio extension
         run: make vsix
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v1
-        with:
-          generate_release_notes: true
-          files: |
-            dist/*
+      - name: Check release assets
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          test -f "dist/flow-studio-${VERSION}.vsix"
+          test -f "dist/flow-studio-${VERSION}.vsix.sha256"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.detect.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: v${{ needs.detect.outputs.version }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/flow-studio-${{ needs.detect.outputs.version }}.vsix
+            dist/flow-studio-${{ needs.detect.outputs.version }}.vsix.sha256

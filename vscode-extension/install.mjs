@@ -4,8 +4,9 @@
  * (`code --install-extension <vsix>`). Run inside a Remote-SSH / WSL / container terminal, the
  * `code` on PATH is the remote CLI, so the extension lands on the remote host where it runs.
  *
- * The `.vsix` comes from `--vsix <path>`, a local `make vsix` build in `dist/`, or the GitHub
- * release matching this version (checked against the release's `.sha256`).
+ * The `.vsix` comes from `--vsix <path>`, a local `make vsix` build in `dist/`, the GitHub
+ * release matching this version (checked against the release's `.sha256`), or, when that release
+ * has no asset, a build from this package's own sources.
  */
 
 import { spawnSync } from "node:child_process";
@@ -136,16 +137,16 @@ export function installedVersion(cli, extensionId) {
 }
 
 /**
- * Locate or download the `.vsix` for `version`.
+ * Locate, download, or build the `.vsix` for `version`.
  *
- * @param {{ vsix?: string, version: string }} options
+ * @param {{ vsix?: string, version: string, fetchAsset?: (url: string) => Promise<Buffer>, buildLocal?: (version: string) => string }} options
  */
-export async function resolveVsix({ vsix = "", version }) {
+export async function resolveVsix({ vsix = "", version, fetchAsset = download, buildLocal = buildLocalVsix }) {
   if (vsix) {
     if (!fs.existsSync(vsix)) throw new Error(`.vsix not found: ${vsix}`);
     return vsix;
   }
-  const fileName = `flow-studio-${version}.vsix`;
+  const fileName = vsixFileName(version);
   const localBuild = path.join(REPO_ROOT, "dist", fileName);
   if (fs.existsSync(localBuild)) {
     if (fs.existsSync(`${localBuild}.sha256`)) verifyChecksum(localBuild, fs.readFileSync(`${localBuild}.sha256`, "utf8"));
@@ -155,7 +156,13 @@ export async function resolveVsix({ vsix = "", version }) {
   const cacheDir = userCacheDir();
   const cached = path.join(cacheDir, fileName);
   const url = `${RELEASE_BASE_URL}/v${version}/${fileName}`;
-  const expected = await download(`${url}.sha256`);
+  let expected;
+  try {
+    expected = await fetchAsset(`${url}.sha256`);
+  } catch (err) {
+    if (!(err instanceof AssetNotFoundError)) throw err;
+    return buildLocal(version);
+  }
   if (isPrivateFile(cached)) {
     try {
       verifyChecksum(cached, expected.toString("utf8"));
@@ -165,7 +172,7 @@ export async function resolveVsix({ vsix = "", version }) {
     }
   }
   fs.rmSync(cached, { force: true });
-  const bytes = await download(url);
+  const bytes = await fetchAsset(url);
   const tmp = `${cached}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, bytes, { mode: 0o600, flag: "wx" });
   try {
@@ -178,12 +185,53 @@ export async function resolveVsix({ vsix = "", version }) {
   return cached;
 }
 
+/** A release asset that does not exist (HTTP 404). */
+export class AssetNotFoundError extends Error {}
+
+function vsixFileName(version) {
+  return `flow-studio-${version}.vsix`;
+}
+
 async function download(url) {
   const res = await fetch(url, { redirect: "follow" });
-  if (!res.ok) {
-    throw new Error(`Could not download ${url} (${res.status}). Build one locally with 'make vsix'.`);
-  }
+  if (res.status === 404) throw new AssetNotFoundError(`No release asset at ${url}`);
+  if (!res.ok) throw new Error(`Could not download ${url} (${res.status}).`);
   return Buffer.from(await res.arrayBuffer());
+}
+
+/** Background updates (`--update-only`) wait for the release asset instead of building. */
+function missingReleaseAsset(version) {
+  throw new Error(`No v${version} release asset yet; the next update retries.`);
+}
+
+/**
+ * Build `dist/flow-studio-<version>.vsix` from this package's sources (`npm ci` + `build.mjs --package`).
+ *
+ * @param {string} version
+ * @returns {string}
+ */
+function buildLocalVsix(version) {
+  const outFile = path.join(REPO_ROOT, "dist", vsixFileName(version));
+  const steps = [
+    ["npm", ["ci", "--no-audit", "--no-fund", "--silent"], EXT_DIR],
+    [process.execPath, [path.join(EXT_DIR, "build.mjs"), "--package"], REPO_ROOT],
+  ];
+  for (const [cmd, args, cwd] of steps) {
+    const res = spawnSync(cmd, args, {
+      cwd,
+      encoding: "utf8",
+      timeout: 600_000,
+      windowsHide: true,
+      shell: process.platform === "win32" && cmd === "npm",
+    });
+    if (res.status !== 0) {
+      const detail = String(res.stderr || res.stdout || res.error?.message || "").trim();
+      throw new Error(`No v${version} release asset, and building the .vsix locally failed: ${detail}`);
+    }
+  }
+  if (!fs.existsSync(outFile)) throw new Error(`Local build did not produce ${outFile}`);
+  verifyChecksum(outFile, fs.readFileSync(`${outFile}.sha256`, "utf8"));
+  return outFile;
 }
 
 /**
@@ -256,13 +304,30 @@ export async function installFlowStudioExtension(opts, env = process.env) {
     return { extensionId, version, vsix: null, results: plan };
   }
 
-  const vsix = await resolveVsix({ vsix: opts.vsix, version });
+  const vsix = await resolveVsix({
+    vsix: opts.vsix,
+    version,
+    buildLocal: opts.updateOnly ? missingReleaseAsset : buildLocalVsix,
+  });
   for (const item of pending) {
     const res = runCli(item.cli, ["--install-extension", vsix, "--force"]);
     item.action = res.status === 0 ? "installed" : "failed";
     if (res.status !== 0) item.error = String(res.stderr || res.stdout || "").trim();
   }
   return { extensionId, version, vsix, results: plan };
+}
+
+/**
+ * Exit status for an install run: non-zero when an install failed, or when nothing could be installed
+ * because no editor CLI was found (`--update-only` treats "nothing installed" as success).
+ *
+ * @param {{ results: { action: string }[] }} result
+ * @param {ReturnType<typeof parseArgs>} opts
+ */
+function exitCodeFor(result, opts) {
+  if (result.results.some((r) => r.action === "failed")) return 1;
+  if (result.results.length === 0 && !opts.updateOnly) return 1;
+  return 0;
 }
 
 function isDirectInvocation(argv1 = process.argv[1]) {
@@ -289,11 +354,11 @@ if (isDirectInvocation()) {
         const detail = item.error ? `: ${item.error}` : "";
         process.stdout.write(`[flow-studio] ${item.editor} (${item.cli}): ${item.action}${detail}\n`);
       }
-      if (result.results.length === 0) {
+      if (result.results.length === 0 && !opts.updateOnly) {
         process.stdout.write("[flow-studio] No editor CLI found on PATH (code, cursor, windsurf, positron).\n");
       }
     }
-    if (result.results.some((r) => r.action === "failed")) process.exit(1);
+    process.exit(exitCodeFor(result, opts));
   } catch (err) {
     if (!opts.quiet) process.stderr.write(`[flow-studio] ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(1);

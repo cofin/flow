@@ -11,7 +11,6 @@ import { isExistingDir, readJsonSafe, writeTextAtomic } from "./fs-io.mjs";
 
 export const DEFAULT_SPEC_BRANCH = "flow-specs";
 export const DEFAULT_FEEDBACK_STORE_DIR = "spec-feedback";
-export const FRONTMATTER_FREE_NAMES = new Set(["index.md", "log.md", "learnings.md", "planner-notes.md"]);
 
 export const LINKED_ENV_ARTIFACTS = Object.freeze([
   ".venv",

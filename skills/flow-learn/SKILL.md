@@ -38,7 +38,7 @@ Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a 
 
 - Preserve uncommitted user edits and content inside `<!-- project-customization: start -->` blocks so automated sync never drops local work.
 - Rewrite updated knowledge chapters in place in present tense because chronological logs inside concept docs confuse isolated readers.
-- Anchor every knowledge claim to a verified repository path (`path/to/file::Symbol`) or primary source in `sources:` so readers can audit freshness directly.
+- Anchor every knowledge claim to a verified source in `sources:` (`repo:path/to/file::Symbol` for workspace files, or a primary-source URL) so readers can audit freshness directly.
 
 ## Example
 

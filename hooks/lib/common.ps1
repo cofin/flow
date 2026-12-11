@@ -235,3 +235,39 @@ function Test-FlowSiblingPluginPresent {
     }
     return $false
 }
+
+function Get-FlowPackageVersion {
+    param([string]$Root)
+    try {
+        $pkg = Get-Content -LiteralPath (Join-Path $Root "package.json") -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($pkg.version) { return [string]$pkg.version }
+    } catch {}
+    return ""
+}
+
+function Get-FlowCliVersionNote {
+    param([string]$PluginRoot)
+    try {
+        $cmd = Get-Command flow -CommandType Application -ErrorAction Stop | Select-Object -First 1
+        $item = Get-Item -LiteralPath $cmd.Source -ErrorAction Stop
+        $target = $null
+        if ($item.LinkType -and $item.Target) {
+            $target = [string]@($item.Target)[0]
+            if (-not [System.IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path -Parent $cmd.Source) $target }
+        } else {
+            $m = [regex]::Matches((Get-Content -LiteralPath $cmd.Source -Raw -ErrorAction Stop), '"([^"\r\n]+flow\.mjs)"')
+            if ($m.Count -gt 0) { $target = $m[0].Groups[1].Value }
+        }
+        if (-not $target -or (Split-Path -Leaf $target) -ne "flow.mjs" -or (Split-Path -Leaf (Split-Path -Parent $target)) -ne "bin") { return "" }
+        $cliRoot = Split-Path -Parent (Split-Path -Parent $target)
+        $cliPkg = Get-Content -LiteralPath (Join-Path $cliRoot "package.json") -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($cliPkg.name -ne "flow") { return "" }
+        $cliVersion = [string]$cliPkg.version
+        $pluginVersion = Get-FlowPackageVersion $PluginRoot
+        if ($cliVersion -and $pluginVersion -and $cliVersion -ne $pluginVersion) {
+            $script = Join-Path $PluginRoot "bin/flow.mjs"
+            return "The flow CLI on PATH is v$cliVersion but this plugin is v$pluginVersion; repoint it: node `"$script`" install-cli."
+        }
+    } catch {}
+    return ""
+}

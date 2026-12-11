@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { extractH1, FrontmatterDocument, scanWikilinks } from "../core/frontmatter.mjs";
 import { readTextSafe, sha256Hex, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
-import { asOkfList, resolveRepoUri } from "./okf-v03.mjs";
+import { asOkfList, escapeRegExp, repoSymbolDefined, resolveRepoUri } from "./okf-v03.mjs";
 
 const RELATION_KEYS = Object.freeze(["corroborates", "complements", "extends", "contradicts", "supersedes"]);
 const MENTION_TARGET_TYPES = new Set(["concept", "pattern", "synthesis"]);
@@ -42,10 +42,6 @@ export class ClaimConflictError extends Error {
   }
 }
 
-function escapeRegExp(text) {
-  return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
 function normalizePosix(rawPath) {
   return String(rawPath || "").trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
 }
@@ -76,9 +72,8 @@ function resolveRepoSources(data, workspaceRoot) {
     let problem = null;
     if (!hit.contained) problem = "outside_workspace";
     else if (!hit.exists) problem = "missing_file";
-    else if (hit.symbol && fs.statSync(hit.absPath).isFile()) {
-      const sym = hit.symbol.split(".")[0];
-      if (sym && !(readTextSafe(hit.absPath) || "").includes(sym)) problem = "missing_symbol";
+    else if (hit.symbol && fs.statSync(hit.absPath).isFile() && !repoSymbolDefined(readTextSafe(hit.absPath) || "", hit.symbol, hit.path)) {
+      problem = "missing_symbol";
     }
     refs.push({ resource: value, path: hit.path, symbol: hit.symbol, exists: hit.exists, problem });
   }

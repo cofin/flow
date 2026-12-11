@@ -1,6 +1,6 @@
 {
   "name": "flow",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "description": "Unified toolkit for Spec-Driven Development",
   "type": "module",
   "main": ".opencode/plugins/flow.js",

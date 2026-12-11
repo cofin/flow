@@ -143,6 +143,8 @@ tags: [feature, auth, security]
 ---
 ```
 
+Cite a method as `repo:<path>::Type::method` or `repo:<path>::Type.method`; `flow catalog lint` requires every segment in the file and, in source files, the last one as a definition.
+
 Nested chapter specs (`specs/<flow_id>/chapters/<ch_id>/spec.md`) additionally declare `parent_flow: <flow_id>`, `chapter_id: ch01-<slug>`, `planning_status: complete | empirical_dependent`, `depends_on_chapters: [...]`, `replan_trigger: null | "<empirical output>"`, and `last_reviewed_commit: null | "<sha>"`.
 
 #### Task (`specs/<flow_id>/tasks/<id>-<slug>.md` or `specs/<flow_id>/chapters/<ch_id>/tasks/<id>-<slug>.md`)

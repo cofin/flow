@@ -2,6 +2,8 @@
  * Per-command help text for the `flow` CLI (`flow <group> [action] --help`).
  */
 
+import { HARNESS_IDS } from "../sidecars/studio/core/harness-skills.mjs";
+
 const READ_ONLY = "Nothing (read-only).";
 
 /**
@@ -27,6 +29,13 @@ const SYNC_FLAGS = [
 const SYNC_WRITES =
   "Task worksheet state/commit/claim keys (inline checklist tasks: their checklist line), spec checklists and state, specs/index.md, and log.md. --sync-branch also writes the spec branch.";
 
+const HARNESS_FLAG = `${HARNESS_IDS.slice(0, -1).join(", ")}, or ${HARNESS_IDS.at(-1)} (default: detected from the environment).`;
+const MODELS_INVENTORY_FLAGS = [
+  ["--models-file <path>", "Use a JSON model inventory instead of probing the harness."],
+  ["--config <path>", "Model calibration config."],
+  ["--network", "Allow fetching model metadata."],
+];
+
 /** @type {Record<string, ReturnType<typeof cmd>>} */
 export const COMMAND_HELP = {
   sync: cmd("flow sync [--flow <id>] [flags]", "Reconcile spec and task state with Git history and the working tree.", SYNC_FLAGS, SYNC_WRITES),
@@ -34,7 +43,9 @@ export const COMMAND_HELP = {
     ["--flow <id>", "Show one spec."],
     ["--branches", "Include specs found on other local and remote branches."],
   ]),
-  "install-cli": cmd("flow install-cli [--status]", "Install a `flow` shim on PATH (~/.local/bin).", [["--status", "Report the shim without installing."]], "The shim file."),
+  "install-cli": cmd("flow install-cli [--status]", "Install or repoint the `flow` shim on PATH (~/.local/bin) at this install.", [
+    ["--status", "Report whether the shim exists, which install it runs, and whether that is this install."],
+  ], "The shim file."),
 
   "spec list": cmd("flow spec list [--branches] [--include-archived] [--repo <owner/name>]", "List specs in this workspace, across branches, or in a remote repo.", [
     ["--branches", "Merge specs found on other branches."],
@@ -108,13 +119,13 @@ export const COMMAND_HELP = {
     ["--exclude-tasks <ids> / --exclude-paths <paths>", "Skip tasks or paths."],
   ]),
 
-  "setup audit": cmd("flow setup audit", "Report setup-state drift, legacy layouts, frontmatter and --- rule problems, broken index links, skipped spec directories, and research to promote."),
+  "setup audit": cmd("flow setup audit", "Report setup-state drift, outdated okf_version, OKF validator totals by code, legacy layouts, frontmatter and --- rule problems, broken index links, skipped spec directories, research to promote, slow Fast Chapter Check targets, and workflow.md make targets with no rule in the workspace Makefile (read as text, never run)."),
   "setup apply": cmd("flow setup apply [--migrate-specs] [--compact-specs] [--policy shared|local-only] [--dry-run]", "Align .agents/ with the current Flow layout.", [
     ["--dry-run", "List every file that would change without writing."],
     ["--migrate-specs", "Move legacy spec roots into .agents/bundles/specs/ and rename prd.md-only specs to spec.md."],
     ["--compact-specs", "Merge over-split chapters with little open work."],
     ["--policy shared|local-only", "Set workflow_preferences.ignore_policy."],
-  ], "Normalizes .agents/setup-state.json (drops legacy keys, fills documented defaults); strips frontmatter from nested index.md and log.md; removes standalone --- rules from every bundle Markdown body (frontmatter is kept); creates index.md if missing; rebuilds specs/index.md."),
+  ], "Normalizes .agents/setup-state.json (drops legacy keys, fills documented defaults, sets okf_version); runs `flow okf migrate` when root index.md declares an older or no okf_version; strips frontmatter from nested index.md and log.md; removes standalone --- rules from every bundle Markdown body (frontmatter is kept); creates index.md if missing; rebuilds specs/index.md."),
   "setup migrate": cmd("flow setup migrate [--compact-specs] [--policy shared|local-only] [--dry-run]", "Same as `flow setup apply --migrate-specs`.", [["--dry-run", "List every file that would change without writing."]], "Everything `setup apply` writes, plus migrated spec directories."),
   "setup compact": cmd("flow setup compact <flow> [--dry-run]", "Merge one spec's open chapters into its first open chapter.", [["--dry-run", "Report without writing."]], "Task worksheets, removed chapter directories, and the root spec."),
 
@@ -159,18 +170,42 @@ export const COMMAND_HELP = {
 
   "review plan": cmd("flow review plan [--range <r>] [--spec <path>] [--mode auto|single|dual|committee|simplify] [--harness <h>]", "Choose reviewer seats and models for a change.", [
     ["--range <r>", "Git range (default HEAD~1..HEAD)."],
+    ["--spec <path>", "Spec to review against."],
     ["--mode <m>", "Review mode."],
+    ["--harness <h>", HARNESS_FLAG],
     ["--author-vendor <v>", "Prefer reviewers from a different vendor."],
   ]),
 
-  "models inspect": cmd("flow models inspect [--harness <h>] [--network]", "List model candidates for a harness."),
-  "models route": cmd("flow models route [--kind <task-kind>] [--files <n>] [--loc <n>] [--risk <r>] [--cross-vendor]", "Pick a model for a task."),
-  "models materialize": cmd("flow models materialize [--harness <h>] [--out-dir <dir>] [--target ide|copilot-cli]", "Write harness model profiles.", [], "Profile files under --out-dir."),
+  "models inspect": cmd("flow models inspect [--harness <h>] [--network]", "List model candidates for a harness.", [
+    ["--harness <h>", HARNESS_FLAG],
+    ...MODELS_INVENTORY_FLAGS,
+  ]),
+  "models route": cmd("flow models route [--kind <task-kind>] [--harness <h>] [--files <n>] [--loc <n>] [--risk <r>] [--cross-vendor]", "Pick a model for a task. `degraded` means the inventory has no model strong enough; `inventory_empty` means no models were found for the harness.", [
+    ["--kind <k> / --task-kind <k>", "Task kind (planning, implementation, code_review, sync, ...)."],
+    ["--harness <h>", HARNESS_FLAG],
+    ["--files <n> / --loc <n>", "Expected files touched and lines changed."],
+    ["--risk low|normal|high", "Task risk."],
+    ["--complexity <0-4>", "Override the complexity score."],
+    ["--failed-attempts <n>", "Prior failed attempts (raises complexity)."],
+    ["--author-vendor <v> / --cross-vendor", "Prefer a model from a different vendor."],
+    ...MODELS_INVENTORY_FLAGS,
+  ]),
+  "models materialize": cmd("flow models materialize [--harness <h>] [--out-dir <dir>] [--target ide|copilot-cli]", "Write harness model profiles.", [
+    ["--harness <h>", HARNESS_FLAG],
+    ["--out-dir <dir>", "Output directory (default: the harness's agents directory)."],
+    ["--target ide|copilot-cli", "VS Code profile format."],
+    ...MODELS_INVENTORY_FLAGS,
+  ], "Profile files under --out-dir."),
 
   "agent list": cmd("flow agent list [--status <s>] [--include-subagents] [--limit <n>]", "List Antigravity conversations."),
   "agent inspect": cmd("flow agent inspect <conv> [--steps <n>]", "Show a conversation's recent steps."),
   "agent send": cmd("flow agent send <conv> <prompt> [--blocking]", "Send a message to a conversation.", [], "A message in the target conversation."),
   "agent start": cmd("flow agent start <prompt> [--title <t>] [--model <m>]", "Start a conversation in this workspace.", [], "A new conversation."),
+
+  "agents sync": cmd("flow agents sync [--harness claude|codex|cursor|vscode|all] [--dry-run]", "Write native pointer subagents for every .agents/agents/*.md and remove generated ones whose source is gone.", [
+    ["--harness <h>", "claude, codex, cursor, vscode, all, or a comma-separated list (default: harnesses with a project directory here, else all)."],
+    ["--dry-run", "Report what would change without writing."],
+  ], ".claude/agents/<name>.md, .codex/agents/<name>.toml, .cursor/agents/<name>.md, .github/agents/<name>.agent.md (VS Code, only without Claude mirrors), and a managed block in .git/info/exclude. Files without the generated marker are never touched."),
 
   "git validate-pr-body": cmd("flow git validate-pr-body --title <t> (--body <text> | --from <file>)", "Check a PR title and body against Flow conventions."),
   "git stack-check": cmd("flow git stack-check [--base <b>] [--branches a,b]", "Inspect a stacked-branch chain."),

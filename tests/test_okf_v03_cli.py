@@ -274,6 +274,121 @@ def test_okf_v03_ast_migrate_preserves_comments(tmp_path: Path) -> None:
     assert _run_okf_cli("validate", str(bundle)).returncode == 0
 
 
+def test_okf_validate_skips_frontmatter_free_names_and_checks_planner_notes(tmp_path: Path) -> None:
+    """Frontmatter-free names never raise W120; planner-notes.md missing a required heading raises W128."""
+    bundle = tmp_path / "bundle"
+    chapter = bundle / "specs" / "demo" / "chapters" / "ch01-core"
+    chapter.mkdir(parents=True)
+    (bundle / "knowledge").mkdir()
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.3"\ntitle: Demo\ndescription: Demo bundle.\n---\n\n# Demo\n',
+        encoding="utf-8",
+    )
+    complete = (
+        "# Planner Notes\n\n## Files Written\n\n## Task Summaries\n\n## Root Spec Issues\n\nNone\n\n## Open Questions\n"
+    )
+    (bundle / "specs" / "demo" / "planner-notes.md").write_text(complete, encoding="utf-8")
+    (chapter / "planner-notes.md").write_text(
+        "# Planner Notes\n\n## Files Written\n\n```md\n## Open Questions\n```\n\n## Task Summaries\n",
+        encoding="utf-8",
+    )
+    (bundle / "specs" / "demo" / "learnings.md").write_text("# Learnings\n\n- Found a seam.\n", encoding="utf-8")
+    (bundle / "knowledge" / "stray.md").write_text("# Stray\n", encoding="utf-8")
+
+    res = _run_okf_cli("validate", str(bundle), "--json")
+    findings = json.loads(res.stdout)["findings"]
+    assert [f["path"] for f in findings if f["code"] == "W120"] == ["knowledge/stray.md"]
+    w128 = [(f["path"], f["message"]) for f in findings if f["code"] == "W128"]
+    assert w128 == [
+        (
+            "specs/demo/chapters/ch01-core/planner-notes.md",
+            "planner-notes.md needs the headings ## Root Spec Issues, ## Open Questions",
+        )
+    ]
+
+
+def test_okf_migrate_rewrites_workspace_paths_to_repo_uris(tmp_path: Path) -> None:
+    """Migrate turns workspace paths into repo: URIs, lists unresolvable paths, and fixes legacy Flow actors."""
+    (tmp_path / "src" / "app").mkdir(parents=True)
+    (tmp_path / "src" / "app" / "service.py").write_text(
+        "class Handler:\n    def run(self):\n        return 1\n", encoding="utf-8"
+    )
+    bundle = tmp_path / ".agents" / "bundles"
+    (bundle / "knowledge").mkdir(parents=True)
+    (bundle / "index.md").write_text(
+        '---\nokf_version: "0.2"\ntitle: Demo\ndescription: Demo bundle.\n---\n\n# Demo\n',
+        encoding="utf-8",
+    )
+    (bundle / "knowledge" / "notes.md").write_text(
+        "---\ntype: Concept\ntitle: Notes\ndescription: Notes.\n---\n\n# Notes\n", encoding="utf-8"
+    )
+    guide = bundle / "knowledge" / "guide.md"
+    guide.write_text(
+        "---\n"
+        "type: Guide\n"
+        "title: Guide\n"
+        "description: Service guide.\n"
+        "resource: src/app/service.py\n"
+        "generated:\n"
+        "  by: flow-setup\n"
+        "  at: 2026-11-01T00:00:00Z\n"
+        "sources:\n"
+        "  - id: handler\n    resource: src/app/service.py::Handler\n"
+        "  - id: lines\n    resource: src/app/service.py:1-2\n"
+        "  - id: up\n    resource: ../../../src/app/service.py::Handler.run\n"
+        "  - id: gone\n    resource: src/nowhere.py\n"
+        "  - id: local\n    resource: notes.md\n"
+        "---\n\n# Guide\n",
+        encoding="utf-8",
+    )
+
+    before = json.loads(_run_okf_cli("validate", str(bundle), "--json").stdout)["findings"]
+    w116 = {f["message"] for f in before if f["code"] == "W116"}
+    assert (
+        'sources[0].resource "src/app/service.py::Handler" does not resolve to a file in the bundle (section 6.2); '
+        "it names a workspace file, so write it as repo:src/app/service.py::Handler"
+    ) in w116
+    assert any(m.startswith('sources[3].resource "src/nowhere.py"') and m.endswith("(section 6.2)") for m in w116)
+    assert [f["message"] for f in before if f["code"] == "I206"] == [
+        'sources[2].resource "../../../src/app/service.py::Handler.run" names a workspace file outside the bundle, '
+        "so no check follows it; write it as repo:src/app/service.py::Handler.run (section 6)"
+    ]
+    assert "W103" in {f["code"] for f in before}
+
+    mig = _run_okf_cli("migrate", str(bundle), "--json")
+    assert mig.returncode == 0, mig.stderr
+    report = json.loads(mig.stdout)
+    rewrites = {(c["field"], c["to"]) for c in report["changes"] if c["action"] == "rewrote_workspace_path_to_repo_uri"}
+    assert rewrites == {
+        ("resource", "repo:src/app/service.py"),
+        ("sources[0].resource", "repo:src/app/service.py::Handler"),
+        ("sources[1].resource", "repo:src/app/service.py:1-2"),
+        ("sources[2].resource", "repo:src/app/service.py::Handler.run"),
+    }
+    assert {
+        "path": "knowledge/guide.md",
+        "action": "normalized_legacy_actor",
+        "field": "generated.by",
+        "from": "flow-setup",
+        "to": "agent:flow-setup",
+    } in report["changes"]
+    assert report["unresolved_paths"] == [
+        {"path": "knowledge/guide.md", "field": "sources[3].resource", "value": "src/nowhere.py"}
+    ]
+    text = guide.read_text(encoding="utf-8")
+    assert "by: agent:flow-setup" in text
+    assert "resource: notes.md" in text
+
+    text_out = _run_okf_cli("migrate", str(bundle), "--dry-run").stdout
+    assert 'unresolved: knowledge/guide.md sources[3].resource "src/nowhere.py"' in text_out
+
+    after = json.loads(_run_okf_cli("validate", str(bundle), "--json").stdout)["findings"]
+    assert [f["message"] for f in after if f["code"] == "W116"] == [
+        'sources[3].resource "src/nowhere.py" does not resolve to a file in the bundle (section 6.2)'
+    ]
+    assert not {"W103", "I206"} & {f["code"] for f in after}
+
+
 def test_kc_sync_dataplex_roundtrip_budget_and_mock_http(tmp_path: Path) -> None:
     """Verify Dataplex lossless 14-field round-trip, 120,832-byte budget, specs exclusion, and HTTP init/push/pull."""
     roundtrip_script = f"""

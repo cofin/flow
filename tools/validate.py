@@ -1329,7 +1329,7 @@ def validate_okf_bundle(
                         errors.append(f"{rel}: reserved file index.md must not declare {forbidden_key!r}")
             continue
 
-        if md_path.name in ("index.md", "log.md", "planner-notes.md"):
+        if md_path.name in ("index.md", "log.md", "learnings.md", "planner-notes.md"):
             if md_path.name in ("index.md", "log.md") and fm is not None:
                 errors.append(f"{rel}: {md_path.name} must not contain YAML frontmatter")
             if md_path.name == "log.md" and okf_ver == "0.3":

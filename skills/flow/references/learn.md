@@ -24,7 +24,7 @@ It combines four operations into one workflow that can run **at any point**:
      - **Target Symbol Drift**: Check open `tasks/<id>-<slug>.md` and downstream chapters for drifted `files:` or `path/to/file::Symbol` anchors, and flag them for `/flow:revise <flow_id> [chapter_id]`.
      - **Mid-Flow Discovery Harvest**: Extract confirmed discoveries from `tasks/*.md` (`## Notes & Discoveries`) and promoted `research/*.md` into `knowledge/**`.
 2. **Source-to-Knowledge Drift (`sources[].resource` Check)**:
-   - Scan every `.agents/bundles/knowledge/**/*.md` chapter's `sources[].resource` paths and `path/to/file::Symbol` references.
+   - Scan every `.agents/bundles/knowledge/**/*.md` chapter's `sources[].resource` paths (`repo:path/to/file::Symbol`) and prose `path/to/file::Symbol` references.
    - Flag any knowledge chapter whose cited file was deleted, moved, or modified since its `verified[].commit` / `verified[].at` stamp, or whose `<!-- truth: start -->` claims contradict current code.
    - On multi-domain repos, fan out **1 read-only audit subagent per domain** (`run_workflow` `parallel()` with `type_name="self"` and `agents/researcher.md` on Antigravity; `@researcher` elsewhere) and check `git status --porcelain`.
 3. **Manifest & Command Surface Drift**:

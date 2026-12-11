@@ -13,12 +13,8 @@ import { extractH1, FrontmatterCodec, FrontmatterDocument } from "../core/frontm
 import { isClosedState, KeyedMemo, sha256Hex, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
 import { GitRunner, IndexFreeBranchWriter, RepoLocator, resolveGitIdentity } from "../core/git.mjs";
 import { PRBodyValidator } from "../core/git-tools.mjs";
-import {
-  DEFAULT_SPEC_BRANCH,
-  discoverSpecRoots,
-  FRONTMATTER_FREE_NAMES,
-  readSetupConfig,
-} from "../core/worktree.mjs";
+import { DEFAULT_SPEC_BRANCH, discoverSpecRoots, readSetupConfig } from "../core/worktree.mjs";
+import { FRONTMATTER_FREE_NAMES } from "../knowledge/okf-v03.mjs";
 import { parseFeedbackJsonText, SpecComment, SpecFeedbackStore } from "./feedback.mjs";
 import { SpecEngine } from "./spec-engine.mjs";
 
@@ -1653,12 +1649,12 @@ export class SpecPrPublisher {
     if (!cleanFlow) throw new Error("flowId is required.");
     if (fs.existsSync(path.join(this.effectiveRoot, "plugin.json")) || this.setup.ignore_policy === "local-only") {
       throw new Error(
-        `Cannot commit .agents specs onto code branches when ignore_policy is local-only or in a plugin repository; use 'flow spec share ${cleanFlow} --branch' instead.`,
+        `Cannot commit .agents specs onto code branches when ignore_policy is local-only or in a plugin repository; use 'flow spec share ${cleanFlow}' instead.`,
       );
     }
     if (this.git.readGit(["check-ignore", "-q", this.setup.root_directory || ".agents"]).status === 0) {
       throw new Error(
-        `Directory '${this.setup.root_directory || ".agents"}' is gitignored; update ignore_policy to 'shared' or use 'flow spec share ${cleanFlow} --branch'.`,
+        `Directory '${this.setup.root_directory || ".agents"}' is gitignored; update ignore_policy to 'shared' or use 'flow spec share ${cleanFlow}'.`,
       );
     }
 
