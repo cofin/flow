@@ -36,7 +36,7 @@ import {
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
-import { computeConceptContentHash, repoSymbolDefined } from "../knowledge/okf-v03.mjs";
+import { computeConceptContentHash, escapeRegExp, repoSymbolDefined } from "../knowledge/okf-v03.mjs";
 import { SpecComment, SpecFeedbackStore, resolveAuthorIdentity } from "./feedback.mjs";
 import { commandTargets, DEFAULT_SLOW_CHECK_TARGETS, slowTargetMatcher } from "./chapter-check.mjs";
 import { SpecMutationLock } from "./spec-lock.mjs";
@@ -76,16 +76,6 @@ export const COMPACT_TASK_HEADINGS = Object.freeze([
  */
 function parseFileMemoized(absPath) {
   return sharedParseMemo.readAndParse(absPath, (raw) => FrontmatterDocument.parse(raw));
-}
-
-/**
- * Escape special regular expression characters in a literal string.
- *
- * @param {string} raw
- * @returns {string}
- */
-function escapeRegExp(raw) {
-  return String(raw || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /**
@@ -1618,8 +1608,8 @@ export class SpecEngine {
         if (rawSym && rawSym.trim() && fs.statSync(absRef).isFile()) {
           const sym = rawSym.trim();
           const text = readTextSafe(absRef) || "";
-          if (sym && !repoSymbolDefined(text, sym)) {
-            add("TARGET_SYMBOL_MISSING", "warning", task.rel_path, `Symbol '${sym}' was not found verbatim in '${cleanPath}'.`);
+          if (sym && !repoSymbolDefined(text, sym, cleanPath)) {
+            add("TARGET_SYMBOL_MISSING", "warning", task.rel_path, `Symbol '${sym}' is not defined in '${cleanPath}'.`);
           }
         }
       }

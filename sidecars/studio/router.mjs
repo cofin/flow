@@ -15,7 +15,6 @@ import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { buildEntrypointCommand, detectWorkspacePython } from "./bridges/python.mjs";
 import { resolveContainedPath } from "./core/containment.mjs";
 import { isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
-import { resolveHarnessId } from "./core/harness-skills.mjs";
 import { readCurrentBranch } from "./core/worktree.mjs";
 import { CatalogBridge, DEFAULT_PLUGIN_ROOT } from "./knowledge/catalog.mjs";
 import {
@@ -832,19 +831,15 @@ export class StudioApiService {
     }
 
     if (routePath === "/api/review-plan") {
-      const ws = this.resolveWorkspace(data);
-      const { harness, source } = resolveHarnessId({ explicit: data.harness, env: this.env });
-      const candidates = await this.harnessRunner.modelCatalog.discoverHarnessCatalog({ harness });
-      const router = new AdaptiveModelRouter();
-      const plan = ReviewRoster.plan(ws, {
+      return ReviewRoster.planForHarness(this.resolveWorkspace(data), {
+        catalog: this.harnessRunner.modelCatalog,
+        harness: data.harness,
+        env: this.env,
         range: String(data.range || "HEAD~1..HEAD"),
         specPath: data.specPath || null,
         mode: String(data.mode || "auto"),
-        harness,
         authorVendor: data.authorVendor || null,
-        router: { route: (rOpts) => router.select(candidates, rOpts) },
       });
-      return { ...plan, harness_source: source, inventory_empty: candidates.length === 0 };
     }
 
     if (routePath === "/api/trajectories") {

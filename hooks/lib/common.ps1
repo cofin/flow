@@ -258,8 +258,11 @@ function Get-FlowCliVersionNote {
             $m = [regex]::Matches((Get-Content -LiteralPath $cmd.Source -Raw -ErrorAction Stop), '"([^"\r\n]+flow\.mjs)"')
             if ($m.Count -gt 0) { $target = $m[0].Groups[1].Value }
         }
-        if (-not $target) { return "" }
-        $cliVersion = Get-FlowPackageVersion (Split-Path -Parent (Split-Path -Parent $target))
+        if (-not $target -or (Split-Path -Leaf $target) -ne "flow.mjs" -or (Split-Path -Leaf (Split-Path -Parent $target)) -ne "bin") { return "" }
+        $cliRoot = Split-Path -Parent (Split-Path -Parent $target)
+        $cliPkg = Get-Content -LiteralPath (Join-Path $cliRoot "package.json") -Raw -ErrorAction Stop | ConvertFrom-Json
+        if ($cliPkg.name -ne "flow") { return "" }
+        $cliVersion = [string]$cliPkg.version
         $pluginVersion = Get-FlowPackageVersion $PluginRoot
         if ($cliVersion -and $pluginVersion -and $cliVersion -ne $pluginVersion) {
             $script = Join-Path $PluginRoot "bin/flow.mjs"

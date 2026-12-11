@@ -2,6 +2,8 @@
  * Per-command help text for the `flow` CLI (`flow <group> [action] --help`).
  */
 
+import { HARNESS_IDS } from "../sidecars/studio/core/harness-skills.mjs";
+
 const READ_ONLY = "Nothing (read-only).";
 
 /**
@@ -27,7 +29,7 @@ const SYNC_FLAGS = [
 const SYNC_WRITES =
   "Task worksheet state/commit/claim keys (inline checklist tasks: their checklist line), spec checklists and state, specs/index.md, and log.md. --sync-branch also writes the spec branch.";
 
-const HARNESS_FLAG = "agy, claude, codex, cursor, opencode, vscode, or generic (default: detected from the environment).";
+const HARNESS_FLAG = `${HARNESS_IDS.slice(0, -1).join(", ")}, or ${HARNESS_IDS.at(-1)} (default: detected from the environment).`;
 const MODELS_INVENTORY_FLAGS = [
   ["--models-file <path>", "Use a JSON model inventory instead of probing the harness."],
   ["--config <path>", "Model calibration config."],

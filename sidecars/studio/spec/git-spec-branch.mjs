@@ -13,12 +13,8 @@ import { extractH1, FrontmatterCodec, FrontmatterDocument } from "../core/frontm
 import { isClosedState, KeyedMemo, sha256Hex, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
 import { GitRunner, IndexFreeBranchWriter, RepoLocator, resolveGitIdentity } from "../core/git.mjs";
 import { PRBodyValidator } from "../core/git-tools.mjs";
-import {
-  DEFAULT_SPEC_BRANCH,
-  discoverSpecRoots,
-  FRONTMATTER_FREE_NAMES,
-  readSetupConfig,
-} from "../core/worktree.mjs";
+import { DEFAULT_SPEC_BRANCH, discoverSpecRoots, readSetupConfig } from "../core/worktree.mjs";
+import { FRONTMATTER_FREE_NAMES } from "../knowledge/okf-v03.mjs";
 import { parseFeedbackJsonText, SpecComment, SpecFeedbackStore } from "./feedback.mjs";
 import { SpecEngine } from "./spec-engine.mjs";
 

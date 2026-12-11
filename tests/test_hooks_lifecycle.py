@@ -1403,21 +1403,29 @@ def test_pre_tool_guard_read_only_agents_use_tool_names(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX symlink shim")
-@pytest.mark.parametrize(("other_version", "expect_note"), [("0.0.1", True), (None, False)])
+@pytest.mark.parametrize(
+    ("package", "script_name", "expect_note"),
+    [
+        ({"name": "flow", "version": "0.0.1"}, "flow.mjs", True),
+        ({"name": "flow"}, "flow.mjs", False),
+        ({"name": "flow-bin", "version": "0.0.1"}, "flow.mjs", False),
+        ({"name": "flow-bin", "version": "0.0.1"}, "flow", False),
+    ],
+    ids=["flow-mismatch", "flow-no-version", "foreign-package", "foreign-binary"],
+)
 def test_session_start_notes_path_flow_cli_version_mismatch(
-    tmp_path: Path, other_version: str | None, expect_note: bool
+    tmp_path: Path, package: dict[str, str], script_name: str, expect_note: bool
 ) -> None:
-    """SessionStart notes when the `flow` on PATH runs a different Flow version; silent when unknown."""
+    """SessionStart notes when the `flow` on PATH runs a different Flow version; silent when unknown or foreign."""
     workspace = tmp_path / "ws"
     workspace.mkdir()
     _seed_flow_workspace(workspace)
     other = tmp_path / "other-install"
     (other / "bin").mkdir(parents=True)
-    script = other / "bin" / "flow.mjs"
+    script = other / "bin" / script_name
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     script.chmod(0o755)
-    if other_version:
-        (other / "package.json").write_text(json.dumps({"version": other_version}), encoding="utf-8")
+    (other / "package.json").write_text(json.dumps(package), encoding="utf-8")
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "flow").symlink_to(script)
@@ -1434,6 +1442,6 @@ def test_session_start_notes_path_flow_cli_version_mismatch(
         },
     )
     context = out["hookSpecificOutput"]["additionalContext"]
-    note = f"The flow CLI on PATH is v{other_version} but this plugin is v{this_version}"
-    assert (note in context) is expect_note
+    assert (f"The flow CLI on PATH is v0.0.1 but this plugin is v{this_version}" in context) is expect_note
+    assert ("The flow CLI on PATH" in context) is expect_note
     assert "Zero-install CLI" not in context

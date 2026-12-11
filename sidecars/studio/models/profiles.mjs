@@ -13,7 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { readTextSafe, writeTextAtomic } from "../core/fs-io.mjs";
-import { normalizeHarnessId, resolveHarnessId } from "../core/harness-skills.mjs";
+import { HARNESS_OVERRIDE_HINT, resolveHarnessId } from "../core/harness-skills.mjs";
 import { AdaptiveModelRouter } from "./routing.mjs";
 
 const ROLE_SPECS = Object.freeze([
@@ -74,14 +74,14 @@ export class HarnessProfileMaterializer {
   /**
    * @param {string} workspaceRoot
    * @param {any[]} candidates
-   * @param {{ outDir?: string | null, harness?: string | null, target?: "ide" | "copilot-cli" }} [options]
-   *   `harness` defaults to the one resolved from the environment; `generic` is rejected.
+   * @param {{ outDir?: string | null, harness?: string | null, target?: "ide" | "copilot-cli", env?: NodeJS.ProcessEnv }} [options]
+   *   `harness` defaults to the one resolved from `env`; `generic` is rejected.
    */
-  static materialize(workspaceRoot, candidates, { outDir = null, harness = null, target = "ide" } = {}) {
+  static materialize(workspaceRoot, candidates, { outDir = null, harness = null, target = "ide", env = process.env } = {}) {
     const root = path.resolve(workspaceRoot);
-    const cleanHarness = normalizeHarnessId(harness || resolveHarnessId().harness);
+    const cleanHarness = resolveHarnessId({ explicit: harness, env }).harness;
     if (cleanHarness === "generic") {
-      throw new Error("Cannot write model profiles for an unknown harness; pass --harness <agy|claude|codex|cursor|opencode|vscode>.");
+      throw new Error(`Cannot write model profiles for an unknown harness; ${HARNESS_OVERRIDE_HINT}.`);
     }
     const router = new AdaptiveModelRouter();
     ensureLocalProfileExcludes(root);

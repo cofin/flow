@@ -28,7 +28,7 @@ Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a 
    - When updating `>= 2` domains, fan out `1` isolated subagent per domain (`type_name="self"` on Google Antigravity). Update each domain chapter in present tense with `status: stable`, `<= 40`-line `<!-- truth: start -->` blocks, `sources:` + `[^id]:` footnotes, and zero standalone `---` body rules.
    - Sharpen `knowledge/domains/<domain>.md` and apply the **ADR Filter** (*hard to reverse + surprising without context + genuine trade-off*) for `knowledge/decisions/adr-NNN-<slug>.md`. Prune stale history and model-relative no-ops ([`../flow-docs/references/agent-context.md`](../flow-docs/references/agent-context.md)).
 3. **Project Skill, Subagent, & Doc Sync**:
-   - Follow [`../multi-harness-plugins/SKILL.md`](../multi-harness-plugins/SKILL.md) to update `.agents/skills/<domain>/SKILL.md` (`<= 200` lines + `references/*.md`), `.agents/skills/review-<domain>/SKILL.md`, `.agents/skills/index.md`, paired subagents (`.agents/agents/<domain>-reviewer.md` and `<domain>-specialist.md`, no `tools:` list), and root `AGENTS.md`. Run `flow agents sync` after changing `.agents/agents/`.
+   - Follow [`../multi-harness-plugins/SKILL.md`](../multi-harness-plugins/SKILL.md) to update `.agents/skills/<domain>/SKILL.md` (`<= 200` lines + `references/*.md`), `.agents/skills/review-<domain>/SKILL.md`, `.agents/skills/index.md`, paired subagents (`.agents/agents/<domain>-reviewer.md` and `<domain>-specialist.md`), and root `AGENTS.md`.
    - When updating user-facing guides, READMEs, or module docs, follow [`../flow-docs/SKILL.md`](../flow-docs/SKILL.md).
    - Remove any copied global Flow skills from `.agents/skills/`.
 4. **Index Rebuild, `log.md` Entry, & Status Summary**:
@@ -38,7 +38,7 @@ Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a 
 
 - Preserve uncommitted user edits and content inside `<!-- project-customization: start -->` blocks so automated sync never drops local work.
 - Rewrite updated knowledge chapters in place in present tense because chronological logs inside concept docs confuse isolated readers.
-- Anchor every knowledge claim to a verified source in `sources:` (`repo:path/to/file::Symbol` for workspace files, or a primary-source URL) so readers can audit freshness directly; bare `path/to/file::Symbol` is for prose only.
+- Anchor every knowledge claim to a verified source in `sources:` (`repo:path/to/file::Symbol` for workspace files, or a primary-source URL) so readers can audit freshness directly.
 
 ## Example
 

@@ -13,7 +13,7 @@ import { CrossHarnessRunner } from "../sidecars/studio/bridges/cli.mjs";
 import { syncAgentMirrors } from "../sidecars/studio/core/agent-mirror.mjs";
 import { CliShimInstaller } from "../sidecars/studio/core/cli-shim.mjs";
 import { writeJsonAtomic } from "../sidecars/studio/core/fs-io.mjs";
-import { HARNESS_IDS, normalizeHarnessId, resolveHarnessId } from "../sidecars/studio/core/harness-skills.mjs";
+import { HARNESS_IDS, HARNESS_OVERRIDE_HINT, normalizeHarnessId, resolveHarnessId } from "../sidecars/studio/core/harness-skills.mjs";
 import { CoAuthorAuditor, PRBodyValidator, StackInspector, StackRestackPlanner } from "../sidecars/studio/core/git-tools.mjs";
 import {
   inspectOrBootstrapWorktree,
@@ -210,37 +210,26 @@ export function parseFlowFlags(args) {
 }
 
 /**
- * Resolve `--harness` (validated), else the harness detected from `env`.
+ * Return a `--harness` value, or `null` when absent; throw for an unknown harness.
  *
  * @param {string | undefined} explicit
- * @param {NodeJS.ProcessEnv} env
  */
-function resolveCliHarness(explicit, env) {
+function checkedHarnessFlag(explicit) {
   const raw = String(explicit ?? "").trim();
   if (raw && normalizeHarnessId(raw) === "generic" && raw.toLowerCase() !== "generic") {
     throw new Error(`Unknown harness '${raw}'. Use one of: ${HARNESS_IDS.join(", ")}.`);
   }
-  return resolveHarnessId({ explicit: raw || null, env });
+  return raw || null;
 }
 
 /**
- * Harness echo for model routes: `harness`, `harness_source`, and an override hint when the inventory is empty.
+ * `harness_source`, plus `override_hint` when the inventory is empty.
  *
- * @param {{ harness: string, source: string }} resolved
+ * @param {string} source
  * @param {boolean} inventoryEmpty
  */
-function harnessEcho(resolved, inventoryEmpty) {
-  return {
-    harness: resolved.harness,
-    harness_source: resolved.source,
-    ...(inventoryEmpty
-      ? {
-          inventory_empty: true,
-          ...(resolved.source === "flag" ? {} : { assumed_harness: resolved.harness }),
-          override_hint: `pass --harness <${HARNESS_IDS.filter((h) => h !== "generic").join("|")}>`,
-        }
-      : {}),
-  };
+function harnessEcho(source, inventoryEmpty) {
+  return { harness_source: source, ...(inventoryEmpty ? { override_hint: HARNESS_OVERRIDE_HINT } : {}) };
 }
 
 function splitCsv(val) {
@@ -747,20 +736,15 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
 
   if (group === "review") {
     if (action === "plan") {
-      const resolved = resolveCliHarness(globalOpts.harness, env);
-      const harness = resolved.harness;
-      const catalog = new DynamicModelCatalog({ projectRoot: ws, env });
-      const candidates = await catalog.discoverHarnessCatalog({ harness });
-      const router = new AdaptiveModelRouter();
-      const plan = ReviewRoster.plan(ws, {
+      const data = await ReviewRoster.planForHarness(ws, {
+        catalog: new DynamicModelCatalog({ projectRoot: ws, env }),
+        harness: checkedHarnessFlag(globalOpts.harness),
+        env,
         range: String(globalOpts.range || "HEAD~1..HEAD"),
         specPath: globalOpts.spec || null,
         mode: String(globalOpts.mode || "auto"),
-        harness,
         authorVendor: globalOpts["author-vendor"] || null,
-        router: { route: (rOpts) => router.select(candidates, rOpts) },
       });
-      const data = { ...plan, ...harnessEcho(resolved, candidates.length === 0) };
       return { commandKey: "review.plan", data, json: wantJson };
     }
     throw new Error(`Unknown review action: ${action}`);
@@ -769,7 +753,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
   if (group === "models") {
     const catalog = new DynamicModelCatalog({ projectRoot: ws, env });
     const calibration = loadModelCalibrationConfig({ projectRoot: ws, configPath: globalOpts.config || null });
-    const resolved = resolveCliHarness(globalOpts.harness, env);
+    const resolved = resolveHarnessId({ explicit: checkedHarnessFlag(globalOpts.harness), env });
     const harness = resolved.harness;
     let customInventory = null;
     if (globalOpts["models-file"]) {
@@ -783,7 +767,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
     });
 
     if (action === "inspect") {
-      const data = { ...harnessEcho(resolved, candidates.length === 0), candidate_count: candidates.length, candidates };
+      const data = { harness, ...harnessEcho(resolved.source, candidates.length === 0), candidate_count: candidates.length, candidates };
       return { commandKey: "models.inspect", data, json: wantJson };
     }
     if (action === "route") {
@@ -809,7 +793,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
         authorVendor: globalOpts["author-vendor"] || null,
         requireVendorDiversity: Boolean(globalOpts["cross-vendor"]),
       });
-      const data = { ...route, ...harnessEcho(resolved, candidates.length === 0), decision: evalRes, route };
+      const data = { ...route, harness, ...harnessEcho(resolved.source, route.inventory_empty), decision: evalRes, route };
       return { commandKey: "models.route", data, json: wantJson };
     }
     if (action === "materialize") {

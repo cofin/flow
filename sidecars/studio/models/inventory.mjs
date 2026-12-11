@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { readJsonSafe, readTextSafe, StudioStateStore, whichSync } from "../core/fs-io.mjs";
-import { normalizeHarnessId, resolveHarnessId } from "../core/harness-skills.mjs";
+import { resolveHarnessId } from "../core/harness-skills.mjs";
 
 const MODELS_DEV_URL = "https://models.dev/api.json";
 const MODELS_DEV_TTL_MS = 24 * 60 * 60 * 1000;
@@ -186,8 +186,7 @@ export class DynamicModelCatalog {
     calibration = null,
     allowNetwork = false,
   } = {}) {
-    const cleanHarness = harness ? String(harness).trim().toLowerCase() : resolveHarnessId({ env: this.env }).harness;
-    const harnessId = normalizeHarnessId(cleanHarness);
+    const harnessId = resolveHarnessId({ explicit: harness, env: this.env }).harness;
     const cfg = calibration || loadModelCalibrationConfig({ projectRoot: this.projectRoot, env: this.env });
     const modelsDev = await this.loadModelsDevMetadata({ allowNetwork });
 
@@ -209,7 +208,7 @@ export class DynamicModelCatalog {
       rawEntries = this.#probeVsCodeEntries();
     }
 
-    return this.normalizeCandidates(cleanHarness, rawEntries, { modelsDev, calibration: cfg });
+    return this.normalizeCandidates(harnessId, rawEntries, { modelsDev, calibration: cfg });
   }
 
   /**

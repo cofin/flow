@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -560,6 +561,21 @@ def test_setup_audit_flags_outdated_okf_version_and_apply_migrates(tmp_path: Pat
     assert "W119" not in after["okf_validation"]["by_code"]
 
 
+@pytest.mark.parametrize(("body", "title"), [("# Demo Docs\n\nIntro.\n", "Demo Docs"), ("Intro.\n", None)])
+def test_setup_apply_titles_frontmatter_free_root_index(tmp_path: Path, body: str, title: str | None) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "index.md").write_text(body, encoding="utf-8")
+
+    applied = _flow(tmp_path, "setup", "apply")
+
+    assert "okf_migrated" in applied["actions"]
+    text = (bundle / "index.md").read_text(encoding="utf-8")
+    keys = {k: v for k, _, v in (line.partition(": ") for line in text.split("---\n")[1].splitlines())}
+    assert keys["title"].strip('"') == (title or f"{tmp_path.name} Bundle")
+    assert keys["description"].strip('"') == f"Open Knowledge Format v0.3 bundle for {tmp_path.name}."
+    assert text.endswith(body)
+
+
 WORKFLOW_MD = """---
 type: Guide
 title: Workflow
@@ -572,6 +588,7 @@ description: Verification commands.
 # fast chapter check (< 60s - run once per chapter group): make lint-all && make lint
 # full release check (run once at finish): make check && make core-wheel-check && make missing-target
 # docs check: make docs && make -f docs/Makefile html && make -C sub anything
+# parallel check: make -j 8 lint && make --jobs 4 -l 2.5 -o docs check && make -I mk docs
 ```
 
 ## Fast Chapter Gate
@@ -682,11 +699,8 @@ def _install_cli(tmp_path: Path, bin_dir: Path, *args: str) -> subprocess.Comple
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink shim")
 def test_install_cli_status_separates_existing_stale_shim_from_current(tmp_path: Path) -> None:
-    import sys
-
-    if sys.platform == "win32":
-        pytest.skip("POSIX symlink shim")
     other = tmp_path / "other-install"
     (other / "bin").mkdir(parents=True)
     (other / "bin" / "flow.mjs").write_text("// old\n", encoding="utf-8")

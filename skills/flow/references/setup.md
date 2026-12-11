@@ -83,7 +83,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
 2. **Generate Stack-Specific Domain Skills (`.agents/skills/<domain>/`)**:
    - For each discovered technical domain (`1-6` domains matching the repo's real stack):
      - `SKILL.md` (`<= 200` lines, `< 24,000` bytes) with YAML frontmatter (`name`, `description`), a `<= 40`-line `<!-- truth: start -->` truth block, and links to `references/*.md`.
-     - `references/*.md` with concrete `path/to/file::Symbol` patterns (prose citations; frontmatter `sources[].resource` uses `repo:path/to/file::Symbol`), module interfaces, anti-patterns, and verification commands.
+     - `references/*.md` with concrete `path/to/file::Symbol` patterns, module interfaces, anti-patterns, and verification commands.
 3. **Generate Domain Review Skills (`.agents/skills/review-<domain>/`)**:
    - `SKILL.md` scoping the independent review lens to its domain paths and checklists.
    - `references/checklist.md` with domain review rules (`<PREFIX>-01..NN`).
@@ -92,7 +92,7 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
    - `.agents/skills/index.md` mapping `Domain | Rule Prefix | Engineering Skill | Review Skill | Reviewer Subagent | Specialist Subagent | Knowledge Chapters`.
    - `.agents/agents/<domain>-reviewer.md`: Read-only independent reviewer (`model: inherit`, `mainAgent: false`, `subagent: true`, `readonly: true`, `commandExecutionPolicy: sandbox`, YAML list `disallowedTools: [Write, Edit, MultiEdit, NotebookEdit, write_file, edit_file]`, H1 `# ` headers).
    - `.agents/agents/<domain>-specialist.md`: Write-enabled domain specialist (`model: inherit`, `mainAgent: false`, `subagent: true`, `commandExecutionPolicy: sandbox`, H1 `# ` headers).
-   - Omit `tools:` from `.agents/agents/*.md`; tool names differ per harness.
+   - Omit `tools:` from `.agents/agents/*.md`.
    - Never copy Flow's global plugin skills (`flow`, `flow-*`, `okf`, `debloat`, `multi-harness-plugins`) into `.agents/skills/`.
 
 ## Phase 4: Tracking Policy, Hooks & `setup-state.json`

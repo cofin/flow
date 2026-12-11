@@ -9,8 +9,6 @@ import path from "node:path";
 
 import { isExistingDir, readJsonSafe, writeTextAtomic } from "./fs-io.mjs";
 
-export { FRONTMATTER_FREE_NAMES } from "../knowledge/okf-v03.mjs";
-
 export const DEFAULT_SPEC_BRANCH = "flow-specs";
 export const DEFAULT_FEEDBACK_STORE_DIR = "spec-feedback";
 

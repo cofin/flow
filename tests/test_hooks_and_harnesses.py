@@ -1011,35 +1011,102 @@ def test_opencode_v2_plugin_single_registration_has_no_notice(tmp_path: Path) ->
     assert "[flow]" not in stderr
 
 
-@pytest.mark.skipif(NODE_BIN is None, reason="node is not installed on this host")
-def test_opencode_v2_plugin_second_copy_in_one_process_skips_registration(tmp_path: Path) -> None:
-    """A second Flow copy loaded into the same OpenCode process warns, names both copies, and registers nothing."""
-    second_root = tmp_path / "second"
-    (second_root / ".opencode" / "plugins").mkdir(parents=True)
-    shutil.copyfile(OPENCODE_PLUGIN, second_root / ".opencode" / "plugins" / "flow.js")
-    (second_root / "package.json").write_text(json.dumps({"version": "0.1.0"}), encoding="utf-8")
-    js = f"""
-const second = await import({json.dumps((second_root / ".opencode" / "plugins" / "flow.js").as_uri())});
+def _plugin_copy(root: Path, version: str) -> Path:
+    """Copy the OpenCode plugin under `root` as a Flow install declaring `version`."""
+    plugin = root / ".opencode" / "plugins" / "flow.js"
+    plugin.parent.mkdir(parents=True)
+    shutil.copyfile(OPENCODE_PLUGIN, plugin)
+    (root / "package.json").write_text(json.dumps({"version": version}), encoding="utf-8")
+    return plugin
+
+
+OPENCODE_TWO_COPIES_PROBE = """
+const [firstPath, secondPath, wsA, wsB] = JSON.parse(process.env.PROBE_ARGS);
+const first = await import(firstPath);
+const second = await import(secondPath);
 const calls = [];
 const warnings = [];
+const hooks = {};
 console.warn = (msg) => warnings.push(String(msg));
-const ctx = (label) => ({{
-  location: {{ directory: {json.dumps(str(tmp_path))} }},
-  skill: {{ transform: async () => calls.push(label + ":skill") }},
-  agent: {{ transform: async () => calls.push(label + ":agent") }},
-  session: {{ hook: async () => calls.push(label + ":hook") }},
-}});
-await mod.default.setup(ctx("first"));
-await second.default.setup(ctx("second"));
-process.stdout.write(JSON.stringify({{ calls, warnings }}) + "\\n");
+const skills = new Map();
+const skillEditor = {
+  get: (id) => skills.get(id),
+  add: (skill) => skills.set(skill.id, skill),
+  remove: (id) => skills.delete(id),
+};
+const ctx = (label, ws) => ({
+  location: { directory: ws },
+  skill: { transform: async (cb) => { calls.push(label + ":skill"); cb(skillEditor); } },
+  agent: { transform: async () => calls.push(label + ":agent") },
+  session: { hook: async (name, cb) => { hooks[label] = cb; } },
+});
+await first.default.setup(ctx("first", wsA));
+await second.default.setup(ctx("second", wsB));
+const pushed = {};
+for (const [label, hook] of Object.entries(hooks)) {
+  const event = { system: [] };
+  await hook(event);
+  pushed[label] = event.system.length;
+}
+const flowSkill = skills.get("flow");
+process.stdout.write(JSON.stringify({ calls, warnings, pushed, flowSkillPath: flowSkill && flowSkill.path }) + "\\n");
 """
-    out = _run_opencode_module(js, {"XDG_CONFIG_HOME": str(tmp_path / "cfg")})
+
+
+def _run_two_copies(tmp_path: Path, first: Path, second: Path, ws_a: Path, ws_b: Path) -> Any:
+    assert NODE_BIN is not None
+    proc = subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", OPENCODE_TWO_COPIES_PROBE],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env={
+            **os.environ,
+            "FLOW_UPDATE_CHECK": "0",
+            "XDG_CONFIG_HOME": str(tmp_path / "cfg"),
+            "PROBE_ARGS": json.dumps([first.as_uri(), second.as_uri(), str(ws_a), str(ws_b)]),
+        },
+        check=True,
+    )
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node is not installed on this host")
+def test_opencode_v2_plugin_older_second_copy_stays_inactive(tmp_path: Path) -> None:
+    """An older Flow copy loaded second for the same workspace warns, names both copies, and registers nothing."""
+    old = _plugin_copy(tmp_path / "old", "0.1.0")
+    out = _run_two_copies(tmp_path, OPENCODE_PLUGIN, old, tmp_path, tmp_path)
     assert not any(call.startswith("second:") for call in out["calls"])
-    assert "first:hook" in out["calls"]
+    assert out["pushed"] == {"first": 1}
     assert len(out["warnings"]) == 1
     assert "Flow is loaded more than once" in out["warnings"][0]
-    assert f"{second_root} (0.1.0)" in out["warnings"][0]
-    assert str(REPO_ROOT) in out["warnings"][0]
+    assert f"{tmp_path / 'old'} (0.1.0)" in out["warnings"][0] and str(REPO_ROOT) in out["warnings"][0]
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node is not installed on this host")
+def test_opencode_v2_plugin_newer_second_copy_takes_over(tmp_path: Path) -> None:
+    """A newer copy loaded after an older one registers, replaces its skills, and silences the older context hook."""
+    old = _plugin_copy(tmp_path / "old", "0.1.0")
+    new = _plugin_copy(tmp_path / "new", "99.0.0")
+    (tmp_path / "old" / "skills" / "flow").mkdir(parents=True)
+    (tmp_path / "old" / "skills" / "flow" / "SKILL.md").write_text("---\nname: flow\n---\nold\n", encoding="utf-8")
+    shutil.copytree(REPO_ROOT / "skills" / "flow", tmp_path / "new" / "skills" / "flow")
+    out = _run_two_copies(tmp_path, old, new, tmp_path, tmp_path)
+    assert "second:skill" in out["calls"]
+    assert out["pushed"] == {"first": 0, "second": 1}
+    assert out["flowSkillPath"] == str(tmp_path / "new" / "skills" / "flow" / "SKILL.md")
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="node is not installed on this host")
+def test_opencode_v2_plugin_copies_in_different_workspaces_both_serve(tmp_path: Path) -> None:
+    """Copies loaded for different workspaces in one process do not suppress each other."""
+    old = _plugin_copy(tmp_path / "old", "0.1.0")
+    ws_a, ws_b = tmp_path / "a", tmp_path / "b"
+    ws_a.mkdir()
+    ws_b.mkdir()
+    out = _run_two_copies(tmp_path, OPENCODE_PLUGIN, old, ws_a, ws_b)
+    assert out["pushed"] == {"first": 1, "second": 1}
+    assert not any("loaded more than once" in warning for warning in out["warnings"])
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node is not installed on this host")
@@ -1052,16 +1119,15 @@ const env = { XDG_CACHE_HOME: process.env.XDG_CACHE_HOME };
 const first = await mod.fetchLatestRelease({ env, fetchImpl, now: 1000 });
 const cached = await mod.fetchLatestRelease({ env, fetchImpl, now: 2000 });
 const disabled = await mod.fetchLatestRelease({ env: { ...env, FLOW_UPDATE_CHECK: "0" }, fetchImpl, now: 3000 });
-const behind = mod.buildInstallNotices({ version: "0.39.0", latest: first, registrations: [], otherCopies: [] });
-const current = mod.buildInstallNotices({ version: "99.0.0", latest: first, registrations: [], otherCopies: [] });
+const behind = mod.behindNotice("0.39.0", first);
+const current = mod.behindNotice("99.0.0", first);
 process.stdout.write(JSON.stringify({ first, cached, disabled, fetches, behind, current }) + "\\n");
 """
     out = _run_opencode_module(js, {"XDG_CACHE_HOME": str(tmp_path / "cache"), "FLOW_UPDATE_CHECK": "1"})
     assert out["first"] == "99.0.0" and out["cached"] == "99.0.0" and out["disabled"] is None
     assert out["fetches"] == 1
-    assert out["current"] == []
-    assert len(out["behind"]) == 1
-    notice = out["behind"][0]
+    assert out["current"] is None
+    notice = out["behind"]
     assert "Flow 0.39.0 is behind the latest release 99.0.0" in notice
     assert "opencode plugin remove github:cofin/flow" in notice
     assert "rm -rf ~/.cache/opencode/npm/git-flow-*" in notice

@@ -774,9 +774,7 @@ def test_vscode_extension_installer_help_prints_usage_without_installing(tmp_pat
 def test_vscode_extension_installer_builds_locally_when_release_asset_is_missing(tmp_path: Path) -> None:
     """A 404 for the release checksum falls back to a local build; other download errors still fail."""
     assert NODE_BIN is not None
-    version = json.loads((EXT_DIR / "package.json").read_text(encoding="utf-8"))["version"]
-    if (REPO_ROOT / "dist" / f"flow-studio-{version}.vsix").exists():
-        pytest.skip("a local make vsix build takes precedence over the release download")
+    version = "0.0.0-test"
     probe = f"""
 import {{ AssetNotFoundError, resolveVsix }} from {json.dumps((EXT_DIR / "install.mjs").as_uri())};
 const built = [];

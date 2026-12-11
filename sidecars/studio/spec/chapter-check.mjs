@@ -7,6 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { parseFrontmatter } from "../core/frontmatter.mjs";
+import { escapeRegExp } from "../knowledge/okf-v03.mjs";
 
 export const DEFAULT_SLOW_CHECK_TARGETS = Object.freeze(["check", "lint-all", "*-wheel-check", "db-conformance"]);
 const TARGET_RUNNERS = new Set(["make", "just", "task"]);
@@ -15,6 +16,11 @@ const FAST_CHECK_LABEL_RE = /fast[\s-]+chapter[\s-]+(?:check|gate)/i;
 const MAKE_TARGET_RE = /^[\w./+-]+$/;
 const DEFAULT_MAKEFILES = Object.freeze(["GNUmakefile", "makefile", "Makefile"]);
 const MAX_MAKEFILES = 32;
+const MAKE_VALUE_OPTIONS = new Set([
+  "-C", "-E", "-I", "-W", "-f", "-o", "--assume-new", "--assume-old", "--directory", "--eval", "--file",
+  "--include-dir", "--makefile", "--new-file", "--old-file", "--what-if",
+]);
+const MAKE_NUMBER_OPTIONS = new Set(["-j", "-l", "--jobs", "--load-average", "--max-load"]);
 
 /**
  * Predicate matching a build target against `slow_check_targets` globs (`*` wildcard).
@@ -23,7 +29,7 @@ const MAX_MAKEFILES = 32;
  * @returns {(target: string) => boolean}
  */
 export function slowTargetMatcher(targets) {
-  const patterns = targets.map((t) => new RegExp(`^${t.split("*").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`));
+  const patterns = targets.map((t) => new RegExp(`^${t.split("*").map((s) => escapeRegExp(s)).join(".*")}$`));
   return (target) => patterns.some((re) => re.test(target));
 }
 
@@ -39,6 +45,10 @@ export function commandTargets(command) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     for (let i = 0; i < words.length; i += 1) {
       const runner = words[i];
+      if (runner === "make") {
+        out.push(...parseMakeArgs(words.slice(i + 1)).targets);
+        break;
+      }
       if (TARGET_RUNNERS.has(runner)) {
         out.push(...words.slice(i + 1).filter((w) => !w.startsWith("-") && !w.includes("=")));
         break;
@@ -73,7 +83,7 @@ function afterLabel(line) {
  * @param {string} text
  * @returns {{ fast: string[], all: string[] }}
  */
-export function workflowCommands(text) {
+function workflowCommands(text) {
   const parsed = parseFrontmatter(text);
   const fast = [];
   const all = [];
@@ -116,42 +126,64 @@ export function workflowCommands(text) {
 }
 
 /**
+ * Makefile, `-C` use, and targets in `make` arguments. Options that take a value consume it
+ * (`-f file`, `-ofile`, `--file=file`); `-j`/`-l` consume a following number.
+ *
+ * @param {string[]} args words after `make`
+ * @returns {{ makefile: string | null, directory: boolean, targets: string[] }}
+ */
+function parseMakeArgs(args) {
+  let makefile = null;
+  let directory = false;
+  const targets = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const w = args[i];
+    let option = null;
+    let value = "";
+    if (MAKE_VALUE_OPTIONS.has(w)) {
+      option = w;
+      value = args[i + 1] ?? "";
+      i += 1;
+    } else if (MAKE_NUMBER_OPTIONS.has(w)) {
+      if (/^\d/.test(args[i + 1] ?? "")) i += 1;
+      continue;
+    } else if (w.startsWith("--") && w.includes("=")) {
+      option = w.slice(0, w.indexOf("="));
+      value = w.slice(w.indexOf("=") + 1);
+    } else if (/^-[CEIWfo]./.test(w)) {
+      option = w.slice(0, 2);
+      value = w.slice(2);
+    }
+    if (option === null) {
+      if (!w.startsWith("-") && !w.includes("=")) targets.push(w);
+    } else if (["-f", "--file", "--makefile"].includes(option)) {
+      makefile = value;
+    } else if (["-C", "--directory"].includes(option)) {
+      directory = true;
+    }
+  }
+  return { makefile, directory, targets };
+}
+
+/**
  * `make` invocations in a command with their literal targets. `-f <file>` names the Makefile;
  * invocations with `-C`, a non-literal `-f`, or targets holding shell expansions are not checkable.
  *
  * @param {string} command
  * @returns {Array<{ makefile: string | null, target: string }>}
  */
-export function makeInvocations(command) {
+function makeInvocations(command) {
   const out = [];
   for (const segment of String(command || "").split(/&&|\|\||;|\|/)) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
     const at = words.indexOf("make");
     if (at === -1) continue;
-    let makefile = null;
-    let checkable = true;
-    const targets = [];
-    for (let i = at + 1; i < words.length; i += 1) {
-      const w = words[i];
-      let file = null;
-      if (["-f", "--file", "--makefile"].includes(w)) {
-        file = words[i + 1] ?? "";
-        i += 1;
-      } else if (/^-f./.test(w)) {
-        file = w.slice(2);
-      } else if (/^--(?:file|makefile)=/.test(w)) {
-        file = w.slice(w.indexOf("=") + 1);
-      } else if (w === "-C" || /^-C./.test(w) || w.startsWith("--directory")) {
-        checkable = false;
-      } else if (!w.startsWith("-") && !w.includes("=") && MAKE_TARGET_RE.test(w)) {
-        targets.push(w);
-      }
-      if (file !== null) {
-        if (MAKE_TARGET_RE.test(file) && !path.isAbsolute(file) && !file.split("/").includes("..")) makefile = file;
-        else checkable = false;
-      }
+    const { makefile, directory, targets } = parseMakeArgs(words.slice(at + 1));
+    if (directory) continue;
+    if (makefile !== null && (!MAKE_TARGET_RE.test(makefile) || path.isAbsolute(makefile) || makefile.split("/").includes(".."))) {
+      continue;
     }
-    if (checkable) for (const target of targets) out.push({ makefile, target });
+    for (const target of targets) if (MAKE_TARGET_RE.test(target)) out.push({ makefile, target });
   }
   return out;
 }
@@ -169,7 +201,7 @@ function insideRoot(root, target) {
  * @param {string} root workspace directory (make's working directory)
  * @param {string} makefile path relative to `root`
  */
-export function readMakeRules(root, makefile) {
+function readMakeRules(root, makefile) {
   const explicit = new Set();
   const patterns = [];
   let dynamic = false;
@@ -253,7 +285,9 @@ export function auditFastChapterCheck(text, { cwd, slowTargets = [...DEFAULT_SLO
     }
   }
 
-  const defaultMakefile = DEFAULT_MAKEFILES.find((name) => fs.existsSync(path.join(cwd, name))) || null;
+  // Exact-case names: on case-insensitive filesystems `existsSync("makefile")` also finds `Makefile`.
+  const entries = new Set(fs.existsSync(cwd) ? fs.readdirSync(cwd) : []);
+  const defaultMakefile = DEFAULT_MAKEFILES.find((name) => entries.has(name)) || null;
   /** @type {Map<string, ReturnType<typeof readMakeRules>>} */
   const rulesByFile = new Map();
   const checked = new Set();

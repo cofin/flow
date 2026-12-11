@@ -199,21 +199,26 @@ async function download(url) {
   return Buffer.from(await res.arrayBuffer());
 }
 
+/** Background updates (`--update-only`) wait for the release asset instead of building. */
+function missingReleaseAsset(version) {
+  throw new Error(`No v${version} release asset yet; the next update retries.`);
+}
+
 /**
  * Build `dist/flow-studio-<version>.vsix` from this package's sources (`npm ci` + `build.mjs --package`).
  *
  * @param {string} version
  * @returns {string}
  */
-export function buildLocalVsix(version) {
+function buildLocalVsix(version) {
   const outFile = path.join(REPO_ROOT, "dist", vsixFileName(version));
   const steps = [
-    ["npm", ["ci", "--prefix", EXT_DIR, "--no-audit", "--no-fund", "--silent"]],
-    [process.execPath, [path.join(EXT_DIR, "build.mjs"), "--package"]],
+    ["npm", ["ci", "--no-audit", "--no-fund", "--silent"], EXT_DIR],
+    [process.execPath, [path.join(EXT_DIR, "build.mjs"), "--package"], REPO_ROOT],
   ];
-  for (const [cmd, args] of steps) {
+  for (const [cmd, args, cwd] of steps) {
     const res = spawnSync(cmd, args, {
-      cwd: REPO_ROOT,
+      cwd,
       encoding: "utf8",
       timeout: 600_000,
       windowsHide: true,
@@ -299,7 +304,11 @@ export async function installFlowStudioExtension(opts, env = process.env) {
     return { extensionId, version, vsix: null, results: plan };
   }
 
-  const vsix = await resolveVsix({ vsix: opts.vsix, version });
+  const vsix = await resolveVsix({
+    vsix: opts.vsix,
+    version,
+    buildLocal: opts.updateOnly ? missingReleaseAsset : buildLocalVsix,
+  });
   for (const item of pending) {
     const res = runCli(item.cli, ["--install-extension", vsix, "--force"]);
     item.action = res.status === 0 ? "installed" : "failed";
@@ -315,7 +324,7 @@ export async function installFlowStudioExtension(opts, env = process.env) {
  * @param {{ results: { action: string }[] }} result
  * @param {ReturnType<typeof parseArgs>} opts
  */
-export function exitCodeFor(result, opts) {
+function exitCodeFor(result, opts) {
   if (result.results.some((r) => r.action === "failed")) return 1;
   if (result.results.length === 0 && !opts.updateOnly) return 1;
   return 0;

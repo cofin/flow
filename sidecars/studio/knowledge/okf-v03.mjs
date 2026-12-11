@@ -1870,27 +1870,44 @@ export function parseRepoUri(ref) {
 }
 
 const DEFINITION_KEYWORDS = "fn|def|function|func|class|struct|enum|trait|interface|type|impl|mod|module|const|let|var|val|static|sub";
+const DATA_FILE_EXTENSIONS = new Set([".json", ".jsonc", ".toml", ".yaml", ".yml", ".md", ".mdx", ".ini", ".cfg", ".txt"]);
 
 /**
- * Whether `text` holds a `repo:` symbol. `::` and `.` both separate segments (`Type::method` equals
- * `Type.method`); every segment occurs in the text, and the last segment of a qualified symbol occurs
- * as a definition (`fn method`, `def method`, `method(`, `method =`, `method:`).
+ * Escape `text` for literal use inside a `RegExp`.
+ *
+ * @param {unknown} text
+ * @returns {string}
+ */
+export function escapeRegExp(text) {
+  return String(text ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Whether `text`, the contents of `filePath`, holds a `repo:` symbol. `::` and `.` both separate
+ * segments (`Type::method` equals `Type.method`) and every segment occurs in the text. In source
+ * files the last segment of a qualified symbol also occurs as a definition (`fn method`,
+ * `def self.method`, `method(`, `method =`, `"method":`, `[table.method]`); data and doc files
+ * (JSON, TOML, YAML, Markdown, INI, text) need only the segments.
  *
  * @param {string} text
  * @param {string | null} symbol
+ * @param {string} filePath
  * @returns {boolean}
  */
-export function repoSymbolDefined(text, symbol) {
+export function repoSymbolDefined(text, symbol, filePath) {
   const segments = String(symbol ?? "")
     .split(/::|\./)
     .map((s) => s.trim().replace(/\(\)$/, ""))
     .filter(Boolean);
   const src = String(text ?? "");
   if (!segments.every((seg) => src.includes(seg))) return false;
-  if (segments.length < 2) return true;
-  const name = segments[segments.length - 1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (segments.length < 2 || DATA_FILE_EXTENSIONS.has(path.extname(String(filePath ?? "")).toLowerCase())) return true;
+  const name = escapeRegExp(segments[segments.length - 1]);
   return new RegExp(
-    `(?:\\b(?:${DEFINITION_KEYWORDS})\\s+${name}(?![\\w$])|(?<![\\w$])${name}\\s*(?:\\(|=(?![=>])|:(?!:)))`,
+    `\\b(?:${DEFINITION_KEYWORDS})\\s+(?:self\\.)?${name}(?![\\w$])` +
+      `|(?<![\\w$])${name}(?:\\s*(?:\\(|=(?![=>]))|["']?\\s*:(?!:))` +
+      `|^\\s*\\[\\[?(?:[^\\]\\n]*\\.)?${name}\\]`,
+    "m",
   ).test(src);
 }
 

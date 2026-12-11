@@ -219,26 +219,41 @@ async function fetchLatestRelease({ env = process.env, homeDir = os.homedir(), f
 }
 
 /**
- * Upgrade and duplicate-registration notices for this Flow copy.
+ * Duplicate-load and duplicate-registration notices.
  *
- * @param {{ version: string | null, latest: string | null, registrations: string[], otherCopies: { root: string, version: string | null }[] }} state
+ * @param {{ copies: { root: string, version: string | null }[], registrations: string[] }} state
  * @returns {string[]}
  */
-function buildInstallNotices({ version, latest, registrations, otherCopies }) {
+function duplicateNotices({ copies, registrations }) {
   const notices = [];
-  if (otherCopies.length > 0) {
-    const copies = otherCopies.map((c) => `${c.root} (${c.version || "unknown"})`).join(", ");
-    notices.push(
-      `Flow is loaded more than once: ${PLUGIN_ROOT} (${version || "unknown"}) and ${copies}. Keep one registration (${PLUGIN_SPEC}).`
-    );
+  if (copies.length > 1) {
+    const list = copies.map((c) => `${c.root} (${c.version || "unknown"})`).join(", ");
+    notices.push(`Flow is loaded more than once: ${list}. Keep one registration (${PLUGIN_SPEC}).`);
   }
   if (registrations.length > 1) {
     notices.push(`Flow is registered ${registrations.length} times: ${registrations.join("; ")}. Keep only "${PLUGIN_SPEC}".`);
   }
-  if (version && latest && compareVersions(version, latest) < 0) {
-    notices.push(`Flow ${version} is behind the latest release ${latest}. Upgrade: ${UPGRADE_HINT}`);
-  }
   return notices;
+}
+
+/**
+ * Upgrade notice when `version` is behind `latest`, else null.
+ *
+ * @param {string | null} version
+ * @param {string | null} latest
+ */
+function behindNotice(version, latest) {
+  if (!version || !latest || compareVersions(version, latest) >= 0) return null;
+  return `Flow ${version} is behind the latest release ${latest}. Upgrade: ${UPGRADE_HINT}`;
+}
+
+/**
+ * The copy that serves a workspace: the highest version, the first loaded on ties.
+ *
+ * @param {{ root: string, version: string | null }[]} copies
+ */
+function activeCopy(copies) {
+  return copies.reduce((best, c) => (compareVersions(c.version || "0", best.version || "0") > 0 ? c : best), copies[0]);
 }
 
 /**
@@ -311,15 +326,23 @@ function loadSubagents(pluginRoot = PLUGIN_ROOT) {
  * @returns {string}
  */
 function readBundleSummary(workspaceDir, notices = []) {
+  return [bundleSummary(workspaceDir), ...notices].join(" ");
+}
+
+/**
+ * @param {string} workspaceDir
+ * @returns {string}
+ */
+function bundleSummary(workspaceDir) {
   const baseMsg =
     "Flow Spec-Driven Development is active. Resolve the bundle root from .agents/setup-state.json (default .agents/bundles/), read its index.md and applicable nested knowledge chapters, and follow skills/flow/references/state.md for direct Markdown + Git continuity.";
-  if (!workspaceDir) return [baseMsg, ...notices].join(" ");
+  if (!workspaceDir) return baseMsg;
 
   const wt = resolveWorktreeContext(workspaceDir);
   const effectiveRoot = wt.effectiveAgentsRoot;
   const agentsDir = path.join(effectiveRoot, ".agents");
   if (!fs.existsSync(agentsDir)) {
-    return ["Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).", ...notices].join(" ");
+    return "Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).";
   }
 
   const bundleRel = wt.bundleRel || ".agents/bundles";
@@ -434,7 +457,6 @@ function readBundleSummary(workspaceDir, notices = []) {
   }
   if (pendingSync.length > 0) parts.push(`Pending chapter review/Markdown sync: ${pendingSync.join(", ")}.`);
   parts.push("Flow Studio UI: npx --yes --package github:cofin/flow flow-studio.");
-  parts.push(...notices);
   return parts.join(" ");
 }
 
@@ -446,24 +468,24 @@ const flowPlugin = {
   async setup(ctx) {
     const workspaceDir = ctx.location?.directory ?? process.cwd();
     const version = readPackageVersion(PLUGIN_ROOT);
-    const loaded = (globalThis[LOADED_COPIES] ??= []);
-    const otherCopies = loaded.filter((c) => c.root !== PLUGIN_ROOT);
-    loaded.push({ root: PLUGIN_ROOT, version });
-    const notices = buildInstallNotices({
-      version,
-      latest: null,
-      registrations: findFlowRegistrations({ workspaceDir }),
-      otherCopies,
-    });
+    const registry = (globalThis[LOADED_COPIES] ??= new Map());
+    const copies = registry.get(workspaceDir) ?? [];
+    if (!copies.some((c) => c.root === PLUGIN_ROOT)) copies.push({ root: PLUGIN_ROOT, version });
+    registry.set(workspaceDir, copies);
+    const isActive = () => activeCopy(copies).root === PLUGIN_ROOT;
+    const notices = duplicateNotices({ copies, registrations: findFlowRegistrations({ workspaceDir }) });
     for (const notice of notices) console.warn(`[flow] ${notice}`);
-    if (otherCopies.length > 0) return;
+    if (!isActive()) return;
     fetchLatestRelease()
       .then((latest) => {
-        const behind = buildInstallNotices({ version, latest, registrations: [], otherCopies: [] });
-        notices.push(...behind);
-        for (const notice of behind) console.warn(`[flow] ${notice}`);
+        const behind = behindNotice(version, latest);
+        if (!behind) return;
+        notices.push(behind);
+        console.warn(`[flow] ${behind}`);
       })
       .catch(() => {});
+    const fromOtherCopy = (item) =>
+      Boolean(item?.path) && copies.some((c) => c.root !== PLUGIN_ROOT && String(item.path).startsWith(c.root + path.sep));
 
     const skills = loadSkills();
     const agents = loadSubagents();
@@ -477,7 +499,9 @@ const flowPlugin = {
     if (skills.length > 0) {
       await ctx.skill.transform((editor) => {
         for (const skill of skills) {
-          if (!editor.get(skill.id)) editor.add(skill);
+          const existing = editor.get(skill.id);
+          if (existing && fromOtherCopy(existing)) editor.remove(skill.id);
+          if (!existing || fromOtherCopy(existing)) editor.add(skill);
         }
       });
       if (typeof ctx.command?.transform === "function") {
@@ -543,16 +567,16 @@ const flowPlugin = {
     }
 
     await ctx.session.hook("context", (event) => {
+      if (!isActive()) return;
       event.system.push({ type: "text", text: readBundleSummary(workspaceDir, notices) });
     });
   },
 };
 
 export {
-  buildInstallNotices,
-  compareVersions,
+  behindNotice,
+  duplicateNotices,
   fetchLatestRelease,
-  findFlowRegistrations,
   flowPlugin,
   loadSkills,
   loadSubagents,

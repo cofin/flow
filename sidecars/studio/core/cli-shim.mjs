@@ -63,8 +63,12 @@ export class CliShimInstaller {
   }
 
   /**
-   * Report the `flow` shim: whether it `exists`, whether it is `current` (runs this install),
-   * the script it runs (`target`) with that install's version, and whether `binDir` is on `PATH`.
+   * Report the `flow` shim:
+   * - `exists`: a shim file or link is present at `shim_path`.
+   * - `current` (alias `installed`): the shim runs this install.
+   * - `target` / `target_version`: the script the shim runs and that install's version.
+   * - `target_path` / `version`: this install's expected target and its version.
+   * - `bin_dir` / `on_path`: the shim directory and whether it is on `PATH`.
    */
   status() {
     const shim = this.shimPath;

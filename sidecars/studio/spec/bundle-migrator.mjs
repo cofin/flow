@@ -17,14 +17,8 @@ import {
   stripDocumentHorizontalRules,
 } from "../core/frontmatter.mjs";
 import { isClosedState, readTextSafe, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
-import {
-  DEFAULT_FEEDBACK_STORE_DIR,
-  DEFAULT_SPEC_BRANCH,
-  discoverSpecRoots,
-  FRONTMATTER_FREE_NAMES,
-  readSetupConfig,
-} from "../core/worktree.mjs";
-import { migrateOkfBundle, OKF_VERSION, validateOkfBundle } from "../knowledge/okf-v03.mjs";
+import { DEFAULT_FEEDBACK_STORE_DIR, DEFAULT_SPEC_BRANCH, discoverSpecRoots, readSetupConfig } from "../core/worktree.mjs";
+import { FRONTMATTER_FREE_NAMES, migrateOkfBundle, OKF_VERSION, validateOkfBundle } from "../knowledge/okf-v03.mjs";
 import { AgentsBranchSync } from "./git-spec-branch.mjs";
 import { SpecEngine } from "./spec-engine.mjs";
 import { auditFastChapterCheck, DEFAULT_SLOW_CHECK_TARGETS } from "./chapter-check.mjs";
@@ -49,6 +43,23 @@ function okfVersionStatus(declared) {
     if (diff !== 0) return diff < 0 ? "outdated" : "other";
   }
   return "current";
+}
+
+/**
+ * `okf_version_outdated` audit issue for the file at `issuePath`.
+ *
+ * @param {string} issuePath
+ * @param {string} declared
+ */
+function outdatedIssue(issuePath, declared) {
+  return {
+    code: "okf_version_outdated",
+    severity: "warning",
+    path: issuePath,
+    message: `${issuePath} declares okf_version ${declared}; Flow writes OKF ${OKF_VERSION}. Run flow okf migrate (flow setup apply runs it).`,
+    suggestion: "flow okf migrate",
+    auto_fixable: true,
+  };
 }
 
 /**
@@ -169,7 +180,6 @@ export class WorkspaceBundleMigrator {
       rootIndexDeclared = idxDoc.hasFrontmatter ? idxDoc.text("okf_version") : "";
       rootIndexVersion = okfVersionStatus(rootIndexDeclared);
     }
-    const rootIndexVersionBad = rootIndexVersion !== "current";
 
     const legacySpecRoots = [];
     for (const cand of discoverSpecRoots(this.effectiveRoot)) {
@@ -267,14 +277,7 @@ export class WorkspaceBundleMigrator {
     const issues = [];
     for (const { code, detail } of setupIssues) {
       if (code === "okf_version_outdated") {
-        issues.push({
-          code,
-          severity: "warning",
-          path: ".agents/setup-state.json",
-          message: `setup-state.json declares okf_version ${detail}; Flow writes OKF ${OKF_VERSION}. Run flow okf migrate (flow setup apply runs it).`,
-          suggestion: "flow okf migrate",
-          auto_fixable: true,
-        });
+        issues.push(outdatedIssue(".agents/setup-state.json", detail));
         continue;
       }
       issues.push({
@@ -286,15 +289,8 @@ export class WorkspaceBundleMigrator {
       });
     }
     if (rootIndexVersion === "outdated") {
-      issues.push({
-        code: "okf_version_outdated",
-        severity: "warning",
-        path: ".agents/bundles/index.md",
-        message: `Root index.md declares okf_version ${rootIndexDeclared}; Flow writes OKF ${OKF_VERSION}. Run flow okf migrate (flow setup apply runs it).`,
-        suggestion: "flow okf migrate",
-        auto_fixable: true,
-      });
-    } else if (missingBundleIndex || rootIndexVersionBad) {
+      issues.push(outdatedIssue(".agents/bundles/index.md", rootIndexDeclared));
+    } else if (missingBundleIndex || rootIndexVersion !== "current") {
       issues.push({
         code: missingBundleIndex ? "missing_bundle_index" : "bundle_index_okf_version",
         severity: missingBundleIndex ? "error" : "warning",
@@ -412,7 +408,7 @@ export class WorkspaceBundleMigrator {
     const needsMigration =
       setupIssues.length > 0 ||
       missingBundleIndex ||
-      rootIndexVersionBad ||
+      rootIndexVersion !== "current" ||
       legacySpecRoots.length > 0 ||
       nestedIndexFrontmatter.length > 0 ||
       bodyHrFiles.length > 0 ||
@@ -541,13 +537,28 @@ export class WorkspaceBundleMigrator {
     }
 
     const rootIndexPath = path.join(bundleDir, "index.md");
+    const bundleName = path.basename(this.effectiveRoot);
+    /** Title and description for a root index that lacks them. */
+    const indexDefaults = (/** @type {FrontmatterDocument} */ doc) => {
+      /** @type {Record<string, string>} */
+      const patch = {};
+      if (!doc.text("title")) patch.title = extractH1(doc.body) || `${bundleName} Bundle`;
+      if (!doc.text("description")) patch.description = `Open Knowledge Format v0.3 bundle for ${bundleName}.`;
+      return patch;
+    };
     let okfMigrated = false;
     if (fs.existsSync(rootIndexPath)) {
       const idxDoc = FrontmatterDocument.parse(fs.readFileSync(rootIndexPath, "utf8"));
       const status = okfVersionStatus(idxDoc.hasFrontmatter ? idxDoc.text("okf_version") : "");
       if (status === "outdated" || status === "missing") {
+        const defaults = indexDefaults(idxDoc);
         const migrated = migrateOkfBundle(bundleDir, { dryRun, workspaceRoot: this.effectiveRoot });
         okfMigrated = true;
+        if (!dryRun && Object.keys(defaults).length > 0) {
+          const cur = fs.readFileSync(rootIndexPath, "utf8");
+          const next = FrontmatterCodec.updateKeys(cur, defaults);
+          if (next !== cur) writeTextAtomic(rootIndexPath, next);
+        }
         for (const rel of migrated.updated_files) {
           const full = `.agents/bundles/${rel}`;
           if (!updatedFiles.includes(full)) updatedFiles.push(full);
@@ -576,7 +587,6 @@ export class WorkspaceBundleMigrator {
     }
 
     if (!fs.existsSync(rootIndexPath)) {
-      const bundleName = path.basename(this.effectiveRoot);
       const lines = [
         "---",
         `okf_version: "${OKF_VERSION}"`,
@@ -595,12 +605,8 @@ export class WorkspaceBundleMigrator {
       // Preserve existing root index.md frontmatter per OKF v0.3 §8.1 while upgrading okf_version -> "0.3"
       const curRoot = fs.readFileSync(rootIndexPath, "utf8");
       const idxDoc = FrontmatterDocument.parse(curRoot);
-      const bundleName = path.basename(this.effectiveRoot);
       if (!idxDoc.hasFrontmatter || idxDoc.text("okf_version") !== OKF_VERSION) {
-        /** @type {Record<string, any>} */
-        const patch = { okf_version: OKF_VERSION };
-        if (!idxDoc.text("title")) patch.title = extractH1(idxDoc.body) || `${bundleName} Bundle`;
-        if (!idxDoc.text("description")) patch.description = `Open Knowledge Format v0.3 bundle for ${bundleName}.`;
+        const patch = { okf_version: OKF_VERSION, ...indexDefaults(idxDoc) };
         const nextRoot = FrontmatterCodec.updateKeys(curRoot, patch);
         if (nextRoot !== curRoot) {
           if (!dryRun) writeTextAtomic(rootIndexPath, nextRoot);

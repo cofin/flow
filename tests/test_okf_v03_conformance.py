@@ -262,7 +262,10 @@ def test_preflight_plan_anchors_use_content_hash_for_markdown(tmp_path: Path) ->
     missing = [f["message"] for f in findings if f["code"] == "TARGET_PATH_MISSING"]
     assert len(missing) == 1 and "'src/gone.py'" in missing[0]
     symbols = [f["message"] for f in findings if f["code"] == "TARGET_SYMBOL_MISSING"]
-    assert len(symbols) == 2 and "'Vanished'" in symbols[0] and "'Pool.gone'" in symbols[1]
+    assert symbols == [
+        "Symbol 'Vanished' is not defined in 'src/core.py'.",
+        "Symbol 'Pool.gone' is not defined in 'src/core.py'.",
+    ]
     assert not any(f["code"] == "PLAN_ANCHORS_STALE" for f in findings)
 
     _write(tmp_path / "docs" / "auth.md", CONCEPT_REFORMATTED)
@@ -479,6 +482,32 @@ def test_bundle_graph_checks_every_symbol_segment(tmp_path: Path) -> None:
         "process.stdout.write(JSON.stringify(g.notes[0].repoSources) + '\\n');"
     )
     assert {r["resource"]: r["problem"] for r in _node(js)} == refs
+
+
+@pytest.mark.parametrize(
+    ("file", "text", "symbol", "defined"),
+    [
+        ("src/conn.rs", "impl Connection {\n    pub fn reset(&mut self) {}\n}\n", "Connection::reset", True),
+        ("src/conn.rs", "impl Connection {}\n", "Connection::anything", False),
+        ("src/a.py", "class Runner:\n    # mentioned\n    def run(self):\n        pass\n", "Runner.run", True),
+        ("src/a.py", "class Runner:\n    # mentioned\n    def run(self):\n        pass\n", "Runner.mentioned", False),
+        ("lib/foo.rb", "class Foo\n  def self.bar\n  end\nend\n", "Foo.bar", True),
+        ("src/conf.js", 'export const Conf = {\n  "test": 1,\n};\n', "Conf.test", True),
+        ("package.json", '{"scripts": {"test": "pytest"}}\n', "scripts.test", True),
+        ("package.json", '{"scripts": {"lint": "ruff"}}\n', "scripts.test", False),
+        ("pyproject.toml", "[tool.ruff]\nline-length = 120\n", "tool.ruff", True),
+        ("pyproject.toml", "[tool.pytest.ini_options]\naddopts = '-q'\n", "tool.pytest.ini_options", True),
+        ("docs/guide.md", "# Guide\n\n## Setup 1.2\n", "Setup 1.2", True),
+    ],
+)
+def test_repo_symbol_defined_by_file_kind(file: str, text: str, symbol: str, defined: bool) -> None:
+    """Source files need a definition of the last segment; data and doc files need only the segments."""
+    js = (
+        f"import {{ repoSymbolDefined }} from {json.dumps(OKF_URI)};"
+        f"const ok = repoSymbolDefined({json.dumps(text)}, {json.dumps(symbol)}, {json.dumps(file)});"
+        "process.stdout.write(JSON.stringify(ok) + '\\n');"
+    )
+    assert _node(js) is defined
 
 
 def test_studio_catalog_indexes_underscore_root_and_checks_repo_sources(tmp_path: Path) -> None:
