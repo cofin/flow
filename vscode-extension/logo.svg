@@ -1,10 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" role="img" aria-label="Flow">
-  <title>Flow</title>
-  <circle cx="4.75" cy="5.5" r="3.25" fill="currentColor"/>
-  <circle cx="4.75" cy="18.5" r="3.25" fill="currentColor"/>
-  <circle cx="13.25" cy="12" r="3.25" fill="currentColor"/>
-  <path d="M7.2 5.9C9.9 6.3 10.2 12 12.8 12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M7.2 18.1C9.9 17.7 10.2 12 12.8 12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M15.5 12H21.8" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>
-  <path d="M17.25 6.25L22.5 12L17.25 17.75" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 16 16"><path stroke="currentColor" fill="none" stroke-linecap="round" stroke-width="2.5" d="M1.5 8C3.5 2.25 6 2.25 8 8S12.5 13.75 14.5 8"/></svg>

@@ -1,15 +1,10 @@
----
-name: flow-docs
-description: "Use when writing or auditing technical documentation, READMEs, user guides, design docs, agent instructions, pull requests, commit messages, or changelogs. Don't use for planning implementation specs (use flow-planning) or syncing task state against Git (use flow-learn)."
----
-
 # Documentation, Agent Instructions, & Pull Requests
 
 <!-- lifecycle-ownership: owner=flow-docs; operations=docs,pr -->
 
 Write clear, accurate technical documentation, user guides, agent instruction files (`AGENTS.md`, `SKILL.md`, OKF knowledge chapters), commit messages, changelogs, and pull requests.
 
-## Operational Modes (`flow-docs` skill: `write | validate | capture | sync | pr`)
+## Operational Modes (`flow-docs` guide: `write | validate | capture | sync | pr`)
 
 - `write` — Author or update READMEs, user guides, module docs, or agent skills using file-checklist source coverage (`[k/N files documented]`).
 - `validate` — Audit documentation and `.agents/bundles/` for first-time reader clarity, primary-source `path/to/file::Symbol` accuracy, broken links, and stale history.
@@ -33,16 +28,16 @@ Write clear, accurate technical documentation, user guides, agent instruction fi
 
 | Area | Reference File | Key Topics |
 | --- | --- | --- |
-| Technical Prose & Documentation | [`references/prose-and-documentation.md`](references/prose-and-documentation.md) | First-time reader standard, file-checklist coverage (`[k/N files documented]`), component scaling templates, guide structure, diagram rules, validation report |
-| Agent Context, `.agents/`, & Harness Config | [`references/agent-context.md`](references/agent-context.md) | Cross-harness `.agents/` discovery (skills, subagents, rules, hooks, MCP configs), context load vs. cognitive load, information hierarchy, context pointers, progressive disclosure, completion criteria, positive framing, pruning discipline |
-| Pull Requests, Commits, & Changelogs | [`references/prs-commits-and-changelogs.md`](references/prs-commits-and-changelogs.md) | `<type>(<scope>): <summary>` titles, `## Summary` + `## Key Changes` PR bodies, signed commits, changelog conventions, inline PR reviews, GitHub issues |
+| Technical Prose & Documentation | [`flow-docs/prose-and-documentation.md`](flow-docs/prose-and-documentation.md) | First-time reader standard, file-checklist coverage (`[k/N files documented]`), component scaling templates, guide structure, diagram rules, validation report |
+| Agent Context, `.agents/`, & Harness Config | [`flow-docs/agent-context.md`](flow-docs/agent-context.md) | Cross-harness `.agents/` discovery (skills, subagents, rules, hooks, MCP configs), context load vs. cognitive load, information hierarchy, context pointers, progressive disclosure, completion criteria, positive framing, pruning discipline |
+| Pull Requests, Commits, & Changelogs | [`flow-docs/prs-commits-and-changelogs.md`](flow-docs/prs-commits-and-changelogs.md) | `<type>(<scope>): <summary>` titles, `## Summary` + `## Key Changes` PR bodies, signed commits, changelog conventions, inline PR reviews, GitHub issues |
 
 ## Workflow
 
 1. **Select Target & Reference**:
-   - For **READMEs, user guides, module/API docs, or doc audits**, load [`references/prose-and-documentation.md`](references/prose-and-documentation.md).
-   - For **`AGENTS.md`, `SKILL.md`, subagents, or `.agents/bundles/knowledge/` chapters**, load [`references/agent-context.md`](references/agent-context.md).
-   - For **PRs, commits, changelogs, or code review comments**, load [`references/prs-commits-and-changelogs.md`](references/prs-commits-and-changelogs.md).
+   - For **READMEs, user guides, module/API docs, or doc audits**, load [`flow-docs/prose-and-documentation.md`](flow-docs/prose-and-documentation.md).
+   - For **`AGENTS.md`, `SKILL.md`, subagents, or `.agents/bundles/knowledge/` chapters**, load [`flow-docs/agent-context.md`](flow-docs/agent-context.md).
+   - For **PRs, commits, changelogs, or code review comments**, load [`flow-docs/prs-commits-and-changelogs.md`](flow-docs/prs-commits-and-changelogs.md).
 2. **Build Checklist & Parallelize Authoring**:
    - List every file in scope (`[0/N files documented]`) and read each implementation file before drafting prose.
    - When documenting or syncing `>= 2` domains, subsystems, or chapters (`write | capture | sync`), fan out isolated per-domain documentation subagents so each file gets runnable, code-verified examples rather than a compressed summary.

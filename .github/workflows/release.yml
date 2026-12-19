@@ -75,6 +75,24 @@ jobs:
       - name: Package Flow Studio extension
         run: make vsix
 
+      - name: Package portable Copilot plugin
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          node tools/scripts/build-copilot.mjs
+          (cd dist/flow-copilot && zip -qr "../flow-copilot-${VERSION}.zip" .)
+          cd dist
+          sha256sum "flow-copilot-${VERSION}.zip" > "flow-copilot-${VERSION}.zip.sha256"
+
+      - name: Package standalone Claude companion marketplace
+        env:
+          VERSION: ${{ needs.detect.outputs.version }}
+        run: |
+          node tools/scripts/build-claude-mod.mjs
+          cd dist
+          zip -qr "flow-mod-${VERSION}.zip" flow-mod-marketplace
+          sha256sum "flow-mod-${VERSION}.zip" > "flow-mod-${VERSION}.zip.sha256"
+
       - name: Check release assets
         env:
           VERSION: ${{ needs.detect.outputs.version }}
@@ -91,5 +109,9 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
+            dist/flow-copilot-${{ needs.detect.outputs.version }}.zip
+            dist/flow-copilot-${{ needs.detect.outputs.version }}.zip.sha256
+            dist/flow-mod-${{ needs.detect.outputs.version }}.zip
+            dist/flow-mod-${{ needs.detect.outputs.version }}.zip.sha256
             dist/flow-studio-${{ needs.detect.outputs.version }}.vsix
             dist/flow-studio-${{ needs.detect.outputs.version }}.vsix.sha256

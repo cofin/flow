@@ -57,7 +57,7 @@ export function whichSync(binaryName, env = process.env) {
 }
 
 /**
- * Resolve a working Node.js executable, falling back through Volta/nvm/Homebrew if `PATH` is minimal.
+ * Resolve a working Node.js executable, falling back through mise, Volta and system paths if `PATH` is minimal.
  *
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string}
@@ -67,6 +67,7 @@ export function resolveNodeBinary(env = process.env) {
   if (fromPath) return fromPath;
   const home = env.HOME || env.USERPROFILE || os.homedir();
   const candidates = [
+    path.join(env.MISE_DATA_DIR || path.join(home, ".local", "share", "mise"), "shims", IS_WIN ? "node.exe" : "node"),
     path.join(home, ".volta", "bin", IS_WIN ? "node.exe" : "node"),
     "/opt/homebrew/bin/node",
     "/usr/local/bin/node",

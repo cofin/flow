@@ -32,7 +32,6 @@ import {
   extractHeadings,
   extractTruthBlock,
   hasOrderedRequiredHeadings,
-  scanWikilinks,
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
@@ -421,6 +420,8 @@ function readTaskWorksheet(taskFile, agentsBaseRoot, { flowId, chapterId = null 
     files: doc.textList("files"),
     tests: doc.textList("tests"),
     lock_scopes: doc.textList("lock_scopes"),
+    priority: doc.text("priority") || "P2",
+    plan_commit: doc.text("plan_commit"),
     estimated_loc: doc.integer("estimated_loc"),
     plan_revision: doc.integer("plan_revision"),
     commit: doc.text("commit_sha") || doc.text("commit") || null,
@@ -505,7 +506,8 @@ function reconcileChecklistWithTasks(body, tasks, { flowId, chapterId = null, sp
       }
     });
     if (hit) {
-      if (task.state === "pending" && hit.state !== "pending") task.state = hit.state;
+      // An old [~] marker must never reclaim a worksheet just released by its owner.
+      if (task.state === "pending" && hit.state !== "in_progress") task.state = hit.state;
       if (!task.commit && hit.commit) task.commit = hit.commit;
     }
   }
@@ -556,33 +558,137 @@ function computeTopologicalLayers(ids, depsMap) {
 export function resolveTaskDependency(ownerTask, rawDep, allTasks, flowId) {
   const dep = String(rawDep || "").trim();
   if (!dep) return null;
-  const byId = allTasks.find((t) => t.id === dep);
-  if (byId) return byId;
-
-  const sameChapter = (cand, chHint) => {
-    if (!chHint) return cand.chapter_id === ownerTask.chapter_id;
-    return cand.chapter_id === chHint || (cand.chapter_id && cand.chapter_id.split("-")[0] === chHint.split("-")[0]);
-  };
-  const matchesTail = (cand, tail) =>
-    cand.short_id === tail ||
-    cand.stem === tail ||
-    (cand.filename && cand.filename.replace(/\.md$/i, "") === tail);
-
+  const parts = dep.split(":");
+  if (parts.length > 3 || (parts.length === 3 && parts[0] !== flowId)) return null;
+  const tail = parts.pop();
+  const chapter = parts.pop();
   if (dep.includes(":")) {
-    const parts = dep.split(":").filter(Boolean);
-    const tail = parts[parts.length - 1];
-    if (parts.length >= 3) {
-      return allTasks.find((s) => sameChapter(s, parts[1]) && matchesTail(s, tail)) || null;
+    const exact = allTasks.filter((task) => task.id === dep);
+    if (exact.length) return exact.length === 1 ? exact[0] : null;
+  }
+  const matches = allTasks.filter((task) => {
+    if (!chapter || chapter === flowId) {
+      if (task.chapter_id !== ownerTask.chapter_id) return false;
+    } else if (chapter !== task.chapter_id && chapter !== task.chapter_id?.split("-")[0]) return false;
+    return [task.id, task.short_id, task.stem, task.filename?.replace(/\.md$/i, "")].includes(tail);
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+export function ownershipPaths(task) {
+  return [...new Set([...(task.files || []), ...(task.tests || []), ...(task.lock_scopes || [])]
+    .map(taskRefPath).filter(Boolean).map((ref) => path.posix.normalize(ref.replaceAll("\\", "/")).replace(/\/$/, "")))];
+}
+
+export function reviewedChapter(chapter) {
+  return isClosedState(chapter.state) && HEX_SHA_RE.test(chapter.last_reviewed_commit || "");
+}
+
+// Chapter gates are zero-cost vertices so a chapter dependency does not produce
+// a quadratic number of task edges. A mixed chapter/task cycle is still a cycle.
+export function executionGraph(spec) {
+  const chapters = new Map((spec.chapters || []).map((c) => [c.chapter_id, c]));
+  const tasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
+  const nodes = new Map();
+  const findings = [];
+  const blocked = [];
+  const error = (task, code, message) => findings.push({ code, severity: "error", path: task.rel_path, message });
+  const reviewed = new Set([...chapters.values()].filter(reviewedChapter).map((c) => c.chapter_id));
+  const active = tasks.filter((t) => t.state === "in_progress");
+  const occupied = new Set(active.flatMap(ownershipPaths));
+  const unscopedWriter = active.some((t) => !ownershipPaths(t).length);
+  const gate = (id) => chapters.get(id);
+  for (const chapter of chapters.values()) {
+    const deps = chapter.depends_on_chapters || [];
+    for (const dep of deps) {
+      if (!chapters.has(dep)) error(chapter, "DANGLING_CHAPTER_DEP", `Unknown chapter '${dep}'`);
     }
-    if (parts.length === 2) {
-      const prefix = parts[0];
-      if (prefix === flowId) {
-        return allTasks.find((s) => sameChapter(s, null) && matchesTail(s, tail)) || null;
+    nodes.set(chapter, { deps: [...chapter.tasks.map((t) => t.id), ...deps.map(gate)], weight: 0 });
+  }
+  for (const task of tasks) {
+    const chapter = chapters.get(task.chapter_id);
+    const owner = chapter || spec;
+    const gates = chapter?.depends_on_chapters || [];
+    const deps = gates.map(gate);
+    const reasons = [];
+    if (nodes.has(task.id)) error(task, "DUPLICATE_TASK_ID", `Duplicate task '${task.id}'`);
+    if (!isClosedState(task.state)) {
+      for (const field of ["plan_revision", "plan_commit"]) {
+        if (task[field] != null && owner[field] != null && task[field] !== owner[field]) {
+          error(task, "PLAN_IDENTITY_DRIFT", `${task.id} has a different ${field} than its spec`);
+        }
       }
-      return allTasks.find((s) => sameChapter(s, prefix) && matchesTail(s, tail)) || null;
+    }
+    if (isClosedState(spec.state) || ["draft", "paused", "blocked"].includes(spec.state)) reasons.push(spec.state);
+    if (chapter && (isClosedState(chapter.state) || ["paused", "blocked"].includes(chapter.state))) reasons.push(chapter.state);
+    if (owner.planning_status === "empirical_dependent") reasons.push("empirical_replan");
+    for (const id of gates) if (!reviewed.has(id)) reasons.push(`chapter_review:${id}`);
+    if (task.state === "blocked") reasons.push("blocked");
+    if (task.state === "in_progress") reasons.push(`claimed:${task.claimed_by || "unknown"}`);
+    else if (active.length) {
+      const paths = ownershipPaths(task);
+      if (!paths.length || unscopedWriter) reasons.push("unscoped_writer");
+      for (const file of paths) if (occupied.has(file)) reasons.push(`owned:${file}`);
+    }
+    for (const ref of task.depends_on || []) {
+      const dep = resolveTaskDependency(task, ref, tasks, spec.flow_id);
+      if (!dep) error(task, "DANGLING_TASK_DEP", `Missing or ambiguous dependency '${ref}' of '${task.id}'`);
+      else {
+        deps.push(dep.id);
+        if (!isClosedState(dep.state)) reasons.push(`task:${dep.id}`);
+      }
+    }
+    if (reasons.length && !isClosedState(task.state)) blocked.push({ id: task.id, reasons });
+    nodes.set(task.id, { deps, weight: isClosedState(task.state) ? 0 : Math.max(1, task.estimated_loc || 80) });
+  }
+  const order = [];
+  const visiting = new Set();
+  const visited = new Set();
+  function visit(id) {
+    if (!nodes.has(id) || visited.has(id)) return;
+    if (visiting.has(id)) {
+      error(spec, "DEPENDENCY_CYCLE", `Dependency cycle through ${id.chapter_id || id}`);
+      return;
+    }
+    visiting.add(id);
+    const node = nodes.get(id);
+    for (const dep of node.deps) visit(dep);
+    visiting.delete(id);
+    visited.add(id);
+    order.push(id);
+  }
+  for (const id of nodes.keys()) visit(id);
+  const forecast = [];
+  const rank = new Map();
+  const next = new Map();
+  for (const id of order) {
+    const node = nodes.get(id);
+    let layer = 0;
+    for (const dep of node.deps) layer = Math.max(layer, nodes.get(dep)?.finish || 0);
+    node.finish = layer + Number(node.weight > 0);
+    if (node.weight) (forecast[layer] ??= []).push(id);
+  }
+  let start = null;
+  for (const id of order.reverse()) {
+    const { deps, weight } = nodes.get(id);
+    const score = (rank.get(id) || 0) + weight;
+    rank.set(id, score);
+    if (weight && score > (rank.get(start) || 0)) start = id;
+    for (const dep of deps) {
+      if (score > (rank.get(dep) || 0)) {
+        rank.set(dep, score);
+        next.set(dep, id);
+      }
     }
   }
-  return allTasks.find((s) => sameChapter(s, null) && matchesTail(s, dep)) || null;
+  const critical_path = [];
+  if (!findings.length) {
+    for (let id = start; id != null; id = next.get(id)) if (nodes.get(id).weight) critical_path.push(id);
+  }
+  const waiting = new Set(blocked.map((b) => b.id));
+  const eligible = (task) => !isClosedState(task.state) && !waiting.has(task.id);
+  const ready = (task) => !findings.length && eligible(task);
+  return { eligible, ready, rank, summary: { forecast, critical_path, blocked, findings } };
 }
 
 export class SpecEngine {
@@ -645,7 +751,7 @@ export class SpecEngine {
         bundle_root: this.bundleRel,
         okf_version: "0.3",
         workflow_preferences: {
-          ...(existing.workflow_preferences || {}),
+          ...existing.workflow_preferences,
           ignore_policy: policy,
         },
       });
@@ -714,6 +820,16 @@ export class SpecEngine {
       }));
   }
 
+  /** Read a spec without computing the next runnable set during every mutation. */
+  readSpec(flowId) {
+    const cleanId = String(flowId).trim();
+    if (!cleanId || /[\\/]|\.\./.test(cleanId)) throw new Error(`Invalid flowId '${flowId}'`);
+    const specDir = path.join(this.specsDir, cleanId);
+    const spec = this.#readSpecDir(specDir);
+    if (!spec) throw new Error(`Spec '${cleanId}' not found under ${this.bundleRel}/specs/.`);
+    return spec;
+  }
+
   /**
    * Return single-spec or workspace-wide status summary + next runnable tasks.
    *
@@ -721,11 +837,7 @@ export class SpecEngine {
    */
   status(flowId = null) {
     if (flowId) {
-      const cleanId = String(flowId).trim();
-      if (!cleanId || /[\\/]|\.\./.test(cleanId)) throw new Error(`Invalid flowId '${flowId}'`);
-      const specDir = path.join(this.specsDir, cleanId);
-      const spec = this.#readSpecDir(specDir);
-      if (!spec) throw new Error(`Spec '${cleanId}' not found under ${this.bundleRel}/specs/.`);
+      const spec = this.readSpec(flowId);
       return {
         workspace: this.workspace,
         effective_root: this.effectiveRoot,
@@ -1253,7 +1365,7 @@ export class SpecEngine {
    * @param {string} flowId
    */
   buildDag(flowId) {
-    const { spec } = this.status(flowId);
+    const spec = this.readSpec(flowId);
     const openComments = this.feedback
       .listForFlow(spec.flow_id)
       .filter((c) => c.state === "open" && c.commentKind !== "approval");
@@ -1271,7 +1383,8 @@ export class SpecEngine {
     const chIds = chList.map((c) => c.chapter_id);
     const chDepsMap = new Map(chList.map((c) => [c.chapter_id, c.depends_on_chapters || []]));
     const chLayers = computeTopologicalLayers(chIds, chDepsMap);
-    const closedCh = new Set(chList.filter((c) => isClosedState(c.state)).map((c) => c.chapter_id));
+    const graph = executionGraph(spec);
+    const closedCh = new Set(chList.filter(reviewedChapter).map((c) => c.chapter_id));
 
     const allTasks = spec.has_chapters ? chList.flatMap((c) => c.tasks || []) : spec.tasks || [];
     const taskDepsMap = new Map();
@@ -1310,9 +1423,7 @@ export class SpecEngine {
       const overlaps = [];
       const lanes = [];
       for (const t of bucket.tasks) {
-        const writePaths = Array.from(
-          new Set((t.files || []).map((p) => String(p || "").split("::")[0].trim().replace(/^\.\//, "")).filter(Boolean)),
-        );
+        const writePaths = ownershipPaths(t);
         for (const p of writePaths) {
           const prev = owners.get(p);
           if (prev && prev !== t.id && !overlaps.includes(p)) overlaps.push(p);
@@ -1352,7 +1463,8 @@ export class SpecEngine {
     }
 
     return {
-      ok: true,
+      ok: !graph.summary.findings.length,
+      ...graph.summary,
       flow_id: spec.flow_id,
       title: spec.title,
       state: spec.state,
@@ -1404,9 +1516,10 @@ export class SpecEngine {
    * @param {string} flowId
    * @param {{ chapterId?: string | null, allReadyChapters?: boolean }} [options]
    */
-  preflight(flowId, { chapterId = null, allReadyChapters = false } = {}) {
-    const { spec } = this.status(flowId);
-    const findings = [];
+  preflight(flowId, { chapterId = null, allReadyChapters = !chapterId } = {}) {
+    const spec = this.readSpec(flowId);
+    const graph = executionGraph(spec);
+    const findings = [...graph.summary.findings];
     const add = (code, severity, relPath, message) => findings.push({ code, severity, path: relPath, message });
 
     const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
@@ -1416,7 +1529,7 @@ export class SpecEngine {
     let scopedScopes = [];
 
     if (spec.has_chapters) {
-      const closedCh = new Set(spec.chapters.filter((c) => isClosedState(c.state)).map((c) => c.chapter_id));
+      const closedCh = new Set(spec.chapters.filter(reviewedChapter).map((c) => c.chapter_id));
       if (allReadyChapters && !chapterId) {
         const openReady = spec.chapters.filter(
           (c) => !isClosedState(c.state) && c.depends_on_chapters.every((depCh) => closedCh.has(depCh)),
@@ -1498,21 +1611,21 @@ export class SpecEngine {
     const upstreamCreatedPaths = (startTask) => {
       const created = new Set();
       const seen = new Set();
-      const queue = [...startTask.depends_on];
+      const queue = startTask.depends_on.map((ref) => [startTask, ref]);
       while (queue.length > 0) {
-        const rawDep = queue.shift();
-        const depTask = resolveTaskDependency(startTask, rawDep, allTasks, spec.flow_id);
+        const [owner, rawDep] = queue.shift();
+        const depTask = resolveTaskDependency(owner, rawDep, allTasks, spec.flow_id);
         if (!depTask || seen.has(depTask.id)) continue;
         seen.add(depTask.id);
         for (const f of depTask.files) created.add(taskRefPath(f));
-        for (const nextDep of depTask.depends_on) queue.push(nextDep);
+        for (const nextDep of depTask.depends_on) queue.push([depTask, nextDep]);
       }
       return created;
     };
 
     const readyTasks = [];
     for (const scope of scopedScopes) {
-      readyTasks.push(...this.#evaluatePreflightTasks(spec, scope.tasks, scope.ownerPlanRevision, allTasks, add, upstreamCreatedPaths));
+      readyTasks.push(...this.#evaluatePreflightTasks(spec, scope.tasks, scope.ownerPlanRevision, allTasks, add, upstreamCreatedPaths).filter(graph.eligible));
     }
     const scopedOpenTasks = scopedScopes.flatMap((scope) => scope.tasks).filter((t) => !isClosedState(t.state));
     this.#checkPlanAnchors(spec, targetChapter, scopedOpenTasks, add);
@@ -1618,7 +1731,6 @@ export class SpecEngine {
       for (const rawDep of task.depends_on) {
         const depTask = resolveTaskDependency(task, rawDep, allTasks, spec.flow_id);
         if (!depTask) {
-          add("DANGLING_TASK_DEP", "error", task.rel_path, `Task dependency '${rawDep}' does not match any task in '${spec.flow_id}'.`);
           allDepsResolvedAndClosed = false;
         } else if (!isClosedState(depTask.state)) {
           allDepsResolvedAndClosed = false;
@@ -1714,8 +1826,7 @@ export class SpecEngine {
   }
 
   #syncChecklists({ flowId, chapterId = null, dryRun = false, releaseStaleClaims = true, staleAfterSeconds = 900 }) {
-    const initial = this.status(flowId);
-    let spec = initial.spec;
+    let spec = this.readSpec(flowId);
     const updatedFiles = [];
     const releasedClaims = [];
 
@@ -1738,7 +1849,7 @@ export class SpecEngine {
       }
       if (releasedClaims.length > 0 && !dryRun) {
         sharedParseMemo.invalidate(this.effectiveRoot);
-        spec = this.status(flowId).spec;
+        spec = this.readSpec(flowId);
       }
     }
 
@@ -1755,7 +1866,7 @@ export class SpecEngine {
       }
       if (anyChapterChanged && !dryRun) {
         sharedParseMemo.invalidate(this.effectiveRoot);
-        spec = this.status(flowId).spec;
+        spec = this.readSpec(flowId);
       }
       const allTasks = spec.chapters.flatMap((c) => c.tasks);
       const chIndexPath = path.join(spec.spec_dir, "chapters", "index.md");
@@ -1799,7 +1910,7 @@ export class SpecEngine {
     sync = true,
     releaseStaleClaims = false,
   }) {
-    const { spec } = this.status(flowId);
+    const spec = this.readSpec(flowId);
     const pool = spec.has_chapters
       ? spec.chapters.filter((c) => !chapterId || c.chapter_id === chapterId).flatMap((c) => c.tasks)
       : spec.tasks;
@@ -1807,16 +1918,24 @@ export class SpecEngine {
     const claimed = [];
     const skipped = [];
 
+    const graph = executionGraph(spec);
+    const requested = new Set();
     for (const ref of taskIds) {
-      const task = pool.find((t) => matchesTaskRef(t, ref));
-      if (!task) {
-        skipped.push({ ref, reason: "not_found" });
-        continue;
-      }
-      if (isClosedState(task.state)) {
+      const matches = pool.filter((t) => matchesTaskRef(t, ref));
+      const task = matches[0];
+      if (matches.length !== 1) {
+        skipped.push({ ref, reason: matches.length ? "ambiguous" : "not_found" });
+      } else if (isClosedState(task.state)) {
         skipped.push({ ref: task.id, reason: `already_${task.state}` });
-        continue;
+      } else if (!graph.ready(task)) {
+        skipped.push({ ref: task.id, reason: graph.summary.blocked.find((b) => b.id === task.id)?.reasons[0] || "invalid_graph" });
+      } else {
+        requested.add(task);
       }
+    }
+    // Validate the entire group under the lock before reserving any worksheet.
+    if (skipped.length) return { ok: false, flow_id: spec.flow_id, claimed, skipped };
+    for (const task of requested) {
       writeTaskUpdates(task, { state: "in_progress", claimed_by: claimedBy, claimed_at: timestamp });
       claimed.push(task.id);
     }
@@ -1840,7 +1959,7 @@ export class SpecEngine {
     return params?.dryRun ? this.#completeTasks(params) : this.withLock(() => this.#completeTasks(params));
   }
 
-  #completeTasks({ flowId, completions = [], sync = true, releaseStaleClaims = false, dryRun = false }) {
+  #completeTasks({ flowId, claimedBy = "coordinator:scheduler", completions = [], sync = true, releaseStaleClaims = false, dryRun = false }) {
     const items = completions.map((entry) => {
       const item = typeof entry === "string" ? { taskId: entry } : entry || {};
       const nextStatus = String(item.status ?? "completed").trim().toLowerCase();
@@ -1852,20 +1971,24 @@ export class SpecEngine {
       }
       return { item, nextStatus };
     });
-    const { spec } = this.status(flowId);
+    const spec = this.readSpec(flowId);
     const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
     const completed = [];
     const blocked = [];
     const missing = [];
     const verifiedAt = new Date().toISOString();
 
-    for (const { item, nextStatus } of items) {
+    const resolved = items.map(({ item, nextStatus }) => {
       const ref = String(item.taskId || item.task_id || item.id || item.task_rel_path || "").trim();
-      const task = allTasks.find((t) => matchesTaskRef(t, ref));
-      if (!task) {
-        if (ref) missing.push(ref);
-        continue;
-      }
+      const matches = allTasks.filter((t) => matchesTaskRef(t, ref));
+      if (matches.length > 1) throw new Error(`Ambiguous task '${ref}'`);
+      const task = matches[0];
+      if (task && (task.claimed_by || "coordinator:scheduler") !== claimedBy && task.worksheet_format !== "checklist") throw new Error(`Claim owner mismatch for '${ref}'`);
+      if (!task && ref) missing.push(ref);
+      return { task, item, nextStatus };
+    });
+    for (const { task, item, nextStatus } of resolved) {
+      if (!task) continue;
       if (nextStatus === "blocked") {
         blocked.push(task.id);
         if (!dryRun) {
@@ -1909,10 +2032,40 @@ export class SpecEngine {
       flow_id: spec.flow_id,
       dry_run: dryRun,
       completed,
+      drained_chapters: spec.chapters
+        .filter((c) => !reviewedChapter(c) && c.tasks.some((t) => completed.includes(t.id))
+          && c.tasks.every((t) => completed.includes(t.id) || (isClosedState(t.state) && !blocked.includes(t.id))))
+        .map((c) => c.chapter_id),
       blocked,
       missing,
       sync: syncResult,
     };
+  }
+
+  /** Record an independent review only when its snapshot contains all task commits. */
+  reviewChapter({ flowId, chapterId, commit }) {
+    return this.withLock(() => {
+      const spec = this.readSpec(flowId);
+      const chapter = spec.chapters.find((c) => c.chapter_id === chapterId);
+      if (!chapter?.tasks.length || !isClosedState(chapter.state) || chapter.planning_status !== "complete") {
+        throw new Error(`Chapter '${chapterId}' is not complete`);
+      }
+      if (!HEX_SHA_RE.test(commit || "") || this.#git(["merge-base", "--is-ancestor", commit, "HEAD"]) === null) {
+        throw new Error("Review commit must be in the working branch history");
+      }
+      for (const task of chapter.tasks) {
+        if (!isClosedState(task.state) || !HEX_SHA_RE.test(task.commit || "") ||
+            this.#git(["merge-base", "--is-ancestor", task.commit, commit]) === null) {
+          throw new Error(`Review commit does not cover task '${task.id}'`);
+        }
+      }
+      const file = path.join(spec.spec_dir, "chapters", chapterId, "spec.md");
+      const text = fs.readFileSync(file, "utf8");
+      writeTextAtomic(file, FrontmatterCodec.updateKeys(text, { last_reviewed_commit: commit }));
+      sharedParseMemo.invalidate(this.effectiveRoot);
+      this.syncChecklists({ flowId, chapterId, releaseStaleClaims: false });
+      return { ok: true, flow_id: flowId, chapter_id: chapterId, last_reviewed_commit: commit };
+    });
   }
 
   /**
@@ -1924,12 +2077,15 @@ export class SpecEngine {
     return this.withLock(() => this.#releaseClaim(params));
   }
 
-  #releaseClaim({ flowId, taskId, chapterId = null }) {
-    const { spec } = this.status(flowId);
+  #releaseClaim({ flowId, taskId, chapterId = null, claimedBy = "coordinator:scheduler" }) {
+    const spec = this.readSpec(flowId);
     const pool = spec.has_chapters
       ? spec.chapters.filter((c) => !chapterId || c.chapter_id === chapterId).flatMap((c) => c.tasks)
       : spec.tasks;
-    const match = pool.find((t) => matchesTaskRef(t, taskId));
+    const matches = pool.filter((t) => matchesTaskRef(t, taskId));
+    if (matches.length > 1) throw new Error(`Ambiguous task '${taskId}'`);
+    const match = matches[0];
+    if (match && (match.claimed_by || "coordinator:scheduler") !== claimedBy && match.worksheet_format !== "checklist") throw new Error(`Claim owner mismatch for '${taskId}'`);
     if (!match) throw new Error(`Task '${taskId}' not found in spec '${flowId}'.`);
     writeTaskUpdates(match, {
       claimed_by: null,
@@ -1946,7 +2102,7 @@ export class SpecEngine {
    * @param {string} flowId
    */
   getSpecReview(flowId) {
-    const { spec } = this.status(flowId);
+    const spec = this.readSpec(flowId);
     const specMarkdown = readTextSafe(spec.spec_path) || "";
     const dag = this.buildDag(spec.flow_id);
     const meta = this.feedback.readMeta(spec.flow_id);
@@ -2025,6 +2181,7 @@ export class SpecEngine {
           planning_degraded_reason: chDoc?.text("planning_degraded_reason") || null,
           depends_on_chapters: chDoc ? chDoc.textList("depends_on_chapters") : [],
           replan_trigger: chDoc?.text("replan_trigger") || null,
+          plan_commit: chDoc?.text("plan_commit") || doc.text("plan_commit"),
           plan_revision: chDoc?.integer("plan_revision") ?? doc.integer("plan_revision"),
           last_reviewed_commit: chDoc?.text("last_reviewed_commit") || null,
           rel_path: chRel,
@@ -2062,6 +2219,7 @@ export class SpecEngine {
       description: doc.text("description") || "",
       status: doc.text("status") || "draft",
       state,
+      planning_status: doc.text("planning_status") || "complete",
       planning_quality: planningQuality,
       planning_degraded_reason: planningDegradedReason,
       planned_with_model: doc.text("planned_with_model") || null,
@@ -2093,29 +2251,18 @@ export class SpecEngine {
     return counts;
   }
 
-  #computeNextForSpec(spec, { allReadyChapters = false } = {}) {
+  #computeNextForSpec(spec) {
+    const graph = executionGraph(spec);
     if (spec.has_chapters) {
-      const allTasks = spec.chapters.flatMap((c) => c.tasks);
-      const closedCh = new Set(spec.chapters.filter((c) => isClosedState(c.state)).map((c) => c.chapter_id));
+      const closedCh = new Set(spec.chapters.filter(reviewedChapter).map((c) => c.chapter_id));
       const openReady = spec.chapters.filter(
         (ch) => !isClosedState(ch.state) && ch.depends_on_chapters.every((d) => closedCh.has(d)),
       );
       const runnable = openReady.filter((ch) => ch.planning_status !== "empirical_dependent");
       const deferred = openReady.filter((ch) => ch.planning_status === "empirical_dependent");
 
-      const pickReady = (tasks) =>
-        tasks.filter(
-          (t) =>
-            !isClosedState(t.state) &&
-            t.state !== "blocked" &&
-            t.depends_on.every((d) => {
-              const dep = resolveTaskDependency(t, d, allTasks, spec.flow_id);
-              return dep && isClosedState(dep.state);
-            }),
-        );
-
-      if (allReadyChapters && runnable.length > 0) {
-        const readyAcross = runnable.flatMap((ch) => pickReady(ch.tasks));
+      if (runnable.length > 0) {
+        const readyAcross = runnable.flatMap((ch) => ch.tasks.filter(graph.ready));
         return {
           flow_id: spec.flow_id,
           chapter_id: runnable[0].chapter_id,
@@ -2123,19 +2270,6 @@ export class SpecEngine {
           deferred_chapters: deferred.map((ch) => ch.chapter_id),
           planning_status: "complete",
           ready_tasks: readyAcross.map((t) => ({ id: t.id, title: t.title, chapter_id: t.chapter_id, rel_path: t.rel_path })),
-        };
-      }
-
-      if (runnable.length > 0) {
-        const ch = runnable[0];
-        const ready = pickReady(ch.tasks);
-        return {
-          flow_id: spec.flow_id,
-          chapter_id: ch.chapter_id,
-          chapter_ids: [ch.chapter_id],
-          deferred_chapters: deferred.map((dch) => dch.chapter_id),
-          planning_status: ch.planning_status,
-          ready_tasks: ready.map((t) => ({ id: t.id, title: t.title, chapter_id: t.chapter_id, rel_path: t.rel_path })),
         };
       }
 
@@ -2152,15 +2286,7 @@ export class SpecEngine {
       }
       return null;
     }
-    const ready = spec.tasks.filter(
-      (t) =>
-        !isClosedState(t.state) &&
-        t.state !== "blocked" &&
-        t.depends_on.every((d) => {
-          const dep = resolveTaskDependency(t, d, spec.tasks, spec.flow_id);
-          return dep && isClosedState(dep.state);
-        }),
-    );
+    const ready = spec.tasks.filter(graph.ready);
     if (ready.length === 0) return null;
     return {
       flow_id: spec.flow_id,

@@ -107,13 +107,12 @@ class OkfMarkdownDocument:
 
 
 class OkfMarkdownParser:
-    """Parser for OKF v0.2 YAML frontmatter, truth blocks, citations, and graph edges."""
+    """Parser for OKF v0.3 YAML frontmatter, truth blocks, citations, and graph edges."""
 
     @classmethod
     def should_index_file(cls, rel_to_bundle: Path, raw_text: str) -> bool:
         """Determine whether a bundle Markdown file represents a catalogable concept or spec."""
-        posix_rel = rel_to_bundle.as_posix()
-        if posix_rel in {"index.md", "log.md"}:
+        if rel_to_bundle.name in {"index.md", "log.md"}:
             return False
         if len(rel_to_bundle.parts) >= 3 and rel_to_bundle.parts[0] == "specs" and "feedback" in rel_to_bundle.parts:
             return False
@@ -122,14 +121,8 @@ class OkfMarkdownParser:
             raw_publish = frontmatter.get(publish_key)
             if raw_publish is False or str(raw_publish).strip().lower() == "false":
                 return False
-        if rel_to_bundle.stem == "index" and "type" not in frontmatter:
-            return False
-        top_dir = rel_to_bundle.parts[0] if len(rel_to_bundle.parts) > 1 else ""
-        return bool(
-            top_dir
-            in {"knowledge", "product", "wiki", "specs", "research", "decisions", "agents", "assets", "documents"}
-            or "type" in frontmatter
-        )
+        concept_type = frontmatter.get("type")
+        return isinstance(concept_type, str) and bool(concept_type.strip())
 
     @staticmethod
     def _classify_scope(rel_to_bundle: Path) -> tuple[str, int]:

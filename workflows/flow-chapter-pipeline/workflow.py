@@ -18,6 +18,8 @@ from flow_common import (
     SIMPLIFY_SCHEMA,
     WorkerPool,
     acquire_runtime_lease,
+    worker_budget,
+    quota_guard,
     release_runtime_lease,
     resolve_dynamic_route,
     resolve_plugin_root,
@@ -77,10 +79,14 @@ flow_id = str(args["flow_id"])
 single_chapter = bool(args.get("single_chapter", False))
 chapter_id = str(args.get("chapter_id") or "").strip()
 task_paths = [str(t) for t in list(args.get("tasks") or [])]
-all_ready_chapters = bool(args.get("all_ready_chapters", False)) or (not single_chapter and not chapter_id)
-workers = max(1, min(12, int(args.get("workers") or 4)))
+all_ready_chapters = not single_chapter and not chapter_id and bool(args.get("all_ready_chapters", True))
 allow_uncommitted_arg = bool(args.get("allow_uncommitted", False))
-base_commit = str(args.get("base_commit", "HEAD"))
+def _head():
+    git = subprocess.run(("git", "rev-parse", "--verify", "HEAD"), text=True, capture_output=True, check=False)
+    return git.stdout.strip() if git.returncode == 0 else None
+
+
+base_commit = str(args.get("base_commit") or _head() or "HEAD")
 bundle_root = Path(str(args.get("bundle_root", ".agents/bundles")))
 execution_mode = str(args.get("execution_mode", "parallel_tasks"))
 review_mode = str(args.get("review_mode", "auto"))
@@ -92,6 +98,8 @@ plugin_root = resolve_plugin_root(args.get("plugin_root"))
 
 exec_route = resolve_dynamic_route(plugin_root, "implementation", harness=harness)
 rev_route = resolve_dynamic_route(plugin_root, "spec_review", harness=harness)
+workers = worker_budget(args, exec_route, rev_route)
+agent = quota_guard(agent, args)
 preferred_exec_model = str(args.get("executor_model") or os.environ.get("FLOW_EXECUTOR_MODEL") or exec_route["runtime_target"])
 preferred_rev_model = str(args.get("reviewer_model") or os.environ.get("FLOW_REVIEWER_MODEL") or rev_route["runtime_target"])
 fallback_model = str(args.get("fallback_model") or os.environ.get("FLOW_FALLBACK_MODEL") or "flash")
@@ -107,7 +115,7 @@ quota_state = {"degraded": False}
 
 
 async def _run_exec_turn(prompt: str, role: str, model_override: str | None = None) -> tuple[dict, str]:
-    """Execute one bounded worker task group with automatic quota/cooldown fallback."""
+    """Execute one bounded worker task group with explicitly authorized quota/cooldown fallback."""
     chosen = model_override or preferred_exec_model
     active_model = fallback_model if (quota_state["degraded"] and chosen != fallback_model) else chosen
     active_agent = "self" if quota_state["degraded"] else executor_agent
@@ -127,7 +135,7 @@ async def _run_exec_turn(prompt: str, role: str, model_override: str | None = No
         return res, active_model
     except Exception as exc:
         msg = str(exc).lower()
-        if active_model != fallback_model and any(m in msg for m in QUOTA_MARKERS):
+        if active_model != fallback_model and args.get("allow_model_fallback") is True and any(m in msg for m in QUOTA_MARKERS):
             quota_state["degraded"] = True
             log(f"Quota hit on {active_model} for {role}; retrying on '{fallback_model}'")
             res = await with_budget(
@@ -152,7 +160,7 @@ async def _run_review_turn(
     model_override: str | None = None,
     schema: dict | None = None,
 ) -> dict:
-    """Execute one read-only review turn with automatic quota fallback."""
+    """Execute one read-only review turn with explicitly authorized quota fallback."""
     active_schema = schema if schema is not None else REVIEW_SCHEMA
     chosen = model_override or preferred_rev_model
     active_model = fallback_model if (quota_state["degraded"] and chosen != fallback_model) else chosen
@@ -173,7 +181,7 @@ async def _run_review_turn(
         return {"model_used": active_model, **out}
     except Exception as exc:
         msg = str(exc).lower()
-        if active_model != fallback_model and any(m in msg for m in QUOTA_MARKERS):
+        if active_model != fallback_model and args.get("allow_model_fallback") is True and any(m in msg for m in QUOTA_MARKERS):
             quota_state["degraded"] = True
             log(f"Quota hit on {active_model} for {role}; retrying review on '{fallback_model}'")
             out = await with_budget(
@@ -259,6 +267,33 @@ async def _execute_task_group(group: dict, worker_id: int) -> dict:
     }
 
 
+async def _review_chapter(cid: str) -> None:
+    """Review an immutable chapter range in the worker slot freed by its last writer."""
+    spec = root_spec.parent / "chapters" / cid / "spec.md"
+    head = _head()
+    if not head or base_commit == "HEAD":
+        raise RuntimeError("Chapter review requires an immutable Git base and head")
+    rc, result, _, _ = await asyncio.to_thread(run_node_cli, plugin_root, ["okf", "validate", str(spec.parent)])
+    if rc or not isinstance(result, dict) or result.get("errors") != 0:
+        raise RuntimeError(f"Chapter {cid} failed scoped OKF validation")
+    if runtime_lease_lost(_wf_lease):
+        return
+    out = await _run_review_turn(
+        f"Follow `{code_rev_card}` and `{qual_rev_card}` in strictly read-only mode. Review chapter `{spec}` "
+        f"against `{base_commit}..{head}`. Scope to the chapter's task commits and check their verification evidence. "
+        "Ignore sibling chapter changes and all uncommitted edits.",
+        f"Chapter review ({cid})",
+    )
+    reviews.append({"reviewer": "combined", "chapter_id": cid, "commit": head, **out})
+    if out.get("verdict") != "PASS" or runtime_lease_lost(_wf_lease):
+        return
+    rc, result, _, stderr = run_node_cli(plugin_root, [
+        "spec", "review-chapter", "--flow", flow_id, "--chapter", cid, "--commit", head, "--root", str(Path.cwd()),
+    ])
+    if rc or not isinstance(result, dict) or result.get("ok") is not True:
+        raise RuntimeError(f"Chapter review stamp rejected: {result or stderr}")
+
+
 scope_label = chapter_id or ("all-ready-chapters" if all_ready_chapters else flow_id)
 phase(f"Execute {flow_id}/{scope_label} ({execution_mode})")
 log(f"Running {flow_id}/{scope_label} with up to {workers} worker(s)")
@@ -281,7 +316,7 @@ try:
             all_ready_chapters=all_ready_chapters and not single_chapter,
             lease=_wf_lease,
         )
-        scheduler_summary = await run_with_lease_heartbeat(_wf_lease, pool.run(_execute_task_group))
+        scheduler_summary = await run_with_lease_heartbeat(_wf_lease, pool.run(_execute_task_group, _review_chapter if all_ready_chapters else None))
         execution_receipts.extend(scheduler_summary.get("receipts", []))
     elif execution_mode == "chapter_batch":
         resolved_batch_cmds = resolve_workspace_commands(Path.cwd(), [{"path": p} for p in task_paths])
@@ -320,7 +355,9 @@ try:
         if not runtime_lease_lost(_wf_lease):
             _sync_checklists_cli()
 
-    if validator_script.is_file() and not runtime_lease_lost(_wf_lease):
+    if not validator_script.is_file():
+        okf_errors = ["ERROR: validator unavailable"]
+    elif not runtime_lease_lost(_wf_lease):
         _emit_run_phase("check", scope_label)
         defer_commits = allow_uncommitted_arg or any(bool(r.get("commit_deferred_to_coordinator")) for r in execution_receipts)
         val_argv = [sys.executable, str(validator_script), "--bundle", str(bundle_root), "--flow", flow_id]
@@ -337,6 +374,10 @@ try:
 
     if runtime_lease_lost(_wf_lease):
         review_skipped_reason = "runtime_lease_lost"
+    elif scheduler_summary.get("stopped_reason") == "quota_paused":
+        review_skipped_reason = "quota_paused"
+    elif any(r.get("review_error") for r in execution_receipts) or any(r.get("verdict") != "PASS" for r in reviews):
+        review_skipped_reason = "chapter_review_failed"
     elif scheduler_summary.get("plan_error"):
         review_skipped_reason = "status_lookup_failed"
     elif scheduler_summary.get("claim_failures"):

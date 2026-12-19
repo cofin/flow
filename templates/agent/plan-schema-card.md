@@ -4,6 +4,10 @@ Self-contained reference for authoring Flow specs, chapter specs, task worksheet
 Read only this card, root `specs/<flow_id>/spec.md`, and the source files for your chapter.
 Never browse plugin reference docs.
 
+## Plan for concurrency
+
+Define shared contracts once. Derive dependencies from required outputs and explicit review requirements. Prefer task edges across chapters to artificial phase barriers. Split shared ownership from independent work. Reuse scoped evidence and derive checklists and traceability from the same task records. Inspect `flow tasks plan --flow <flow_id> --json` before approval. Explain the critical path, fix avoidable contention and check every requirement against a concrete test. Follow the shared dispatch budget.
+
 ## 1. OKF v0.3 and Present-Tense Rules
 
 - **Status vs. State**: `status` tracks document maturity (`draft | stable | deprecated`). Workflow state belongs in `state` (`draft | planned | active | completed` on `Spec`; `pending | open | in_progress | completed | closed | blocked | deferred | skipped` on `Task`).
@@ -68,7 +72,7 @@ Default for straightforward cohesive tasks:
 
 ## 5. Planner Disk Receipt (`chapters/<ch_id>/planner-notes.md`)
 
-Write `chapters/<ch_id>/planner-notes.md` (no frontmatter) on disk **before** returning so findings survive timeouts:
+For individual Antigravity planner turns the workflow can render these notes from the structured result. For batches and other hosts write `chapters/<ch_id>/planner-notes.md` without frontmatter before returning.
 
 - `## Files Written` — Relative paths of `spec.md` and `tasks/*.md` written.
 - `## Task Summaries` — One-line summary per task worksheet.

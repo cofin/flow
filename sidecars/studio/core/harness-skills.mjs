@@ -1,7 +1,7 @@
 /**
  * Canonical 6-harness skill display, namespacing, and explicit trigger formatter.
  *
- * Maps Flow's 11 registered plugin skills across:
+ * Maps Flow's single registered skill across:
  *   - Google Antigravity (`agy`): `/<skill>` (flat `/` picker, `/flow:<skill>` only on collision)
  *   - Cursor (`cursor`): `/<skill>` (`/` picker; `@` is for files/rules, not skills)
  *   - Claude Code (`claude`): `/flow:<skill>` (always `<plugin>:<skill>`)
@@ -12,85 +12,57 @@
 
 export const FLOW_PLUGIN_NAME = "flow";
 
-export const FLOW_SKILLS = Object.freeze([
-  "flow",
-  "flow-setup",
-  "flow-planning",
-  "flow-execution",
-  "flow-dispatch",
-  "flow-learn",
-  "flow-docs",
-  "flow-completion",
-  "debloat",
-  "okf",
-  "multi-harness-plugins",
-]);
+export const FLOW_SKILLS = Object.freeze(["flow"]);
 
-/** @type {Record<string, { skill: string, actionText: (target?: string) => string }>} */
+/** @type {Record<string, { actionText: (target?: string) => string }>} */
 export const FLOW_OPERATIONS = Object.freeze({
   setup: {
-    skill: "flow-setup",
     actionText: (target) =>
       target ? `initialize and align Flow (.agents/bundles/) for ${target}` : "initialize and align Flow (.agents/bundles/) in this workspace",
   },
   prd: {
-    skill: "flow-planning",
     actionText: (target) => (target ? `author a Master PRD for ${target}` : "author a Master PRD"),
   },
   spec: {
-    skill: "flow-planning",
     actionText: (target) => (target ? `plan specification ${target}` : "plan a feature specification"),
   },
   plan: {
-    skill: "flow-planning",
     actionText: (target) => (target ? `plan specification ${target}` : "plan a feature specification"),
   },
   revise: {
-    skill: "flow-planning",
     actionText: (target) => (target ? `revise ${target} in present tense` : "revise the active specification in present tense"),
   },
   research: {
-    skill: "flow-planning",
     actionText: (target) => (target ? `run primary-source research on ${target}` : "run primary-source research"),
   },
   implement: {
-    skill: "flow-execution",
-    actionText: (target) => (target ? `implement ${target}` : "implement the active chapter"),
+    actionText: (target) => (target ? `implement ${target}` : "implement all ready chapters"),
   },
   status: {
-    skill: "flow-execution",
     actionText: (target) => (target ? `report status for ${target}` : "report active Flow status and ready tasks"),
   },
   dispatch: {
-    skill: "flow-dispatch",
     actionText: (target) => (target ? `coordinate and dispatch ${target}` : "coordinate and dispatch tasks"),
   },
   learn: {
-    skill: "flow-learn",
     actionText: (target) => (target ? `audit drift and refresh OKF v0.3 knowledge for ${target}` : "audit drift and refresh OKF v0.3 knowledge"),
   },
   sync: {
-    skill: "flow-learn",
     actionText: (target) => (target ? `sync checklists and Git state for ${target}` : "sync checklists and Git state"),
   },
   docs: {
-    skill: "flow-docs",
     actionText: (target) => (target ? `update documentation for ${target}` : "update documentation"),
   },
   review: {
-    skill: "flow-completion",
     actionText: (target) => (target ? `run independent review on ${target}` : "run independent review"),
   },
   simplify: {
-    skill: "debloat",
-    actionText: (target) => (target ? `run subtraction-only simplify review on ${target}` : "run subtraction-only simplify review"),
+    actionText: (target) => (target ? `simplify and review on ${target}` : "simplify and review"),
   },
   finish: {
-    skill: "flow-completion",
     actionText: (target) => (target ? `close out and sync ${target}` : "close out and sync the completed specification"),
   },
   validate: {
-    skill: "flow-completion",
     actionText: (target) => (target ? `validate OKF v0.3 bundle ${target}` : "validate the OKF v0.3 bundle"),
   },
 });
@@ -178,6 +150,12 @@ export function resolveHarnessId({ explicit = null, env = process.env } = {}) {
   return { harness: "generic", source: "default", signal: null };
 }
 
+// Normalize stored prompts created before the single-skill layout.
+function routerName(name) {
+  const id = String(name || "flow").trim();
+  return /^(flow-(setup|planning|execution|dispatch|learn|docs|completion)|debloat|okf|multi-harness-plugins)$/.test(id) ? "flow" : id;
+}
+
 /**
  * Return the explicit user/prompt trigger token for `skillName` on `harness`.
  *
@@ -187,7 +165,7 @@ export function resolveHarnessId({ explicit = null, env = process.env } = {}) {
  * @returns {string}
  */
 export function formatHarnessSkillTrigger(harness, skillName, { pluginName = FLOW_PLUGIN_NAME } = {}) {
-  const cleanSkill = String(skillName || "flow").trim();
+  const cleanSkill = routerName(skillName);
   const h = normalizeHarnessId(harness);
   if (h === "agy" || h === "cursor") return `/${cleanSkill}`;
   if (h === "claude" || h === "vscode") return `/${pluginName}:${cleanSkill}`;
@@ -207,7 +185,6 @@ export function formatHarnessSkillTrigger(harness, skillName, { pluginName = FLO
 export function formatFlowOperationPrompt(operation, { harness = null, target = "", body = "" } = {}) {
   const opKey = String(operation || "").trim().toLowerCase();
   const entry = FLOW_OPERATIONS[opKey] || {
-    skill: FLOW_SKILLS.includes(opKey) ? opKey : "flow",
     actionText: (t) => (t ? `${opKey} ${t}`.trim() : opKey),
   };
   const cleanTarget = String(target || "").trim();
@@ -215,9 +192,9 @@ export function formatFlowOperationPrompt(operation, { harness = null, target = 
   const h = normalizeHarnessId(harness);
   let head;
   if (h === "generic" || h === "opencode") {
-    head = `Use the ${entry.skill} skill to ${actionClause}.`;
+    head = `Use the flow skill to ${actionClause}.`;
   } else {
-    const trigger = formatHarnessSkillTrigger(h, entry.skill);
+    const trigger = formatHarnessSkillTrigger(h, "flow");
     head = `${trigger} ${actionClause.charAt(0).toUpperCase()}${actionClause.slice(1)}.`;
   }
   const cleanBody = String(body || "").trim();
@@ -241,7 +218,7 @@ export function adaptPromptForHarness(prompt, harness) {
   const genericMatch = text.match(/^Use the ([a-z0-9-]+) skill to ([\s\S]+)$/i);
   if (genericMatch) {
     const [, skillName, rest] = genericMatch;
-    if (h === "generic" || h === "opencode") return text;
+    if (h === "generic" || h === "opencode") return `Use the ${routerName(skillName)} skill to ${rest}`;
     const trigger = formatHarnessSkillTrigger(h, skillName.toLowerCase());
     return `${trigger} ${rest.charAt(0).toUpperCase()}${rest.slice(1)}`;
   }
@@ -250,9 +227,10 @@ export function adaptPromptForHarness(prompt, harness) {
   const explicitMatch = text.match(/^(?:\/|\$)(?:flow:)?(flow(?:-[a-z0-9]+)?|debloat|okf|multi-harness-plugins)(?=\s|$)([\s\S]*)$/i);
   if (explicitMatch) {
     const skillName = explicitMatch[1].toLowerCase();
-    const rest = explicitMatch[2].trim();
+    const name = routerName(skillName);
+    const rest = [name === skillName ? "" : skillName.replace(/^flow-/, ""), explicitMatch[2].trim()].filter(Boolean).join(" ");
     if (h === "generic" || h === "opencode") {
-      return rest ? `Use the ${skillName} skill: ${rest}` : `Use the ${skillName} skill.`;
+      return rest ? `Use the ${name} skill: ${rest}` : `Use the ${name} skill.`;
     }
     const trigger = formatHarnessSkillTrigger(h, skillName);
     return rest ? `${trigger} ${rest}` : trigger;

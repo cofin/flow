@@ -41,10 +41,11 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: npm
 
-      - name: Install markdownlint
-        run: npm install -g markdownlint-cli2
+      - name: Install pinned linters
+        run: npm ci
 
       - name: Run quality checks
         env:

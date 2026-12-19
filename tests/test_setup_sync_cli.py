@@ -351,14 +351,26 @@ def test_subcommand_help_describes_flags_and_writes(tmp_path: Path) -> None:
     assert _flow_raw(tmp_path, "--help").startswith("flow — ")
 
 
-def test_router_lifecycle_skills_allow_model_invocation() -> None:
-    router = (REPO_ROOT / "skills" / "flow" / "SKILL.md").read_text(encoding="utf-8")
-    targets = sorted(set(re.findall(r"\]\(\.\./(flow-[a-z-]+)/SKILL\.md\)", router)))
-    assert targets
-    for name in targets:
-        text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-        frontmatter = text.split("---", 2)[1]
-        assert "disable-model-invocation" not in frontmatter, name
+def test_router_discloses_all_internal_guides_on_demand() -> None:
+    root = REPO_ROOT / "skills" / "flow"
+    router = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation" not in router.split("---", 2)[1]
+    guides = {p.stem for p in (root / "guides").glob("*.md")}
+    assert guides == {
+        "flow-setup",
+        "flow-planning",
+        "flow-execution",
+        "flow-dispatch",
+        "flow-learn",
+        "flow-docs",
+        "flow-completion",
+        "debloat",
+        "okf",
+        "multi-harness-plugins",
+    }
+    for name in guides:
+        assert f"(guides/{name}.md)" in router
+        assert "```" in (root / "guides" / f"{name}.md").read_text(encoding="utf-8")
 
 
 def test_checklist_trailing_sha_is_read_and_setext_headings_survive_apply(tmp_path: Path) -> None:
@@ -734,3 +746,43 @@ def test_install_cli_status_separates_existing_stale_shim_from_current(tmp_path:
     missing_text = _install_cli(tmp_path, bin_dir, "--status").stdout
     assert "exists=false, current=false, target=none" in missing_text
     assert "install-cli' to install it." in missing_text
+
+
+def test_make_audit_ignores_only_shell_comments(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "knowledge").mkdir()
+    (tmp_path / "Makefile").write_text("install:\n", encoding="utf-8")
+    (bundle / "knowledge/workflow.md").write_text(
+        "```bash\n"
+        "make install # uv sync\n"
+        "make install missing # uv sync && make ignored\n"
+        "make VAR='a # b' single\n"
+        'make VAR="a # b" double\n'
+        r"make \# escaped"
+        "\n"
+        "make VAR=value#hash attached\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    audit = _flow(tmp_path, "setup", "audit")
+    missing = {i["message"].split("'")[1] for i in audit["issues"] if i["code"] == "make_target_unresolved"}
+    assert missing == {"make missing", "make single", "make double", "make escaped", "make attached"}
+
+
+def test_studio_resolves_mise_before_volta_with_minimal_path(tmp_path: Path) -> None:
+    assert NODE_BIN
+    binary = "node.exe" if sys.platform == "win32" else "node"
+    mise = tmp_path / ".local/share/mise/shims" / binary
+    volta = tmp_path / ".volta/bin" / binary
+    for shim in (mise, volta):
+        shim.parent.mkdir(parents=True)
+        shim.touch()
+    module = (REPO_ROOT / "sidecars/studio/core/fs-io.mjs").as_uri()
+    script = f"""
+import {{resolveNodeBinary}} from {json.dumps(module)};
+const HOME = {json.dumps(str(tmp_path))};
+console.log(resolveNodeBinary({{ HOME, PATH: "" }}));
+console.log(resolveNodeBinary({{ HOME, PATH: {json.dumps(str(volta.parent))} }}));
+"""
+    output = subprocess.check_output([NODE_BIN, "--input-type=module", "-e", script], text=True)
+    assert output.splitlines() == [str(mise), str(volta)]

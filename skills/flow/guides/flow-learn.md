@@ -1,15 +1,10 @@
----
-name: flow-learn
-description: "Use when catching up across machines or harnesses, syncing spec checklists against Git, auditing drift, sharpening domain glossaries and ADRs, or updating OKF v0.3 knowledge and .agents/skills/. Don't use for planning new specs (use flow-planning) or public README/PR drafting (use flow-docs)."
----
-
 # Flow Learn
 
 <!-- lifecycle-ownership: owner=flow-learn; operations=learn,refresh,sync -->
 
 ## Trigger
 
-Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a project's lifecycle—when switching machines or harnesses, mid-flow, post-flow, or standalone. Follow [`../flow/references/learn.md`](../flow/references/learn.md). When asked to **"finish and sync"** a reviewed flow, run the full closeout and archive pass via [`../flow-completion/SKILL.md`](../flow-completion/SKILL.md). For user-facing guides, READMEs, or PR bodies, route to [`../flow-docs/SKILL.md`](../flow-docs/SKILL.md).
+Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a project's lifecycle—when switching machines or harnesses, mid-flow, post-flow, or standalone. Follow [`../references/learn.md`](../references/learn.md). When asked to **"finish and sync"** a reviewed flow, run the full closeout and archive pass via [`flow-completion.md`](flow-completion.md). For user-facing guides, READMEs, or PR bodies, route to [`flow-docs.md`](flow-docs.md).
 
 ## Workflow
 
@@ -26,10 +21,10 @@ Use for Flow `learn` (and aliases `refresh`, `sync`). Can run at any point in a 
 2. **Parallel OKF v0.3 Knowledge Update (`.agents/bundles/knowledge/`)**:
    - Harvest confirmed discoveries across single-chapter and nested `chapters/<ch_id>/tasks/*.md` (`## Notes & Discoveries`) and promoted `research/*.md`.
    - When updating `>= 2` domains, fan out `1` isolated subagent per domain (`type_name="self"` on Google Antigravity). Update each domain chapter in present tense with `status: stable`, `<= 40`-line `<!-- truth: start -->` blocks, `sources:` + `[^id]:` footnotes, and zero standalone `---` body rules.
-   - Sharpen `knowledge/domains/<domain>.md` and apply the **ADR Filter** (*hard to reverse + surprising without context + genuine trade-off*) for `knowledge/decisions/adr-NNN-<slug>.md`. Prune stale history and model-relative no-ops ([`../flow-docs/references/agent-context.md`](../flow-docs/references/agent-context.md)).
+   - Sharpen `knowledge/domains/<domain>.md` and apply the **ADR Filter** (*hard to reverse + surprising without context + genuine trade-off*) for `knowledge/decisions/adr-NNN-<slug>.md`. Prune stale history and model-relative no-ops ([`flow-docs/agent-context.md`](flow-docs/agent-context.md)).
 3. **Project Skill, Subagent, & Doc Sync**:
-   - Follow [`../multi-harness-plugins/SKILL.md`](../multi-harness-plugins/SKILL.md) to update `.agents/skills/<domain>/SKILL.md` (`<= 200` lines + `references/*.md`), `.agents/skills/review-<domain>/SKILL.md`, `.agents/skills/index.md`, paired subagents (`.agents/agents/<domain>-reviewer.md` and `<domain>-specialist.md`), and root `AGENTS.md`.
-   - When updating user-facing guides, READMEs, or module docs, follow [`../flow-docs/SKILL.md`](../flow-docs/SKILL.md).
+   - Follow [`multi-harness-plugins.md`](multi-harness-plugins.md) to update `.agents/skills/<domain>/SKILL.md` (`<= 200` lines + `references/*.md`), `.agents/skills/review-<domain>/SKILL.md`, `.agents/skills/index.md`, paired subagents (`.agents/agents/<domain>-reviewer.md` and `<domain>-specialist.md`), and root `AGENTS.md`.
+   - When updating user-facing guides, READMEs, or module docs, follow [`flow-docs.md`](flow-docs.md).
    - Remove any copied global Flow skills from `.agents/skills/`.
 4. **Index Rebuild, `log.md` Entry, & Status Summary**:
    - Rebuild root `.agents/bundles/index.md` (`okf_version: "0.3"`, preserving existing root frontmatter keys) and frontmatter-free subdirectory `index.md` files (`product/index.md`, `knowledge/index.md`, `knowledge/<ns>/index.md`, `specs/index.md`, `chapters/index.md`). Prepend a `synthesize` / `verify` entry under `## YYYY-MM-DD` to `.agents/bundles/log.md` and report the **Project Status Summary**.

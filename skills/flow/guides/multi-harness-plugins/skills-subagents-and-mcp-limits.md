@@ -69,12 +69,12 @@ Harnesses display and invoke plugin skills with distinct sigils and namespace pr
 
 | Harness | UI Picker & Display | Explicit Plugin Skill Trigger | Notes |
 | --- | --- | --- | --- |
-| **Google Antigravity** | Bare `name` under plugin `displayName` card | **`/<skill>`** (e.g., `/flow-setup`; `/flow:flow-setup` on collision) | Progressive disclosure via `description` (`< 24,000` bytes) |
-| **Claude Code** | Always `<plugin>:<skill>` | **`/<plugin>:<skill>`** (e.g., `/flow:flow-setup`) | Supports `user-invocable` and `disable-model-invocation` |
-| **Codex CLI** | `$<plugin>:<skill>` in `/skills` & `$` picker | **`$<plugin>:<skill>`** (e.g., `$flow:flow-setup`) | `$` sigil only; `/` is reserved for built-in CLI commands |
-| **Cursor** | Bare `/<skill>` with plugin badge | **`/<skill>`** (e.g., `/flow-setup`) | `/` picker invokes skills; `@` is for files/rules, not skills |
+| **Google Antigravity** | Bare `name` under plugin `displayName` card | **`/<skill>`** (e.g., `/flow setup`; `/flow:flow setup` on collision) | Progressive disclosure via `description` (`< 24,000` bytes) |
+| **Claude Code** | Always `<plugin>:<skill>` | **`/<plugin>:<skill>`** (e.g., `/flow:flow setup`) | Supports `user-invocable` and `disable-model-invocation` |
+| **Codex CLI** | `$<plugin>:<skill>` in `/skills` & `$` picker | **`$<plugin>:<skill>`** (e.g., `$flow:flow setup`) | `$` sigil only; `/` is reserved for built-in CLI commands |
+| **Cursor** | Bare `/<skill>` with plugin badge | **`/<skill>`** (e.g., `/flow setup`) | `/` picker invokes skills; `@` is for files/rules, not skills |
 | **OpenCode V2** | Registered `{ id, name }` (`ctx.skill.transform`) | Native `skill` tool (or `/<skill>` via `ctx.command.transform`) | Auto-triggered by `description` |
-| **VS Code / Copilot** | Always `<plugin>:<skill>` in Chat `/` picker | **`/<plugin>:<skill>`** (e.g., `/flow:flow-setup`) | Supports `user-invocable` and `disable-model-invocation` |
+| **VS Code / Copilot** | Always `<plugin>:<skill>` in Chat `/` picker | **`/<plugin>:<skill>`** (e.g., `/flow:flow setup`) | Supports `user-invocable` and `disable-model-invocation` |
 
 Never emit unregistered `/<plugin>:<verb>` slash commands; map every prompt to a real registered skill name via `sidecars/studio/core/harness-skills.mjs`.
 
@@ -119,7 +119,7 @@ disallowedTools:
 - **`mainAgent: false` + `subagent: true`**: Keeps specialized reviewers and executors out of the primary top-level agent dropdown while keeping them invokable via `invoke_subagent` and `run_workflow`.
 - **Lean Subagent Prompt & Preload Budgets**: Omit multi-skill `skills:` arrays on leaf subagents unless one focused policy is required. Claude Code eagerly injects every listed `SKILL.md` into Turn 1, inflating context; pass a single compact schema card on disk instead.
 - **YAML List `tools` / `disallowedTools`**: Never use comma-separated strings (`tools: Read, Grep`), which fail YAML list parsing in Antigravity. Omit `tools:` in universal `agents/*.md` files so Claude Code and Cursor inherit parent tools. On Google Antigravity, pass `type_name="self"` with the on-disk `agents/<role>.md` path so write and shell tools stay available.
-- **Valid `model` Values & Dynamic Call-Site Routing**: Keep `model: inherit` in universal `agents/*.md` frontmatter. Resolve live `(model, effort)` routes and materialized profiles via `flow models` (`bin/flow.mjs`, with `sidecars/studio/flow-cli.mjs` kept as a JSON wrapper, [`orchestration.md`](../../flow/references/orchestration.md)).
+- **Valid `model` Values & Dynamic Call-Site Routing**: Keep `model: inherit` in universal `agents/*.md` frontmatter. Resolve live `(model, effort)` routes and materialized profiles via `flow models` (`bin/flow.mjs`, with `sidecars/studio/flow-cli.mjs` kept as a JSON wrapper, [`orchestration.md`](../../references/orchestration.md)).
   - **Strongest Model vs. Execution Workers**: Planning, spec review, trade-off committees, and bug diagnosis require the `strong` model role (stamping `planning_quality: degraded` on fallback). Implementation tasks with compact briefs route to `standard` or `fast`, while narrow reads route to `light` or `flow`.
   - **Ephemeral Profile Materialization**: `flow models materialize --ws <ws> --harness <h>` writes gitignored native role profiles (`.agents/agents/flow-model-*.md`, `.claude/agents/flow-model-*.md`, `.codex/agents/flow-model-*.toml`, `.cursor/agents/flow-model-*.md`, and `.github/agents/flow-model-*.agent.md`). Keep `<= 4` workers per parallel step when dispatching from the Coordinator.
 

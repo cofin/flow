@@ -60,8 +60,9 @@ export const COMMAND_HELP = {
     ["--policy shared|local-only", "Git tracking policy for .agents/."],
   ], ".agents/setup-state.json, bundle index.md, and the new spec directory."),
   "spec preflight": cmd("flow spec preflight <flow> [--chapter <ch>] [--all-ready-chapters]", "Check worksheets, paths, dependencies, plan anchors, and chapter check cost before execution.", [
-    ["--chapter <ch>", "Check one chapter (default: current open chapter)."],
-    ["--all-ready-chapters", "Check every chapter whose dependencies are closed."],
+    ["--chapter <ch>", "Check one chapter."],
+    ["--current", "Check only the current chapter."],
+    ["--all-ready-chapters", "Check every ready chapter (default)."],
   ]),
   "spec sync": cmd("flow spec sync [<flow>] [flags]", "Same as `flow sync`.", SYNC_FLAGS, SYNC_WRITES),
   "spec claim": cmd("flow spec claim <flow> <task,...> [--chapter <ch>] [--by <who>]", "Mark tasks in_progress and record the claim.", [
@@ -72,11 +73,13 @@ export const COMMAND_HELP = {
   ], "Task worksheets and spec checklists."),
   "spec complete": cmd("flow spec complete <flow> --tasks <ids> [--commit <sha>] [--payload <json>] [--dry-run]", "Mark tasks completed (or blocked) with commit provenance.", [
     ["--tasks <ids>", "Comma-separated task ids."],
+    ["--by <who>", "Match the original claim owner."],
     ["--commit <sha>", "Commit to record on each task."],
     ["--payload <json>", "Receipt object or array ({ taskId, commit, status, verification_evidence })."],
     ["--dry-run", "Report without writing."],
   ], "Task worksheets and spec checklists."),
-  "spec release-claim": cmd("flow spec release-claim <flow> <task> [--chapter <ch>]", "Clear a task's claim (in_progress without a commit returns to pending).", [], "The task worksheet and spec checklists."),
+  "spec release-claim": cmd("flow spec release-claim <flow> <task> [--chapter <ch>] [--by <who>]", "Clear a task's claim (in_progress without a commit returns to pending).", [], "The task worksheet and spec checklists."),
+  "spec review-chapter": cmd("flow spec review-chapter <flow> --chapter <ch> --commit <sha>", "Record a successful independent chapter review at a commit containing every task.", [], "The reviewed chapter and parent checklists."),
   "spec phase": cmd("flow spec phase <flow> <phase> [--detail <text>]", "Set the live phase shown in status and Studio.", [["--detail <text>", "Short phase detail."]], "Runtime live-state file (outside the bundle)."),
   "spec activity": cmd("flow spec activity --conv <id> --file <path> [--tool <name>] [--worker] [--finish|--clear]", "Record editor activity for live status (used by hooks).", [], "Runtime live-state file (outside the bundle)."),
   "spec import": cmd("flow spec import <file> [--flow <id>] [--title <text>]", "Convert a Markdown plan into a spec with task worksheets.", [], "The new spec directory."),
@@ -112,7 +115,8 @@ export const COMMAND_HELP = {
 
   "tasks plan": cmd("flow tasks plan --flow <id> [--chapter <ch>] [--briefs] [--workers <n>]", "Group ready tasks into worker batches with disjoint write sets.", [
     ["--chapter <ch>", "Plan one chapter."],
-    ["--all-ready-chapters", "Plan across every ready chapter."],
+    ["--current", "Plan only the current chapter."],
+    ["--all-ready-chapters", "Plan across every ready chapter (default)."],
     ["--briefs", "Include worker briefs."],
     ["--workers <n>", "Worker count."],
     ["--max-loc <n> / --max-files <n>", "Brief size limits."],

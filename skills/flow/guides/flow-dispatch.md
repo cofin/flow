@@ -1,8 +1,3 @@
----
-name: flow-dispatch
-description: "Use when choosing between inline work, subagents, packaged workflows, or bounded worker swarms, routing models and task briefs, dispatching work across CLI harnesses, or coordinating separate workspace conversations. Don't use for planning specs (use flow-planning), writing code (use flow-execution), or reviews (use flow-completion)."
----
-
 # Flow Dispatch & Coordination
 
 <!-- lifecycle-ownership: owner=flow-dispatch; operations=dispatch,delegate,coordinate -->
@@ -16,7 +11,7 @@ Choose the lightest execution mechanism that fits the job, route live model role
 | Small edit (`<= 5` files or `<= 300` LOC) or narrow read (`<= 12` files) | Direct inline work | Edit and verify inside the current session |
 | One isolated investigation or heavy standalone module | Single subagent | `invoke_subagent` with compact path list and stop condition |
 | Multi-chapter spec, parallel research, or batched execution | Packaged workflow | `run_workflow` (`flow-scout`, `flow-spec-planning`, `flow-chapter-pipeline`, `flow-dual-review`) |
-| Ready tasks editing separate files (`<= 4` at once) | Bounded swarm / parallel workers | `flow tasks plan --flow <id> --briefs --json` |
+| Ready tasks editing separate files (within budget) | Bounded swarm / parallel workers | `flow tasks plan --flow <id> --briefs --json` |
 | Second-opinion review or cross-harness task | Cross-harness CLI bridge | `flow harness detect`, `dispatch`, or `delegate` |
 | Separate repository conversation in Google Antigravity | Peer session bridge | `flow agent list`, `inspect`, `send`, or `start` |
 
@@ -26,7 +21,7 @@ Choose the lightest execution mechanism that fits the job, route live model role
 
 1. Keep small edits (`<= 5` files, `<= 300` LOC) and quick lookups inside the main session so worker startup does not waste latency or tokens.
 2. When multiple changes touch the same file, group them into one worker task instead of racing concurrent writers.
-3. For larger multi-chapter work, prepare task briefs via `flow tasks plan --flow <flow_id> --briefs --json` before spawning workers (`workers <= 4`).
+3. For larger multi-chapter work, prepare task briefs via `flow tasks plan --flow <flow_id> --briefs --json` before spawning workers (within budget).
 
 ### 2. Route Models Without Hardcoding IDs
 
@@ -51,7 +46,7 @@ Every delegated brief (`invoke_subagent`, workflow task, swarm worker, or `flow 
 
 ## Guardrails
 
-- **Bounded concurrency (`<= 4` workers):** Never spawn large uncoordinated swarms without user confirmation because parallel worker startup drains quota and increases merge conflicts.
+- Share a budget across research, planning, writers and reviewers. Use up to four workers, or six when every relevant quota is known above 50%. Respect remaining host capacity (`host_slots`). At 25% or less, pause new dispatches and ask whether to continue, reduce workers, switch models or pause. Show reset time when known. Use `quota_confirmed=true` only after confirmation for this run. Exhaustion requires available capacity or an explicitly approved fallback (`allow_model_fallback=true`).
 - **No overlapping writes:** Never assign two concurrent workers to the same file path in `files:` or `tests:`; concurrent writes overwrite sibling edits.
 - **On-disk briefs over chat history:** Pass repository-relative paths and schema cards rather than pasting long transcripts so workers stay fast and unbiased.
 - **Explicit confirmation for peer workspace writes:** Only call `flow agent send` or `flow agent start` when the user explicitly asked to coordinate another workspace and confirmed the target session.
@@ -86,7 +81,7 @@ Confirm worker briefs name exclusive write paths (or read-only mode), background
 
 ## References
 
-- [Model Routing & Parallel Workers](../flow/references/orchestration.md) — Role mapping, capability floors, brief sizing, and cross-harness transports.
-- [Skills, Subagents, & MCP Limits](../multi-harness-plugins/references/skills-subagents-and-mcp-limits.md) — Antigravity `run_workflow` rules, `type_name="self"`, and profile materialization.
-- [Flow Execution](../flow-execution/SKILL.md) — Chapter-level task implementation using task briefs and `flow sync`.
-- [Flow Completion](../flow-completion/SKILL.md) — Independent code, spec, and subtraction-only `simplify` reviews.
+- [Model Routing & Parallel Workers](../references/orchestration.md) — Role mapping, capability floors, brief sizing, and cross-harness transports.
+- [Skills, Subagents, & MCP Limits](multi-harness-plugins/skills-subagents-and-mcp-limits.md) — Antigravity `run_workflow` rules, `type_name="self"`, and profile materialization.
+- [Flow Execution](flow-execution.md) — Chapter-level task implementation using task briefs and `flow sync`.
+- [Flow Completion](flow-completion.md) — Independent code, spec, and subtraction-only `simplify` reviews.

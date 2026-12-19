@@ -1,4 +1,4 @@
-# Flow Setup (`/flow:setup`)
+# Flow Setup (`/flow setup`)
 
 Initialize or align a repository for Spec-Driven Development with Flow's core context chapters, an OKF v0.3 knowledge bundle (`.agents/bundles/`), project-local skills (`.agents/skills/`), and paired subagents (`.agents/agents/`).
 
@@ -73,7 +73,7 @@ Create the OKF v0.3 bundle layout (only root `index.md` carries `okf_version: "0
 
 ## Phase 3: Seed Disciplines, Skills & Subagents
 
-Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKILL.md) and [`../../flow-docs/references/agent-context.md`](../../flow-docs/references/agent-context.md) so generated skills and subagents work across all six harnesses:
+Follow [`../guides/multi-harness-plugins.md`](../guides/multi-harness-plugins.md) and [`../guides/flow-docs/agent-context.md`](../guides/flow-docs/agent-context.md) so generated skills and subagents work across all six harnesses:
 
 1. **Embed Foundational Engineering Disciplines**:
    - **Deep Modules & Interfaces (`knowledge/architecture/` & domain skills)**: Document each subsystem's **Module**, **Interface**, **Implementation**, and **Adapter** boundaries, classifying dependencies into (1) *In-process*, (2) local test double, (3) *Remote-owned (Ports & Adapters)*, and (4) *External boundary (Mock)*.
@@ -135,4 +135,4 @@ Follow [`../../multi-harness-plugins/SKILL.md`](../../multi-harness-plugins/SKIL
 
    - Keep any existing optional `knowledge_catalog` block (`enabled`, `project_id`, `location`, `entry_group`, `entry_groups`, `content_layout`, `last_synced_sha256`) when updating `.agents/setup-state.json`.
 4. Run `flow agents sync --harness <detected harnesses: claude,codex,cursor,vscode>` so those harnesses load `.agents/agents/*.md` through generated pointer files, which it lists in `.git/info/exclude`; rerun it whenever `.agents/agents/` changes.
-5. Run `flow setup audit` and fix every `broken_link` (relative links in bundle `index.md` files and `.agents/skills/index.md`), then ask whether to start the first flow (`/flow:spec` or `/flow:prd`).
+5. Run `flow setup audit` and fix every `broken_link` (relative links in bundle `index.md` files and `.agents/skills/index.md`), then ask whether to start the first flow (`/flow spec` or `/flow prd`).

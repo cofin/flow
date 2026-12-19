@@ -51,7 +51,7 @@ const HELP_TEXT = `flow — Context-Driven Development CLI
 Usage:
   flow sync [--flow <id>] [--dry-run] [--local] [--sync-branch] [--push] [--stamp-head] [--json]
   flow status [--flow <id>] [--branches] [--json]
-  flow spec <list|status|sync|dag|init|import|preflight|claim|complete|phase|pull|pr|share|feedback|closeout|release-claim> [...]
+  flow spec <list|status|sync|dag|init|import|preflight|claim|complete|review-chapter|phase|pull|pr|share|feedback|closeout|release-claim> [...]
   flow tasks plan --flow <id> [--chapter <ch>] [--briefs] [--workers <n>] [--json]
   flow setup <audit|apply|migrate|compact> [--migrate-specs] [--compact-specs] [--policy shared|local-only] [--json]
   flow okf <validate|scan|migrate|kc> [...]
@@ -90,13 +90,14 @@ const COMMAND_FLAGS = {
   "spec list": flagSchema(["branches", "include-archived"], ["repo"]),
   "spec status": flagSchema([], ["flow"]),
   "spec init": flagSchema(["chapters"], ["flow", "title", "kind", "policy"]),
-  "spec preflight": flagSchema(["all-ready-chapters"], ["flow", "chapter"]),
+  "spec preflight": flagSchema(["all-ready-chapters", "current"], ["flow", "chapter"]),
   "spec sync": SYNC_FLAGS,
   "spec claim": flagSchema(["no-release-stale"], ["flow", "tasks", "chapter", "by", "claimed-by"]),
-  "spec complete": flagSchema(["no-release-stale", "dry-run"], ["flow", "tasks", "commit", "payload"]),
+  "spec complete": flagSchema(["no-release-stale", "dry-run"], ["flow", "tasks", "commit", "payload", "by"]),
+  "spec review-chapter": flagSchema([], ["flow", "chapter", "commit"]),
   "spec phase": flagSchema([], ["flow", "phase", "detail"]),
   "spec activity": flagSchema(["finish", "clear", "worker"], ["conv", "parent-conv", "file", "tool"]),
-  "spec release-claim": flagSchema([], ["flow", "task", "chapter"]),
+  "spec release-claim": flagSchema([], ["flow", "task", "chapter", "by"]),
   "spec import": flagSchema([], ["from", "flow", "title"]),
   "spec dag": flagSchema([], ["flow", "repo", "git-ref"]),
   "spec pull": flagSchema(["force", "dry-run"], ["flow", "from", "git-ref"]),
@@ -111,7 +112,7 @@ const COMMAND_FLAGS = {
   ),
   "spec closeout": flagSchema(["apply", "keep"], ["flow", "verified-by"]),
   "tasks plan": flagSchema(
-    ["all-ready-chapters", "briefs"],
+    ["all-ready-chapters", "current", "briefs"],
     ["flow", "chapter", "workers", "max-loc", "max-files", "exclude-tasks", "exclude-paths"],
   ),
   "setup audit": flagSchema(),
@@ -394,7 +395,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       const engine = new SpecEngine({ workspacePath: ws, env });
       const data = engine.preflight(globalOpts.flow || tail[0], {
         chapterId: globalOpts.chapter || null,
-        allReadyChapters: Boolean(globalOpts["all-ready-chapters"]),
+        allReadyChapters: !globalOpts.current && !globalOpts.chapter,
       });
       return { commandKey: "spec.preflight", data, json: wantJson };
     }
@@ -440,11 +441,22 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       }
       const data = engine.completeTasks({
         flowId: globalOpts.flow || tail[0],
+        claimedBy: globalOpts.by,
         completions,
         releaseStaleClaims: !globalOpts["no-release-stale"],
         dryRun: Boolean(globalOpts["dry-run"]),
       });
       return { commandKey: "spec.complete", data, json: wantJson };
+    }
+
+    if (action === "review-chapter") {
+      const engine = new SpecEngine({ workspacePath: ws, env });
+      const data = engine.reviewChapter({
+        flowId: globalOpts.flow || tail[0],
+        chapterId: globalOpts.chapter,
+        commit: globalOpts.commit,
+      });
+      return { commandKey: "spec.review-chapter", data, json: wantJson };
     }
 
     if (action === "phase") {
@@ -483,6 +495,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       const engine = new SpecEngine({ workspacePath: ws, env });
       const data = engine.releaseClaim({
         flowId: globalOpts.flow || tail[0],
+        claimedBy: globalOpts.by,
         taskId: String(globalOpts.task || tail[1] || ""),
         chapterId: globalOpts.chapter || null,
       });
@@ -644,7 +657,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
       const data = planner.plan({
         flowId: globalOpts.flow || tail[0],
         chapterId: globalOpts.chapter || null,
-        allReadyChapters: Boolean(globalOpts["all-ready-chapters"]),
+        allReadyChapters: !globalOpts.current && !globalOpts.chapter,
         includeBriefs: Boolean(globalOpts.briefs),
         excludeTaskIds: splitCsv(globalOpts["exclude-tasks"]),
         excludePaths: splitCsv(globalOpts["exclude-paths"]),
@@ -681,7 +694,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
     const res = await executeOkfCli(subArgv, { cwd: ws, env });
     return {
       commandKey: "okf",
-      data: wantJson ? res.data : { __text: res.text, ...((typeof res.data === "object" && res.data) || {}) },
+      data: wantJson ? res.data : { __text: res.text, ...(typeof res.data === "object" && res.data) },
       json: wantJson,
       exitCode: res.exitCode,
     };

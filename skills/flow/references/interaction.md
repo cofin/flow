@@ -76,6 +76,6 @@ At every spec or PRD draft checkpoint, use `single_select` and place the recomme
 
 - **Before gap scan and independent review pass**: Offer `Revise | Refine` (`Approve` is omitted until quality checks pass).
 - **After gap scan and independent review pass**: Offer `Approve (Recommended) | Revise | Refine`.
-  - **`Approve`**: Stamps `status = stable` and `plan_commit = HEAD` across root `spec.md`, any `chapters/<ch_id>/spec.md`, and all `tasks/*.md`, and advances to `/flow:implement`.
+  - **`Approve`**: Stamps `status = stable` and `plan_commit = HEAD` across root `spec.md`, any `chapters/<ch_id>/spec.md`, and all `tasks/*.md`, and advances to `/flow implement`.
   - **`Revise`**: Collects `open(free_form_reason=revision_details)`, rewrites affected chapter and root `spec.md`, `chapters/index.md`, and `tasks/<id>-<slug>.md` in place in present tense ([`revise.md`](revise.md)), increments `plan_revision` once, re-runs independent review, and re-presents the prompt.
   - **`Refine`**: Steps through the next structured gap, edge-case, or chapter-granularity question via [`revise.md`](revise.md), updates and revalidates the worksheets in present tense, and re-presents the prompt.

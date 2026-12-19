@@ -4,11 +4,11 @@
 
 ## Features
 
-- **Inline Spec Review**: Add, reply to, resolve, and reopen line-anchored review notes in the gutter of any `.agents/bundles/specs/**/*.md` or bundle doc. Notes are stored in `<git-common-dir>/spec-feedback/` and dispatched to the active harness (`flow-planning` skill: `/flow:flow-planning` in VS Code / Claude, `/flow-planning` in Cursor / Antigravity, `$flow:flow-planning` in Codex).
+- **Inline Spec Review**: Add, reply to, resolve, and reopen line-anchored review notes in the gutter of any `.agents/bundles/specs/**/*.md` or bundle doc. Notes are stored in `<git-common-dir>/spec-feedback/` and dispatched to the active harness (`flow-planning` guide: `/flow:flow revise` in VS Code / Claude, `/flow revise` in Cursor / Antigravity, `$flow:flow revise` in Codex).
 - **Status Bar & Quick Actions**: The active spec, task progress, and open review notes, with one-click `Sync`, `Implement`, `Review`, `Revise`, `Search`, and `Open Flow Studio`.
-- **Specs & Tasks Explorer**: Specs, chapters, and tasks with status icons; open any worksheet in the editor.
+- **Active Work**, **Specifications** and **Review** show tasks, dependencies and feedback. Open a worksheet, inspect diagnostics or compare changes in the editor.
 - **`spec.md` CodeLenses**: `Implement <chapter>`, `Review Flow`, `Sync`, `Revise (N open notes)`, and `Open in Flow Studio`.
-- **Studio Webview**: The full Studio dashboard, started on demand.
+- **Studio Webview**: Edit the rendered spec or Markdown, compare a draft and explore dependencies using your editor theme.
 
 ## Installation
 

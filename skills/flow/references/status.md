@@ -1,4 +1,4 @@
-# Flow Status (`/flow:status`)
+# Flow Status (`/flow status`)
 
 Read-only status inspection across root `.agents/bundles/specs/*/spec.md`, `chapters/index.md`, `chapters/<ch_id>/spec.md`, and `tasks/*.md`.
 It reconstructs full-plan chapter progress, active chapter task state, documentation/OKF progress, and review stamps from Markdown and Git history ([`state.md`](state.md)) without mutating files.
@@ -23,4 +23,4 @@ ready_order: [priority, created_at, id]
 3. **Report Status Summary & Next Action**:
    - Present a scannable table (`Flow ID | State | Chapters (k/N) | Active Chapter & Task Progress | Docs [k/N] | Last Reviewed | Remaining Plan / Blockers`).
    - Example: `Chapters: 2/6 completed | Active: ch03-session-store [1/4 tasks] | Remaining: ch04, ch05 [empirical_dependent], ch06`.
-   - Recommend the next command: `/flow:implement <flow_id>`, `/flow:revise <flow_id> <chapter_id>`, `/flow:review <flow_id> <chapter_id>`, `/flow:learn sync` to sync drift, or `/flow:finish <flow_id>`.
+   - Recommend the next command: `/flow implement <flow_id>`, `/flow revise <flow_id> <chapter_id>`, `/flow review <flow_id> <chapter_id>`, `/flow learn sync` to sync drift, or `/flow finish <flow_id>`.

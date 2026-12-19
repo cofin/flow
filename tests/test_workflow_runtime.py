@@ -24,11 +24,14 @@ from workflows.flow_common import (
     WorkerPool,
     acquire_runtime_lease,
     fence_untrusted_output,
+    prefetch_seeds,
+    quota_guard,
     redact_secrets,
     release_runtime_lease,
     run_cleanup_once,
     run_with_lease_heartbeat,
     runtime_lease_lost,
+    worker_budget,
     yaml_double_quoted,
 )
 
@@ -767,3 +770,227 @@ def test_workflow_cli_calls_use_flags_the_command_reads() -> None:
         [NODE_BIN, "--input-type=module", "-e", js], capture_output=True, text=True, encoding="utf-8", check=True
     )
     assert json.loads(proc.stdout) == []
+
+
+@pytest.mark.parametrize(
+    ("quota", "slots", "expected"),
+    [(None, 8, 4), (0.85, 8, 6), (0.85, 2, 2), (0.4, 8, 4)],
+)
+def test_worker_budget_obeys_available_capacity(quota: float | None, slots: int, expected: int) -> None:
+    """Check default concurrency against live quota and host availability."""
+    assert worker_budget({"host_slots": slots}, {"quota_fraction": quota}) == expected
+
+
+def test_worker_budget_requires_quota_confirmation() -> None:
+    """Check the lower of the planner and reviewer quotas before dispatch."""
+    routes = [{"quota_fraction": 0.91}, {"quota_fraction": 0.25}]
+    with pytest.raises(RuntimeError, match="25%"):
+        worker_budget({}, *routes)
+    assert worker_budget({"quota_confirmed": True, "workers": 2}, *routes) == 2
+    with pytest.raises(RuntimeError, match="paused"):
+        worker_budget({"quota_confirmed": True}, {"quota_fraction": 0})
+
+
+def test_planning_reuses_unchanged_scoped_windows(tmp_path: Path) -> None:
+    """Only equivalent, unchanged windows share the same seed read."""
+    source = tmp_path / "source.py"
+    source.write_text("pass", encoding="utf-8")
+    calls: list[tuple[int, int]] = []
+    cache: dict[tuple[Path, int, int, int], str] = {}
+
+    def read(_tool: str, payload: dict[str, Any]) -> str:
+        calls.append((payload["StartLine"], payload["EndLine"]))
+        return source.read_text(encoding="utf-8")
+
+    refs = ["repo:source.py:2-8", "./source.py:2-8", "source.py:10-16"]
+    first = prefetch_seeds(refs, read, workspace=tmp_path, cache=cache)
+    assert prefetch_seeds(refs, read, workspace=tmp_path, cache=cache) == first
+    assert calls == [(2, 8), (10, 16)]
+    stamp = source.stat().st_mtime + 1
+    os.utime(source, (stamp, stamp))
+    prefetch_seeds(refs, read, workspace=tmp_path, cache=cache)
+    assert len(calls) == 4
+
+
+def test_planner_reviews_completed_chapter_while_sibling_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fast chapter can start independent review without a barrier across all planners."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLOW_RUNTIME_DIR", str(tmp_path / "rt"))
+    flow = _seed_planning_flow(tmp_path)
+    reviewed = asyncio.Event()
+    printed: list[str] = []
+
+    async def fake_agent(prompt: str, *, role: str = "", **_kw: Any) -> Any:
+        if role.startswith("Chapter Planner"):
+            assert "OKF v0.3" in prompt
+            cid = role.split()[-1]
+            if cid == "ch02-next":
+                await asyncio.wait_for(reviewed.wait(), timeout=5)
+            folder = flow / "chapters" / cid
+            (folder / "tasks").mkdir(parents=True, exist_ok=True)
+            (folder / "spec.md").write_text("---\ntype: Spec\n---\n(tasks/t01.md)", encoding="utf-8")
+            (folder / "tasks/t01.md").write_text("---\ntype: Task\n---\n", encoding="utf-8")
+            return {"files_written": ["spec.md"], "task_summaries": ["t01"], "root_spec_issues": []}
+        if role == "Spec Review (ch01-core)":
+            reviewed.set()
+        return {"verdict": "APPROVED", "findings": []}
+
+    ns, code = _planning_namespace(tmp_path, fake_agent, TimeoutError, printed)
+    ns["args"]["review"] = "per_chapter"
+    ns["args"]["chapters"].append({"id": "ch02-next", "brief": "Next"})
+
+    async def run() -> None:
+        await eval(code, ns, ns)
+
+    asyncio.run(run())
+    assert reviewed.is_set()
+    for folder in (flow / "chapters").iterdir():
+        assert "## Task Summaries\n\n- t01" in (folder / "planner-notes.md").read_text()
+    report = json.loads(printed[-1])
+    assert report["all_chapters_complete"]
+    assert report["okf_validation_errors"]
+    assert report["reviews"] == []
+
+
+def test_drained_chapter_review_unblocks_dependents_before_slow_sibling(tmp_path: Path) -> None:
+    """Review and refill the free slot while an independent worker is still waiting."""
+    calls: list[list[str]] = []
+    completed: set[str] = set()
+    reviewed: list[str] = []
+    dependent_started = asyncio.Event()
+
+    def plan(argv: list[str]) -> dict[str, Any]:
+        excluded = set(argv[argv.index("--exclude-tasks") + 1].split(",")) if "--exclude-tasks" in argv else set()
+        eligible = ["fast", "slow", "dependent"] if "fast" in reviewed else ["fast", "slow"]
+        return {
+            "ready_tasks": [
+                {"group_id": tid, "task_ids": [tid], "files": [tid], "chapter_ids": [tid]}
+                for tid in eligible
+                if tid not in completed | excluded
+            ]
+        }
+
+    def complete(argv: list[str]) -> dict[str, Any]:
+        tid = json.loads(argv[argv.index("--payload") + 1])[0]["taskId"]
+        completed.add(tid)
+        return {"ok": True, "drained_chapters": [tid]}
+
+    async def review(cid: str) -> None:
+        reviewed.append(cid)
+
+    async def execute(group: dict[str, Any], _worker: int) -> dict[str, Any]:
+        await asyncio.sleep(0)
+        if group["group_id"] == "slow":
+            await asyncio.wait_for(dependent_started.wait(), timeout=2)
+        if group["group_id"] == "dependent":
+            dependent_started.set()
+        return {"status": "completed", "commit": "abc1234"}
+
+    responses = {"tasks plan": plan, "spec claim": {"ok": True}, "spec complete": complete}
+    pool = WorkerPool(
+        plugin_root=REPO_ROOT,
+        flow_id="f",
+        workspace=tmp_path,
+        workers=2,
+        all_ready_chapters=True,
+        cli_runner=_fake_cli(responses, calls),
+    )
+    summary = asyncio.run(pool.run(execute, review))
+    assert not summary["failed_tasks"]
+    assert sorted(reviewed) == ["dependent", "fast", "slow"]
+    assert reviewed[0] == "fast"
+    assert [a[:2] for a in calls][:3] == [["tasks", "plan"], ["spec", "claim"], ["spec", "claim"]]
+
+
+def test_quota_exhaustion_pauses_claimed_worker_without_blocking_task(tmp_path: Path) -> None:
+    """Release the interrupted worker without consuming additional model turns."""
+    calls: list[list[str]] = []
+    group = {"group_id": "worker", "task_ids": ["test"], "files": ["app.py"]}
+    responses = {
+        "tasks plan": _plan_once(group),
+        "spec claim": {"ok": True},
+        "spec release-claim": {"released": True},
+    }
+    pool = WorkerPool(
+        plugin_root=REPO_ROOT, flow_id="f", workspace=tmp_path, workers=1, cli_runner=_fake_cli(responses, calls)
+    )
+
+    async def unavailable(_chosen: dict[str, Any], _worker_id: int) -> dict[str, Any]:
+        raise RuntimeError("429 rate limit")
+
+    summary = asyncio.run(pool.run(quota_guard(unavailable, {})))
+    assert summary["stopped_reason"] == "quota_paused"
+    assert summary["failed_tasks"] == []
+    assert [args[:2] for args in calls] == [["tasks", "plan"], ["spec", "claim"], ["spec", "release-claim"]]
+    assert calls[1][calls[1].index("--by") + 1] == calls[2][calls[2].index("--by") + 1]
+
+
+@pytest.mark.skipif(not os.environ.get("FLOW_BENCHMARK_PLUGIN_ROOT"), reason="opt-in planning benchmark")
+@pytest.mark.parametrize("size", [1, 4, 8])
+def test_planning_benchmark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    """Run with FLOW_BENCHMARK_PLUGIN_ROOT pointing at a checkout or an exported baseline and pytest -s."""
+    from tests import test_okf_and_lifecycle as lifecycle
+
+    plugin = Path(os.environ["FLOW_BENCHMARK_PLUGIN_ROOT"]).resolve()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FLOW_RUNTIME_DIR", str(tmp_path / "rt"))
+    ids = ("ch02-middleware", *(f"ch{i:02}-slice" for i in range(3, size + 2)))
+    monkeypatch.setattr(lifecycle, "SIX_CHAPTER_IDS", ids)
+    flow = _seed_valid_multichapter_bundle(tmp_path) / "specs/auth-refactor"
+    shared = ["common.py", "contracts.py"]
+    for filename in [*shared, *(f"{cid}.py" for cid in ids)]:
+        Path(filename).write_text("def example(value): return value + 1000\n" * 100, encoding="utf-8")
+    reads: list[str] = []
+    prompts: list[str] = []
+    printed: list[str] = []
+
+    def read_seed(_tool: str, request: dict[str, Any]) -> str:
+        reads.append(request["Path"])
+        return Path(request["Path"]).read_text(encoding="utf-8")
+
+    async def fake_agent(prompt: str, *, role: str, **_kwargs: Any) -> dict[str, Any]:
+        prompts.append(prompt)
+        await asyncio.sleep(0.05)
+        if role.startswith("Chapter Planner"):
+            for cid in ids:
+                if cid in prompt:
+                    notes = flow / "chapters" / cid / "planner-notes.md"
+                    notes.write_text("## Task Summaries\n* Implement slice\n", encoding="utf-8")
+            return {"files_written": [], "task_summaries": ["Implement slice"], "root_spec_issues": []}
+        return {"verdict": "APPROVED", "findings": []}
+
+    ns, _ = _planning_namespace(tmp_path, fake_agent, TimeoutError, printed)
+    monkeypatch.delitem(sys.modules, "flow_common", raising=False)
+    monkeypatch.syspath_prepend(str(plugin / "workflows"))
+    script = plugin / "workflows/flow-spec-planning/workflow.py"
+    code = compile(script.read_text(), str(script), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+    ns.update(__file__=str(script), call_tool=read_seed)
+    ns["args"].update(
+        plugin_root=str(plugin),
+        flow_id="auth-refactor",
+        chapters=[{"id": cid, "brief": "Implement slice", "read_files": [f"{cid}.py"]} for cid in ids],
+        seed_files=shared,
+        workers=4,
+        review="single" if size <= 4 else "per_chapter",
+    )
+
+    async def run() -> None:
+        await eval(code, ns, ns)
+
+    started = time.perf_counter()
+    asyncio.run(run())
+    elapsed = time.perf_counter() - started
+    report = json.loads(printed[-1])
+    assert report["all_chapters_complete"] and not report["okf_validation_errors"], report["okf_validation_errors"]
+    assert report["reviews"]
+    print(
+        json.dumps(
+            {
+                "chapters": size,
+                "seconds": round(elapsed, 3),
+                "reads": len(reads),
+                "prompt_chars": sum(map(len, prompts)),
+                "calls": len(prompts),
+            }
+        )
+    )

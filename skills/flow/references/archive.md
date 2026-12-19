@@ -1,4 +1,4 @@
-# Flow Archive (`/flow:archive`)
+# Flow Archive (`/flow archive`)
 
 Archive a completed single-chapter or multi-chapter flow (`state: completed`).
 First verify that durable discoveries, architecture boundaries, domain invariants, patterns, testing recipes, and gotchas from every chapter are captured in `.agents/bundles/knowledge/**` and `.agents/skills/**`.
@@ -6,7 +6,7 @@ Then log the archive in `.agents/bundles/log.md` and remove `.agents/bundles/spe
 
 ## Eligibility, Completion Check & Tracking Policy
 
-1. **Completion Check**: Run `/flow:validate` on `<flow_id>` (`--require-completed`) before touching `specs/<flow_id>/`.
+1. **Completion Check**: Run `/flow validate` on `<flow_id>` (`--require-completed`) before touching `specs/<flow_id>/`.
    - Confirm `specs/<flow_id>/spec.md` is `state: completed` and zero chapters or tasks remain `planned`, `active`, `pending`, `open`, `in_progress`, or `blocked`.
    - Confirm any `deferred` item carries `deferred_by: "user"` and `deferred_reason`.
    - Confirm every completed task commit SHA modified at least one path in `files:` or `tests:`, and every completed chapter carries a valid `last_reviewed_commit` on the current branch.
@@ -20,7 +20,7 @@ Then log the archive in `.agents/bundles/log.md` and remove `.agents/bundles/spe
 
 Never delete `.agents/bundles/specs/<flow_id>/` before capturing its durable engineering knowledge:
 
-1. **Audit All Spec & Chapter Artifacts**: Inspect `specs/<flow_id>/spec.md`, `chapters/<ch_id>/spec.md` (when `has_chapters: true`), all `tasks/*.md` (`## Notes & Discoveries`), and promoted `research/*.md`. Chapter closeout handles most updates; `/flow:archive` performs the final cross-chapter pass.
+1. **Audit All Spec & Chapter Artifacts**: Inspect `specs/<flow_id>/spec.md`, `chapters/<ch_id>/spec.md` (when `has_chapters: true`), all `tasks/*.md` (`## Notes & Discoveries`), and promoted `research/*.md`. Chapter closeout handles most updates; `/flow archive` performs the final cross-chapter pass.
 2. **Run Parallel Domain Synthesis ([`learn.md`](learn.md))**:
    - When updating `>= 2` domains, fan out **1 isolated synthesis subagent per domain** (`type_name="self"` on Google Antigravity) across:
      1. `knowledge/domains/<domain>.md` (domain model, glossary terms, invariants)

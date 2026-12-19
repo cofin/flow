@@ -4,7 +4,7 @@ Standards for authoring low-token agent instructions (`AGENTS.md`, `.agents/skil
 
 ## Project-Local Discovery Matrix (`.agents/` & Repo Configs)
 
-See the canonical cross-harness discovery table (`AGENTS.md`, skills, subagents, hooks, and MCP config paths) in [`multi-harness-plugins`](../../multi-harness-plugins/SKILL.md#project-local-discovery-matrix-agents--repo-local-configs).
+See the canonical cross-harness discovery table (`AGENTS.md`, skills, subagents, hooks, and MCP config paths) in [`multi-harness-plugins`](../multi-harness-plugins.md#project-local-discovery-matrix-agents--repo-local-configs).
 
 ### Universal Project Rules
 

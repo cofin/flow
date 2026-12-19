@@ -226,6 +226,8 @@ def test_parallel_claim_and_complete_lose_no_updates(tmp_path: Path) -> None:
     bundle = _bundle(tmp_path)
     count = 8
     spec_dir = _flat_spec(bundle, count)
+    for task_path in (spec_dir / "tasks").glob("*.md"):
+        task_path.write_text(task_path.read_text().replace("src/app.py", f"src/{task_path.stem}.py"), encoding="utf-8")
     inline_dir = bundle / "specs" / "inline-flow"
     inline_dir.mkdir()
     (inline_dir / "spec.md").write_text(
@@ -245,11 +247,11 @@ def test_parallel_claim_and_complete_lose_no_updates(tmp_path: Path) -> None:
         "  engine.claimTasks({ flowId: 'inline-flow', taskIds: [id] });"
         "  engine.completeTasks({ flowId: 'inline-flow', completions: [{ taskId: id, status: 'blocked' }] });"
         "  engine.claimTasks({ flowId: 'par-flow', taskIds: [id], claimedBy: `w-${id}` });"
-        "  engine.releaseClaim({ flowId: 'par-flow', taskId: id });"
+        "  engine.releaseClaim({ flowId: 'par-flow', taskId: id, claimedBy: `w-${id}` });"
         "}"
         "engine.completeTasks({ flowId: 'inline-flow', completions: [{ taskId: id, commit: sha }] });"
         "engine.claimTasks({ flowId: 'par-flow', taskIds: [id], claimedBy: `w-${id}` });"
-        "engine.completeTasks({ flowId: 'par-flow', completions: [{ taskId: id, commit: sha }] });"
+        "engine.completeTasks({ flowId: 'par-flow', claimedBy: `w-${id}`, completions: [{ taskId: id, commit:sha }] });"
     )
     procs = [
         subprocess.Popen(
@@ -461,3 +463,127 @@ def test_migrator_strips_empty_frontmatter_on_reserved_files(tmp_path: Path) -> 
     assert (bundle / "knowledge" / "log.md").read_text(encoding="utf-8") == "# Log\n"
     assert "# Kept" in (bundle / "knowledge" / "index.md").read_text(encoding="utf-8")
     assert ".agents/bundles/specs/index.md" in out["updated_files"]
+
+
+@pytest.mark.parametrize("wide_first", [True, False])
+def test_ready_plan_fills_slots_across_chapters(tmp_path: Path, *, wide_first: bool) -> None:
+    """Prefer three disjoint writers plus an independent chapter over a single broad task."""
+    spec = _bundle(tmp_path) / "specs" / "graph"
+    chapters = ["ch01-alpha", "ch02-beta"]
+    for chapter in chapters:
+        folder = spec / "chapters" / chapter
+        folder.mkdir(parents=True)
+        (folder / "spec.md").write_text("---\ntype: Spec\nstate: planned\n---\n", encoding="utf-8")
+    (spec / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: graph\nstate: planned\nhas_chapters: true\ncurrent_chapter: ch01-alpha\n---\n",
+        encoding="utf-8",
+    )
+    paths = ["a.py", "b.py", "c.py"]
+    paths.insert(0 if wide_first else 3, "a.py, b.py, c.py")
+    for i, files in enumerate([*paths, "d.py"], 1):
+        folder = spec / "chapters" / chapters[int(i == 5)] / "tasks"
+        folder.mkdir(exist_ok=True)
+        (folder / f"t0{i}-work.md").write_text(
+            f"---\ntype: Task\nstate: pending\nfiles: [{files}]\nestimated_loc: 120\n---\n", encoding="utf-8"
+        )
+
+    def plan(*args: str) -> Any:
+        assert NODE_BIN
+        return json.loads(
+            subprocess.check_output(
+                [NODE_BIN, str(FLOW_BIN), "tasks", "plan", "--flow", "graph", "--root", str(tmp_path), "--json", *args],
+                text=True,
+            )
+        )
+
+    result = plan()
+    assert {tuple(g["files"]) for g in result["ready_tasks"]} == {("a.py",), ("b.py",), ("c.py",), ("d.py",)}
+    assert result["utilization"] == 1
+    assert len(plan("--current")["ready_tasks"]) == 3
+
+
+def test_claim_checks_entire_group_and_rejects_wrong_owner(tmp_path: Path) -> None:
+    """Rejected reservations leave all worksheets untouched and cannot steal or release a live claim."""
+    spec = _flat_spec(_bundle(tmp_path), 3)
+    third = spec / "tasks" / "t03-work.md"
+    third.write_text(third.read_text().replace("src/app.py", "other.py"), encoding="utf-8")
+    result = _lock_script(
+        tmp_path,
+        """
+        const flowId = 'par-flow';
+        const claim = engine.claimTasks({flowId, taskIds:['t01'], claimedBy:'a'});
+        const failed = engine.claimTasks({flowId, taskIds:['t02','t03'], claimedBy:'b'});
+        const stolen = engine.claimTasks({flowId, taskIds:['t01'], claimedBy:'b'});
+        let errors = 0;
+        try { engine.releaseClaim({flowId, taskId:'t01', claimedBy:'b'}); } catch { errors++; }
+        try { engine.completeTasks({flowId, completions:['t01'], claimedBy:'b'}); } catch { errors++; }
+        const states = engine.status(flowId).spec.tasks.map(t=>t.state);
+        engine.releaseClaim({flowId, taskId:'t01', claimedBy:'a'});
+        const retry = engine.claimTasks({flowId, taskIds:['t02','t03'], claimedBy:'b'});
+        console.log(JSON.stringify({claim, failed, stolen, states, errors, retry}));
+        """,
+    )
+    assert result["claim"]["claimed"] == ["par-flow:t01"]
+    assert result["failed"]["claimed"] == result["stolen"]["claimed"] == []
+    assert result["states"] == ["in_progress", "pending", "pending"]
+    assert result["errors"] == 2
+    assert result["retry"]["claimed"] == ["par-flow:t02", "par-flow:t03"]
+
+
+def test_cycle_and_critical_path(tmp_path: Path) -> None:
+    """A dependency diamond has one weighted critical path and a cycle prevents dispatch."""
+    spec = _flat_spec(_bundle(tmp_path), 4)
+    for i, deps in enumerate(["", "t01", "t01", "t02, t03"], 1):
+        _task(
+            spec / "tasks" / f"t0{i}-work.md",
+            f"par-flow:t0{i}",
+            "Task",
+            "pending",
+            f"depends_on: [{deps}]\nestimated_loc: {i * 10}\n",
+        )
+    script = "console.log(JSON.stringify(engine.buildDag('par-flow')));"
+    dag = _lock_script(tmp_path, script)
+    assert dag["critical_path"] == ["par-flow:t01", "par-flow:t03", "par-flow:t04"]
+    assert list(map(len, dag["forecast"])) == [1, 2, 1]
+    _task(spec / "tasks" / "t01-work.md", "par-flow:t01", "Task", "pending", "depends_on: [t04]\n")
+    invalid = _lock_script(tmp_path, script)
+    assert invalid["ok"] is False
+    assert invalid["findings"][0]["code"] == "DEPENDENCY_CYCLE"
+
+
+def test_chapter_review_requires_commit_coverage_before_unlock(tmp_path: Path) -> None:
+    """A drained chapter holds dependent work until its reviewed commit includes the task."""
+    assert NODE_BIN
+    _init_repo(tmp_path)
+    spec = _bundle(tmp_path) / "specs" / "demo"
+    (spec / "chapters").mkdir(parents=True)
+    (spec / "spec.md").write_text(
+        "---\ntype: Spec\nflow_id: demo\nstate: active\nhas_chapters: true\n---\n", encoding="utf-8"
+    )
+    for chapter, deps in (("ch01-first", ""), ("ch02-next", "ch01-first")):
+        folder = spec / "chapters" / chapter
+        _task(folder / "tasks" / "t01-work.md", f"demo:{chapter}:t01", "Work", "pending")
+        (folder / "spec.md").write_text(
+            f"---\ntype: Spec\nstate: planned\ndepends_on_chapters: [{deps}]\n---\n", encoding="utf-8"
+        )
+    _git(tmp_path, "add", ".agents")
+    _git(tmp_path, "commit", "-qm", "plan")
+    before = _git(tmp_path, "rev-parse", "HEAD")
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.py").write_text("x = 1\n", encoding="utf-8")
+    _git(tmp_path, "add", "src/app.py")
+    _git(tmp_path, "commit", "-qm", "implement")
+    after = _git(tmp_path, "rev-parse", "HEAD")
+    base = [NODE_BIN, str(FLOW_BIN), "--root", str(tmp_path), "--json"]
+    done = json.loads(
+        subprocess.check_output(
+            [*base, "spec", "complete", "demo", "--tasks", "demo:ch01-first:t01", "--commit", after], text=True
+        )
+    )
+    assert done["drained_chapters"] == ["ch01-first"]
+    plan = [*base, "tasks", "plan", "demo"]
+    assert not json.loads(subprocess.check_output(plan, text=True))["ready_tasks"]
+    review = [*base, "spec", "review-chapter", "demo", "--chapter", "ch01-first", "--commit"]
+    assert subprocess.run([*review, before], check=False, capture_output=True).returncode != 0
+    assert json.loads(subprocess.check_output([*review, after], text=True))["ok"]
+    assert json.loads(subprocess.check_output(plan, text=True))["ready_tasks"][0]["chapter_id"] == "ch02-next"

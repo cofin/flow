@@ -441,3 +441,60 @@ def test_studio_sidecar_runs_sandboxed_with_explicit_grants() -> None:
     assert all(PurePosixPath(p).is_absolute() for p in sandbox["read_write_paths"])
     assert {"127.0.0.1", "localhost", "dataplex.googleapis.com"} <= set(sandbox["allowed_http_hosts"])
     assert all("*" not in host and "/" not in host for host in sandbox["allowed_http_hosts"])
+
+
+@pytest.mark.skipif(NODE_BIN is None, reason="requires Node")
+def test_studio_mcp_edit_recovery_and_containment(tmp_path: Path) -> None:
+    """Exercise negotiated views, draft recovery and guarded saves through the real Studio service."""
+    assert NODE_BIN
+    root = tmp_path / ".agents/bundles/specs/demo"
+    (root / "tasks").mkdir(parents=True)
+    (root / "spec.md").write_text("---\ntype: Spec\nflow_id: demo\nstate: planned\nstatus: stable\n---\n# Demo\n")
+    raw = "---\ntype: Task\nid: demo:t01\nstate: pending\nstatus: stable\nx-test: keep\ndepends_on: []\n---\n# Work\n"
+    task = root / "tasks/t01-work.md"
+    task.write_text(raw, encoding="utf-8", newline="\n")
+    script = """
+import assert from "node:assert/strict";
+import { createMcpSession } from "./sidecars/studio/mcp-server.mjs";
+const ws = process.argv[1];
+const session = createMcpSession({ defaultWorkspace: ws });
+const send = (method, params) => session.handle({jsonrpc:"2.0", id:1, method, params});
+await send("initialize", {capabilities:{extensions:{
+  "io.modelcontextprotocol/ui":{}, "com.google.antigravity/ui":{entrypoints:["aux_pane","global"]},
+}}});
+const studio = (await send("tools/list")).result.tools.find(t => t.name === "flow_studio");
+assert.equal(studio._meta["com.google.antigravity/ui"].entrypoints.length, 2);
+const html = (await send("resources/read", {uri:studio._meta.ui.resourceUri})).result.contents[0].text;
+assert.ok(html.includes("flow_studio_api") && !html.includes("<script src="));
+const relPath = ".agents/bundles/specs/demo/tasks/t01-work.md";
+const api = (route, data={}) => send("tools/call", {name:"flow_studio_api",arguments:{route,data:{relPath,...data}}});
+const doc = await api("/api/spec-document");
+assert.ifError(doc.error);
+const baseRaw = doc.result.structuredContent.value.raw;
+const draft = {baseRaw,raw:baseRaw.replace("# Work","# Revised")};
+assert.ifError((await api("/api/spec-draft",{draft})).error);
+assert.deepEqual((await api("/api/spec-draft")).result.structuredContent.value.draft,draft);
+assert.ifError((await api("/api/spec-draft",{draft:null})).error);
+assert.equal((await api("/api/spec-draft")).result.structuredContent.value.draft,null);
+assert.ok((await api("/api/run-entrypoint")).error);
+assert.ok((await api("/api/spec-save",{...draft,relPath:"../other.md"})).error);
+assert.ok((await api("/api/spec-save",{...draft,gitRef:"HEAD~1"})).error);
+assert.ok((await api("/api/spec-save",{baseRaw,raw:baseRaw.replace("pending","completed")})).error);
+assert.match((await api("/api/spec-save",{baseRaw,raw:baseRaw.replace("[]","[demo:t01]")})).error.message,/cycle/i);
+const saved = await api("/api/spec-save",draft);
+assert.ifError(saved.error);
+assert.equal(saved.result.structuredContent.value.frontmatter.status,"draft");
+const plan = await send("tools/call", {name:"flow_tasks",arguments:{flow_id:"demo"}});
+assert.deepEqual(plan.result.structuredContent.ready_tasks,[]);
+assert.match((await api("/api/spec-save",draft)).error.message,/changed on disk/);
+session.close();
+"""
+    subprocess.run(
+        [NODE_BIN, "--input-type=module", "-e", script, str(tmp_path)],
+        cwd=REPO_ROOT,
+        env=_isolated_env(tmp_path),
+        check=True,
+    )
+    assert "x-test: keep" in task.read_text()
+    assert "# Revised" in task.read_text()
+    assert "status: draft" in (root / "spec.md").read_text()

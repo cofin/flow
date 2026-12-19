@@ -310,13 +310,18 @@ export function splitOkfFrontmatter(text) {
     return { state: `invalid YAML (${firstLine})`, meta: {}, body, bodyLine, doc: null };
   }
   const meta = doc.toJS();
-  if (meta === null || meta === undefined) {
+  if (doc.contents === null) {
     return { state: "ok", meta: {}, body, bodyLine, doc };
   }
-  if (typeof meta !== "object" || Array.isArray(meta)) {
+  if (!isMap(doc.contents)) {
     return { state: "frontmatter is not a YAML mapping", meta: {}, body, bodyLine, doc: null };
   }
   return { state: "ok", meta, body, bodyLine, doc };
+}
+
+export function isOkfConcept(file, meta) {
+  return !["index.md", "log.md"].includes(path.basename(file)) &&
+    typeof meta.type === "string" && meta.type.trim() !== "";
 }
 
 function startsWithFrontmatter(text) {
@@ -429,7 +434,7 @@ function splitPathTail(value) {
  * @returns {{ kind: "bare" | "escape", ref: string } | null}
  */
 function workspaceRepoRef(bundleRoot, workspaceRoot, sourceFile, value) {
-  if (!workspaceRoot || typeof value !== "string" || !value || value.startsWith("/") || /^repo:/.test(value)) {
+  if (!workspaceRoot || typeof value !== "string" || !value || value.startsWith("/") || value.startsWith('repo:')) {
     return null;
   }
   const { head, tail } = splitPathTail(value);
@@ -756,9 +761,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false, workspaceRoo
       }
       /** @type {Array<[number, string]>} */
       const dates = [];
-      const lines = text.split(/\r?\n/);
-      for (let idx = 0; idx < lines.length; idx += 1) {
-        const line = lines[idx];
+      for (const [idx, line] of proseLines(text)) {
         if (line.startsWith("## ")) {
           const heading = line.slice(3).trim();
           if (DATE_RE.test(heading)) {
@@ -798,7 +801,7 @@ export function validateOkfBundle(bundleDir, { now, strict = false, workspaceRoo
     if (state !== "ok") continue;
 
     const conceptType = meta.type;
-    if (typeof conceptType !== "string" || !conceptType.trim()) {
+    if (!isOkfConcept(filePath, meta)) {
       add(filePath, 1, "warning", "W120", "not a concept: the frontmatter has no non-empty type (section 3.2)");
       continue;
     }
@@ -1136,7 +1139,7 @@ export function scanOkfBundle(bundleDir, options = {}) {
       continue;
     }
     const conceptType = meta.type;
-    if (typeof conceptType !== "string" || !conceptType.trim()) {
+    if (!isOkfConcept(filePath, meta)) {
       notConcepts.push({ path: rel, reason: "no type" });
       continue;
     }

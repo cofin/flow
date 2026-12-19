@@ -323,13 +323,13 @@ else
   else
     case "$HARNESS" in
       codex)
-        SETUP_TRIGGER='$flow:flow-setup'
+        SETUP_TRIGGER='$flow:flow setup'
         ;;
       claude|vscode|copilot)
-        SETUP_TRIGGER='/flow:flow-setup'
+        SETUP_TRIGGER='/flow:flow setup'
         ;;
       *)
-        SETUP_TRIGGER='/flow-setup'
+        SETUP_TRIGGER='/flow setup'
         ;;
     esac
     BASE_MSG="Flow plugin loaded (no .agents/ bundle in this workspace; run $SETUP_TRIGGER to initialize)."

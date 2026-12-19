@@ -47,7 +47,7 @@ export function buildModSummary(workspaceRoot) {
     const engine = new SpecEngine(workspaceRoot);
     const { specs, next_runnable } = engine.status();
     const active = specs.find((s) => s.state === "active" || s.state === "in_progress") || specs[0];
-    if (!active) return { hasSpec: false, line: "Flow: ready (/flow:flow-setup to initialize)" };
+    if (!active) return { hasSpec: false, line: "Flow: ready (/flow:flow setup to initialize)" };
     const counts = active.task_counts || { completed: 0, total: 0 };
     const nextCount = next_runnable?.ready_tasks?.length || 0;
     return {
@@ -104,10 +104,12 @@ export const register = (on, options = {}) => {
         if (next_runnable?.flow_id) {
           const planned = new TaskPlanner(workspace).plan({
             flowId: next_runnable.flow_id,
-            chapterId: next_runnable.chapter_id || null,
+            allReadyChapters: true,
             includeBriefs: true,
           });
-          const firstBrief = planned.steps?.[0]?.tasks?.[0]?.brief;
+          const ready = planned.ready_tasks || [];
+          const selected = ready.find((group) => group.task_ids.some((id) => prompt.includes(id)));
+          const firstBrief = (selected || (ready.length === 1 ? ready[0] : null))?.brief;
           if (firstBrief) {
             input.prompt = `${prompt}\n\n[FLOW TASK BRIEF ~${firstBrief.approx_tokens} tokens]\n${JSON.stringify({
               group: firstBrief.group_id,

@@ -29,7 +29,7 @@ from tools.health.tools_runner import resolve_tool, run_doctor
 
 __all__ = ("build_parser", "main")
 
-_DEFAULT_RULES_MD = Path("skills") / "debloat" / "references" / "health-rules.md"
+_DEFAULT_RULES_MD = Path("skills") / "flow" / "guides" / "debloat" / "health-rules.md"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -90,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("self-test", help="Verify every rule catalog proof fixture passes.")
 
-    rr = sub.add_parser("render-rules", help="Regenerate skills/debloat/references/health-rules.md from catalog.")
+    rr = sub.add_parser("render-rules", help="Regenerate skills/flow/guides/debloat/health-rules.md from catalog.")
     rr.add_argument("--output", default=str(_DEFAULT_RULES_MD), help="Target Markdown file path.")
 
     api = sub.add_parser("api", help="Print compact public Python API outline for a file or package.")

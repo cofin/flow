@@ -133,6 +133,22 @@ export class CodexAppServerBridge {
     return Array.isArray(res?.data) ? res.data : Array.isArray(res?.models) ? res.models : [];
   }
 
+  /** Return the tightest active Codex rate window. Offline and older hosts may omit limits. */
+  async readQuota() {
+    let limits;
+    try {
+      limits = (await this.request("account/rateLimits/read", {}, 2500))?.rateLimits;
+    } catch {
+      return null;
+    }
+    if (limits?.spendControlReached) return { remaining: 0, resetsAt: null };
+    const windows = [limits?.primary, limits?.secondary].filter(
+      (window) => Number.isFinite(window?.usedPercent) && window.usedPercent >= 0 && window.usedPercent <= 100,
+    );
+    const active = windows.sort((a, b) => b.usedPercent - a.usedPercent)[0];
+    return active ? { remaining: (100 - active.usedPercent) / 100, resetsAt: active.resetsAt ?? null } : null;
+  }
+
   /**
    * Start a persistent or ephemeral thread with explicit model & sandbox settings.
    *

@@ -179,7 +179,7 @@ def test_cross_harness_runner_worktree_symlinking_and_quota_model_fallback(tmp_p
         f"  workspacePath: {json.dumps(str(ws))},"
         "  harness: 'claude',"
         "  executionMode: 'worktree-isolated',"
-        "  model: 'opus',"
+        "  model: 'opus', allowModelFallback: true,"
         "  prompt: '/flow:review demo-spec',"
         "  wait: true"
         "});"
@@ -236,6 +236,9 @@ def test_codex_app_server_bridge_jsonrpc_and_isolated_codex_home(tmp_path: Path)
         "  const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');\n"
         "  if (msg.method === 'initialize') {\n"
         "    send({ jsonrpc: '2.0', id: msg.id, result: { ok: true } });\n"
+        "  } else if (msg.method === 'account/rateLimits/read') {\n"
+        "    send({ id: msg.id, result: { rateLimits: { primary: {usedPercent: 19},\n"
+        "      secondary: {usedPercent: 80, resetsAt: 1234} } } });\n"
         "  } else if (msg.method === 'model/list') {\n"
         "    send({ jsonrpc: '2.0', id: msg.id, result: {\n"
         "      data: [{ model: 'gpt-5.4', supportedReasoningEfforts: ['high', 'xhigh'] }]\n"
@@ -272,13 +275,14 @@ def test_codex_app_server_bridge_jsonrpc_and_isolated_codex_home(tmp_path: Path)
         "} });"
         f"await bridge.connect({{ cwd: {json.dumps(str(tmp_path))}, isolatedHomeRoot: {json.dumps(str(iso_root))} }});"
         "const models = await bridge.listModels();"
+        "const quota = await bridge.readQuota();"
         "const thr = await bridge.startThread({ sandbox: 'read-only' });"
         "const forked = await bridge.forkThread(thr.id);"
         "const turn = await bridge.runTurn({"
         "  threadId: thr.id, prompt: 'Check contract', model: 'gpt-5.4', effort: 'xhigh'"
         "});"
         "bridge.close();"
-        "process.stdout.write(JSON.stringify({ models, thr, forked, turn }) + '\\n');"
+        "process.stdout.write(JSON.stringify({ models, quota, thr, forked, turn }) + '\\n');"
     )
     proc = subprocess.run(
         [NODE_BIN, "--input-type=module", "-e", js],
@@ -289,6 +293,7 @@ def test_codex_app_server_bridge_jsonrpc_and_isolated_codex_home(tmp_path: Path)
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
     assert out["models"][0]["model"] == "gpt-5.4"
+    assert out["quota"] == {"remaining": 0.2, "resetsAt": 1234}
     assert out["thr"]["id"] == "thr-1"
     assert out["forked"]["thread"]["id"] == "thr-fork-1"
     assert out["turn"]["status"] == "completed"
@@ -332,3 +337,33 @@ def test_cross_harness_runner_strong_delegate_selects_strong_model(tmp_path: Pat
     assert "--model" in out["argv"]
     assert "opus" in out["argv"]
     assert "--effort" in out["argv"]
+
+
+@pytest.mark.skipif(NODE_BIN is None or sys.platform == "win32", reason="node and POSIX sh required")
+def test_cursor_binary_identity_and_read_only_modes(tmp_path: Path) -> None:
+    """Accept the modern Cursor command only when it identifies itself and restrict read-only tools."""
+    assert NODE_BIN is not None
+    agent = tmp_path / "agent"
+    agent.write_text("#!/bin/sh\necho 'Unrelated agent'\n", encoding="utf-8")
+    agent.chmod(0o755)
+    runner_uri = (REPO_ROOT / "sidecars/studio/bridges/cli.mjs").as_uri()
+    js = (
+        f"import {{ CrossHarnessRunner }} from {json.dumps(runner_uri)};"
+        f"const runner = new CrossHarnessRunner({{env: {{PATH: {json.dumps(str(tmp_path))}}}}});"
+        "const cursor = runner.detectHarnesses().find(h => h.id === 'cursor-agent');"
+        "const read = runner.buildHarnessArgs('cursor-agent', 'read-only', 'audit');"
+        "const write = runner.buildHarnessArgs('cursor-agent', 'direct-workspace', 'build');"
+        "const claude = runner.buildHarnessArgs('claude', 'read-only', 'audit');"
+        "console.log(JSON.stringify({cursor, read, write, claude}));"
+    )
+
+    def probe() -> dict[str, Any]:
+        return json.loads(subprocess.check_output([str(NODE_BIN), "--input-type=module", "-e", js], text=True))
+
+    assert not probe()["cursor"]["installed"]
+    agent.write_text("#!/bin/sh\necho 'Cursor Agent --output-format'\n", encoding="utf-8")
+    result = probe()
+    assert result["cursor"]["path"] == str(agent)
+    assert "--mode=ask" in result["read"]
+    assert "--force" not in result["write"]
+    assert result["claude"][result["claude"].index("--tools") + 1] == "Read,Grep,Glob"

@@ -3,6 +3,8 @@
  * and VS Code / Cursor Webview (`vscode-extension/extension.mjs`).
  */
 
+import { isDeepStrictEqual } from "node:util";
+import { FrontmatterCodec } from "./core/frontmatter.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,7 +16,7 @@ import { AntigravityBridge } from "./bridges/antigravity.mjs";
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { buildEntrypointCommand, detectWorkspacePython } from "./bridges/python.mjs";
 import { resolveContainedPath } from "./core/containment.mjs";
-import { isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
+import { writeTextAtomic, isInternalSidecarPath, sha1Hex, uriToWorkspacePath } from "./core/fs-io.mjs";
 import { readCurrentBranch } from "./core/worktree.mjs";
 import { CatalogBridge, DEFAULT_PLUGIN_ROOT } from "./knowledge/catalog.mjs";
 import {
@@ -22,8 +24,7 @@ import {
   pullBundleFromKnowledgeCatalog,
   pushBundleToKnowledgeCatalog,
 } from "./knowledge/kc-sync.mjs";
-import { migrateOkfBundle, scanOkfBundle, validateOkfBundle } from "./knowledge/okf-v03.mjs";
-import { DynamicModelCatalog } from "./models/inventory.mjs";
+import { splitOkfFrontmatter, migrateOkfBundle, scanOkfBundle, validateOkfBundle } from "./knowledge/okf-v03.mjs";
 import { AdaptiveModelRouter, DecisionEngine } from "./models/routing.mjs";
 import { BundleSnapshotBuilder } from "./snapshot.mjs";
 import { WorkspaceBundleMigrator } from "./spec/bundle-migrator.mjs";
@@ -36,7 +37,7 @@ import {
   SpecPrPublisher,
 } from "./spec/git-spec-branch.mjs";
 import { ReviewRoster } from "./spec/review-roster.mjs";
-import { SpecEngine } from "./spec/spec-engine.mjs";
+import { SpecEngine, executionGraph } from "./spec/spec-engine.mjs";
 import { TaskPlanner } from "./spec/task-planner.mjs";
 import { WorkspaceSync } from "./spec/workspace-sync.mjs";
 import { WorkspacePermissionAdvisor, WorkspaceRegistry } from "./workspaces.mjs";
@@ -315,6 +316,78 @@ export class StudioApiService {
       }));
     }
 
+    if (routePath === "/api/spec-save") {
+      const ws = this.resolveWorkspace(data);
+      const engine = new SpecEngine({ workspacePath: ws, env: this.env });
+      const { relPath, raw, baseRaw } = data;
+      if (data.repoLocator || (data.gitRef && !engine.isWorkingTreeRef(data.gitRef)) ||
+          typeof raw !== "string" || typeof baseRaw !== "string" || typeof relPath !== "string") {
+        throw new StudioRequestError("Select a working-tree specification before editing.");
+      }
+      const relative = path.relative(engine.specsDir, path.resolve(engine.effectiveRoot, relPath)).split(path.sep).join("/");
+      if (!/^[\w-][\w.-]*\/(?:chapters\/[\w-][\w.-]*\/)?(?:spec|tasks\/[\w-][\w.-]*)\.md$/.test(relative)) {
+        throw new StudioRequestError("Only specification and task documents are editable.");
+      }
+      const file = path.join(engine.specsDir, relative);
+      const rootFile = path.join(engine.specsDir, relative.split("/")[0], "spec.md");
+      const owner = relative.includes("/tasks/") ? path.resolve(file, "../../spec.md") : file;
+      const targets = [...new Set([rootFile, owner, file])];
+      for (const target of targets) {
+        if (this.#containedPath(ws, target, "Spec") !== path.resolve(fs.realpathSync(engine.effectiveRoot), path.relative(engine.effectiveRoot, target))) {
+          throw new StudioRequestError("Cannot edit a symlinked document.");
+        }
+      }
+      return engine.withLock(() => {
+        const current = fs.readFileSync(file, "utf8");
+        if (current !== baseRaw) throw new StudioRequestError("This document changed on disk. Compare your draft with the latest version before saving.");
+        if (current === raw) return engine.readDocument(relPath);
+        const next = splitOkfFrontmatter(raw);
+        const before = splitOkfFrontmatter(current);
+        if (next.state !== "ok" || before.state !== "ok" || !next.body.trim()) {
+          throw new StudioRequestError("Expected valid YAML metadata and a nonempty Markdown document.");
+        }
+        for (const key of new Set([...Object.keys(before.meta), ...Object.keys(next.meta)])) {
+          if (!["title", "description", "tags", "sources", "priority", "depends_on", "depends_on_chapters"].includes(key)
+              && !isDeepStrictEqual(before.meta[key], next.meta[key])) {
+            throw new StudioRequestError("Use Flow operations to change " + key);
+          }
+        }
+        const spec = engine.readSpec(relative.split("/")[0]);
+        const items = spec.has_chapters ? spec.chapters.flatMap(ch => [ch, ...ch.tasks]) : spec.tasks;
+        if (items.some(item => item.claimed_by || item.state === "in_progress")) {
+          throw new StudioRequestError("Pause active workers before revising the plan.");
+        }
+        for (const field of ["depends_on", "depends_on_chapters"]) {
+          if (isDeepStrictEqual(before.meta[field], next.meta[field])) continue;
+          const node = items.find(item => item.rel_path === relPath);
+          const deps = next.meta[field] ?? [];
+          if (!node || !(field in node) || !Array.isArray(deps) || deps.some(id => typeof id !== "string" || !id.trim())) {
+            throw new StudioRequestError("Expected a list of dependency IDs on a task or chapter.");
+          }
+          node[field] = deps;
+          const invalid = executionGraph(spec).summary.findings[0];
+          if (invalid) throw new StudioRequestError(invalid.message);
+        }
+        const edits = targets.map((target) => {
+          const text = target === file ? raw : fs.readFileSync(target, "utf8");
+          const parsed = splitOkfFrontmatter(text);
+          if (parsed.state !== "ok" || parsed.meta.claimed_by || parsed.meta.state === "in_progress") {
+            throw new StudioRequestError("Cannot revise a claimed or invalid document.");
+          }
+          const draft = FrontmatterCodec.updateKeys(text, {
+            status: "draft", plan_commit: null,
+            ...(target === owner || target === rootFile ? { last_reviewed_commit: null,
+              ...(target === rootFile ? { state: "draft" } : ["completed", "closed"].includes(parsed.meta.state) ? { state: "planned" } : {}) } : {}),
+          });
+          if (splitOkfFrontmatter(draft).state !== "ok") throw new StudioRequestError("Invalid draft metadata.");
+          return [target, draft];
+        });
+        for (const [target, draft] of edits) writeTextAtomic(target, draft);
+        this.onEvent({ type: "spec.changed", workspacePath: ws, relPath });
+        return engine.readDocument(relPath);
+      });
+    }
+
     if (routePath === "/api/spec-document") {
       const ws = this.resolveWorkspace(data);
       if (!data.relPath) throw new StudioRequestError("relPath is required");
@@ -367,7 +440,7 @@ export class StudioApiService {
       }
       const dag = engine.buildDag(String(data.flowId));
       const plan = new TaskPlanner(ws).plan({ flowId: String(data.flowId), chapterId: data.chapterId || null });
-      return { ...dag, steps: plan.steps, inline_fast_path_eligible: plan.inline_fast_path_eligible };
+      return { ...dag, utilization: plan.utilization, blocked: plan.blocked, critical_path: plan.critical_path, forecast: plan.forecast, steps: plan.steps, inline_fast_path_eligible: plan.inline_fast_path_eligible };
     }
 
     if (routePath === "/api/spec-review") {
@@ -894,6 +967,7 @@ export class StudioApiService {
         prompt: String(data.prompt || ""),
         authorVendor: data.authorVendor || null,
         useAppServer: Boolean(data.useAppServer),
+        quotaConfirmed: data.quotaConfirmed === true,
       });
     }
 

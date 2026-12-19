@@ -7,7 +7,6 @@
  */
 
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -75,7 +74,7 @@ export function normalizeQuotaFraction(raw) {
   const num = Number(cleaned);
   if (!Number.isFinite(num)) return null;
   const clamped = Math.max(0, Math.min(100, num));
-  return clamped > 1 ? clamped / 100 : clamped;
+  return clamped > 1 || String(raw).trim().endsWith("%") ? clamped / 100 : clamped;
 }
 
 /**
@@ -437,7 +436,7 @@ export class DynamicModelCatalog {
       vendor: "anthropic",
       reasoning: true,
       supported_efforts: ["low", "medium", "high", "xhigh", "max"],
-      ...(roleByAlias.get(id) || {}),
+      ...roleByAlias.get(id),
     }));
   }
 

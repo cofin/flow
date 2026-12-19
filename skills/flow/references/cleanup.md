@@ -1,6 +1,6 @@
-# Flow Cleanup (`/flow:cleanup`)
+# Flow Cleanup (`/flow cleanup`)
 
-Run groundskeeping across `.agents/` and branch-touched files to sync active specs, verify bundle integrity, capture learnings, archive completed flows, and debloat code, tests, and docs via [`../../debloat/SKILL.md`](../../debloat/SKILL.md).
+Run groundskeeping across `.agents/` and branch-touched files to sync active specs, verify bundle integrity, capture learnings, archive completed flows, and debloat code, tests, and docs via [`../guides/debloat.md`](../guides/debloat.md).
 
 ## Phase 1: Sync Active Specs & Current State
 
@@ -24,7 +24,7 @@ Run groundskeeping across `.agents/` and branch-touched files to sync active spe
 ## Phase 4: Code, Test & Prose Debloat Sweep
 
 1. Inspect modified or branch-touched files (`git status --short` / `git diff`).
-2. Apply [`../../debloat/SKILL.md`](../../debloat/SKILL.md):
+2. Apply [`../guides/debloat.md`](../guides/debloat.md):
    - Remove dead code, shallow pass-through wrappers failing the deletion test, unused imports, leftover compatibility shims, and inline `#` restatement comments in Python.
    - Consolidate standalone `test_*remediation*.py` or `test_*audit*.py` files into canonical module test files and replace mock-only assertions with public interface behavior checks.
    - Strip filler prose, numbered buzzwords, and chronological revision notes from docs and `.agents/` chapters.

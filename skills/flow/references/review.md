@@ -1,4 +1,4 @@
-# Flow Review (`/flow:review`)
+# Flow Review (`/flow review`)
 
 Run independent reviews across a chapter's or flow's Git range (`base_commit..head_commit`) along four axes: **Spec Conformance**, **Markdown & Doc-Sync Conformance**, **Repository Standards & Structural Code Smells**, and **Quality & Debloat**.
 Decide on each finding (`ADOPT`, `CONTEST`, or `ESCALATE`), verify fixes, and stamp `last_reviewed_commit`.
@@ -19,8 +19,8 @@ report:
 ## Usage
 
 ```text
-/flow:review <flow_id> [chapter_id]
-/flow:review simplify <git_range_or_path>
+/flow review <flow_id> [chapter_id]
+/flow review simplify <git_range_or_path>
 ```
 
 ## Phase 1: Determine Git Range & Project Lenses
@@ -57,7 +57,7 @@ When dispatching reviewers, enforce these isolation rules:
 ### Markdown, Roadmap & Doc-Sync Conformance (`@code-reviewer`)
 
 - **Spec & Roadmap Sync**: Verify `chapters/<ch_id>/spec.md`, `chapters/index.md`, and root `specs/<flow_id>/spec.md` match implemented types, signatures, and behavior in present tense.
-- **Downstream Chapter Impact Check**: Flag `Important` or `Critical` if a shared cross-chapter type or signature changed without updating root `specs/<flow_id>/spec.md` and syncing (or marking `empirical_dependent` for `/flow:revise`) impacted chapters `chK..chNN`.
+- **Downstream Chapter Impact Check**: Flag `Important` or `Critical` if a shared cross-chapter type or signature changed without updating root `specs/<flow_id>/spec.md` and syncing (or marking `empirical_dependent` for `/flow revise`) impacted chapters `chK..chNN`.
 - **Snapshot & Documentation Truth**: Verify `## 6. Current State & Remaining Plan Snapshot` matches current reality and remaining work, and every `knowledge/**` and `README.md` / `docs/**` file in `## 3. Documentation & OKF Knowledge Plan` (`[k/N files documented]`) is updated and OKF v0.3 compliant.
 
 ### Repository Standards & Structural Code Smells (`@code-reviewer`)
@@ -78,7 +78,7 @@ Where no repo-specific rule applies, evaluate **Deep Module Design** and **Struc
 - **Test & Check Strength**: Flag private-detail tests, mock-only tests, layer-by-layer tests without end-to-end behavior checks, and standalone `test_*remediation*.py` or `test_*audit*.py` files.
 - **Current-State Doc & OKF Hygiene**: Flag `Revision History` / `Changelog` / `Change History` headings, chronological narrative (`"in chapter 1 we..."`), struck-through checklist items (`- [ ] ~~...~~`), standalone `---` body rules, numbered buzzwords, filler prose, and leaked internal ceremony.
 
-### Subtraction-Only Simplify Pass (`/flow:review simplify`)
+### Subtraction-Only Simplify Pass (`/flow review simplify`)
 
 Run a read-only subtraction pass with [`templates/agent/simplify-card.md`](../../../templates/agent/simplify-card.md) using `flow review plan --mode simplify --json` or `workflows/flow-dual-review/workflow.py` (`review_mode="simplify"` with a 1-to-2-line `goal`). Multi-seat `dual` reviews include a `simplify` reviewer beside `conformance` and `quality`. Auto mode escalates to `dual` at `>= 350` lines or `>= 3` surfaces (`>= 150` lines or `>= 2` surfaces for high-risk diffs).
 
@@ -106,4 +106,4 @@ Evaluate every finding against the repository code, docs, and `.agents/skills/re
 1. Let `<REVIEWED_HEAD_SHA>` be the verified `HEAD` commit SHA that passed review.
 2. Stamp `last_reviewed_commit: <REVIEWED_HEAD_SHA>` and `verified:` in the reviewed `chapters/<ch_id>/spec.md` and/or root `specs/<flow_id>/spec.md` (advancing `last_reviewed_chapter` and `current_chapter` when closing a chapter) and create a signed metadata commit if updated.
 3. Present the **Review Summary** (`Range`, `Review Findings`, `QualityReport`, `last_reviewed_commit`, and table `Finding ID | Axis | Severity | Verdict (ADOPT/CONTEST/ESCALATE) | Evidence / Commit`).
-4. Prepend a `review` entry to `.agents/bundles/log.md` and hand off to the next chapter (`/flow:implement <flow_id>`) or `/flow:finish <flow_id>`.
+4. Prepend a `review` entry to `.agents/bundles/log.md` and hand off to the next chapter (`/flow implement <flow_id>`) or `/flow finish <flow_id>`.

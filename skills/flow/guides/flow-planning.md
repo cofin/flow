@@ -1,20 +1,19 @@
----
-name: flow-planning
-description: "Use when writing Master PRDs, authoring feature or chapter specifications and task worksheets, revising plans in present tense, or running primary-source research. Don't use for writing production code (use flow-execution), initializing .agents/ (use flow-setup), or final review (use flow-completion)."
----
-
 # Flow Planning
 
 <!-- lifecycle-ownership: owner=flow-planning; operations=prd,spec,plan,revise,refine,research,task -->
 
+## Plan for concurrency
+
+Define shared contracts once. Derive dependencies from required outputs and explicit review requirements. Prefer task edges across chapters to artificial phase barriers. Split shared ownership from independent work. Reuse scoped evidence and derive checklists and traceability from the same task records. Inspect `flow tasks plan --flow <flow_id> --json` before approval. Explain the critical path, fix avoidable contention and check every requirement against a concrete test. Follow the shared dispatch budget.
+
 ## Trigger
 
-Use for `prd` ([`../flow/references/prd.md`](../flow/references/prd.md)), `spec` / `plan` ([`../flow/references/spec.md`](../flow/references/spec.md)), `revise` / `refine` ([`../flow/references/revise.md`](../flow/references/revise.md)), and `research` / `task` ([`../flow/references/research.md`](../flow/references/research.md)).
+Use for `prd` ([`../references/prd.md`](../references/prd.md)), `spec` / `plan` ([`../references/spec.md`](../references/spec.md)), `revise` / `refine` ([`../references/revise.md`](../references/revise.md)), and `research` / `task` ([`../references/research.md`](../references/research.md)).
 
 ## Planning Sizes & Full Scope
 
 Scale planning ceremony (`Small`, `Medium`, `Large`) to match the change without trimming requirements, edge cases, or documentation targets.
-See the full sizing table (`Trigger`, `Research`, `Layout`, `Worksheet`, `Planners`, `Review`) in [`spec.md`](../flow/references/spec.md#planning-sizes-small--medium--large):
+See the full sizing table (`Trigger`, `Research`, `Layout`, `Worksheet`, `Planners`, `Review`) in [`spec.md`](../references/spec.md#planning-sizes-small--medium--large):
 
 - **Small / Single-Chapter**: Cohesive change with `spec.md` (`has_chapters: false`), `compact` worksheets by default, planned directly in the coordinator.
 - **Medium (`2..4` chapters)**: Genuine stages, parallel subsystems, or `empirical_dependent` boundaries; planned in parallel with `flow-spec-planning` and `1` combined reviewer.
@@ -24,14 +23,14 @@ See the full sizing table (`Trigger`, `Research`, `Layout`, `Worksheet`, `Planne
 
 1. **Ground in Bundle & Right-Sized Research**:
    - Read `.agents/bundles/index.md`, applicable `knowledge/**` chapters, and `.agents/skills/index.md`. In `local-only` git worktrees, read from the primary checkout's `.agents/`.
-   - For `<= 8` files across `<= 2` modules, read source files directly in the coordinator. For larger surfaces, invoke `workflows/flow-scout/workflow.py` on Google Antigravity or parallel `@researcher` subagents ([`orchestration.md`](../flow/references/orchestration.md)).
+   - For `<= 8` files across `<= 2` modules, read source files directly in the coordinator. For larger surfaces, invoke `workflows/flow-scout/workflow.py` on Google Antigravity or parallel `@researcher` subagents ([`orchestration.md`](../references/orchestration.md)).
 2. **Resolve Open Decisions Only**:
-   - Skip questioning for areas already settled by the prompt and repository code. Ask `1` question at unresolved dependent forks and batch `2-3` independent questions into one round ([`../flow/references/interaction.md`](../flow/references/interaction.md)), placing `<Label> (Recommended)` first.
+   - Skip questioning for areas already settled by the prompt and repository code. Ask `1` question at unresolved dependent forks and batch `2-3` independent questions into one round ([`../references/interaction.md`](../references/interaction.md)), placing `<Label> (Recommended)` first.
    - Make module interfaces, contracts, public-interface tests, fast (`< 60s`) lint/test checkpoints, `docs/**` + OKF targets, and chapter breakdown concrete before drafting.
 3. **Author OKF v0.3 Specs, Planner Notes, & Validation**:
    - **Single-Chapter (`has_chapters: false`)**: Author `specs/<flow_id>/spec.md` and `specs/<flow_id>/tasks/tNN-*.md` (`worksheet_format: compact` by default; `full` for complex public contracts) directly in the coordinator and run `flow okf validate`.
-   - **Multi-Chapter (`Medium` & `Large`)**: Write root `specs/<flow_id>/spec.md` and frontmatter-free `specs/<flow_id>/chapters/index.md`. Then run `workflows/flow-spec-planning/workflow.py` on Google Antigravity, or parallel `@plan-generator` subagents passing [`plan-schema-card.md`](../../templates/agent/plan-schema-card.md) elsewhere. Each planner writes `chapters/<ch_id>/planner-notes.md` on disk, and `flow okf validate` runs before spec review.
-   - **Strongest Model & Degraded Warning**: Resolve planner and spec-review routes via `flow models route --task-kind planning --json` (`strong` role). Keep task `files:`/`tests:` on separate files (`<= 250` LOC, `<= 3` files) so execution runs in parallel steps ([`orchestration.md`](../flow/references/orchestration.md)). Stamp `planning_quality: degraded` + `planning_degraded_reason` in `spec.md` and warn before approval per [`flow-dispatch`](../flow-dispatch/SKILL.md).
+   - **Multi-Chapter (`Medium` & `Large`)**: Write root `specs/<flow_id>/spec.md` and frontmatter-free `specs/<flow_id>/chapters/index.md`. Then run `workflows/flow-spec-planning/workflow.py` on Google Antigravity, or parallel `@plan-generator` subagents passing [`plan-schema-card.md`](../../../templates/agent/plan-schema-card.md) elsewhere. Each planner writes `chapters/<ch_id>/planner-notes.md` on disk, and `flow okf validate` runs before spec review.
+   - **Strongest Model & Degraded Warning**: Resolve planner and spec-review routes via `flow models route --task-kind planning --json` (`strong` role). Keep task `files:`/`tests:` on separate files (`<= 250` LOC, `<= 3` files) so execution runs in parallel steps ([`orchestration.md`](../references/orchestration.md)). Stamp `planning_quality: degraded` + `planning_degraded_reason` in `spec.md` and warn before approval per [`flow-dispatch`](flow-dispatch.md).
 4. **Independent Spec Review (`ADOPT` / `CONTEST` / `ESCALATE`)**:
    - Default to `1` combined independent reviewer (`review="single"`) for single-chapter and `Medium` plans (`<= 4` chapters). Run a second round only if `Critical` or `Important` findings are adopted, scoped to modified chapters.
 5. **Approval Check (`Approve | Revise | Refine`)**:

@@ -13,12 +13,15 @@ if str(_WF_PARENT) not in sys.path:
 
 from flow_common import (
     acquire_runtime_lease,
+    worker_budget,
+    quota_guard,
     git_porcelain,
     prefetch_seeds,
     release_runtime_lease,
     resolve_dynamic_route,
     resolve_plugin_root,
     run_node_cli,
+    run_parallel_bounded,
     run_with_lease_heartbeat,
 )
 
@@ -54,12 +57,15 @@ plugin_root = resolve_plugin_root(args.get("plugin_root"))
 
 balanced_route = resolve_dynamic_route(plugin_root, "implementation", harness=harness)
 light_route = resolve_dynamic_route(plugin_root, "narrow_fetch", harness=harness)
+workers = worker_budget(args, balanced_route, light_route)
+agent = quota_guard(agent, args)
 preferred_model = str(args.get("scout_model") or os.environ.get("FLOW_SCOUT_MODEL") or balanced_route["runtime_target"])
 narrow_model_arg = str(args.get("narrow_model") or light_route["runtime_target"]).strip()
 scout_agent = str(args.get("scout_agent") or os.environ.get("FLOW_SCOUT_AGENT") or "self")
 narrow_agent = str(args.get("narrow_agent") or os.environ.get("FLOW_SCOUT_NARROW_AGENT") or scout_agent)
 timeout_seconds = int(args.get("timeout_seconds", 300))
 
+seed_cache = {}
 federated_hits: list[dict] = []
 if federated_query:
     _, fed_out, _, _ = run_node_cli(
@@ -78,7 +84,7 @@ async def _run_scout(item: dict) -> dict:
     allow_lite = bool(item.get("narrow_fetch", False)) and len(paths) <= 3
     selected_agent = narrow_agent if allow_lite else scout_agent
     active_model = narrow_model_arg if allow_lite else preferred_model
-    seeds = prefetch_seeds(paths, globals().get("call_tool"), max_files=4, end_line=100)
+    seeds = prefetch_seeds(paths, globals().get("call_tool"), max_files=4, end_line=100, workspace=Path.cwd(), cache=seed_cache)
     seed_block = f"\nPre-read seed excerpts:\n{json.dumps(seeds, ensure_ascii=False)}" if seeds else ""
     fed_block = f"\nFederated catalog matches:\n{json.dumps(federated_hits[:5], ensure_ascii=False)}" if federated_hits else ""
     prompt = (
@@ -103,7 +109,7 @@ async def _run_scout(item: dict) -> dict:
 
 async def _run_all_scouts() -> list:
     """Run every subsystem scout through the runtime parallel primitive."""
-    return await parallel(subsystems, _run_scout)
+    return await run_parallel_bounded(subsystems, _run_scout, parallel_fn=parallel, max_concurrency=workers)
 
 
 before_status = git_porcelain()

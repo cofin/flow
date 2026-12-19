@@ -2212,7 +2212,7 @@ export class OrphanSpecBranchSync {
     const identity = resolveGitIdentity(this.effectiveRoot, { env: this.env });
     const commitEnv = {
       ...process.env,
-      ...(this.env || {}),
+      ...this.env,
       GIT_AUTHOR_NAME: identity.name,
       GIT_AUTHOR_EMAIL: identity.email,
       GIT_COMMITTER_NAME: identity.name,

@@ -565,7 +565,7 @@ export class IndexFreeBranchWriter {
     const identity = resolveGitIdentity(root, { env });
     const commitEnv = {
       ...process.env,
-      ...(env || {}),
+      ...env,
       GIT_AUTHOR_NAME: env?.GIT_AUTHOR_NAME || identity.name,
       GIT_AUTHOR_EMAIL: env?.GIT_AUTHOR_EMAIL || identity.email,
       GIT_COMMITTER_NAME: env?.GIT_COMMITTER_NAME || identity.name,

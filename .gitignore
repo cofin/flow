@@ -232,4 +232,4 @@ opencode.json
 # Local-only environment bridge notes (never committed)
 docs/*-bridge.md
 # VS Code extension build tooling
-vscode-extension/node_modules/
+node_modules/

@@ -17,7 +17,7 @@ FAKE_FLOW_COMMAND_RE = re.compile(
 
 def _registered_skill_names() -> set[str]:
     skills_dir = REPO_ROOT / "skills"
-    return {p.parent.name for p in skills_dir.glob("*/SKILL.md")}
+    return {p.parent.name for p in skills_dir.rglob("*/SKILL.md")}
 
 
 def test_harness_skill_triggers_across_all_six_harnesses() -> None:
@@ -66,22 +66,22 @@ process.stdout.write(JSON.stringify({{ skills: FLOW_SKILLS, triggers, adapted, o
     )
     data = json.loads(proc.stdout)
 
-    assert set(data["skills"]) == set(registered)
+    assert set(data["skills"]) == set(registered) == {"flow"}
     assert data["triggers"] == {
-        "agy": "/flow-planning",
-        "cursor": "/flow-planning",
-        "claude": "/flow:flow-planning",
-        "vscode": "/flow:flow-planning",
-        "codex": "$flow:flow-planning",
-        "opencode": "flow-planning",
+        "agy": "/flow",
+        "cursor": "/flow",
+        "claude": "/flow:flow",
+        "vscode": "/flow:flow",
+        "codex": "$flow:flow",
+        "opencode": "flow",
     }
-    assert data["adapted"]["agy"].startswith("/flow-execution ")
-    assert data["adapted"]["cursor"].startswith("/flow-execution ")
-    assert data["adapted"]["claude"].startswith("/flow:flow-execution ")
-    assert data["adapted"]["vscode"].startswith("/flow:flow-execution ")
-    assert data["adapted"]["codex"].startswith("$flow:flow-execution ")
-    assert data["adapted"]["opencode"].startswith("Use the flow-execution skill to ")
-    assert data["adapted"]["legacyCodex"].startswith("$flow:flow-planning ")
+    assert data["adapted"]["agy"].startswith("/flow ")
+    assert data["adapted"]["cursor"].startswith("/flow ")
+    assert data["adapted"]["claude"].startswith("/flow:flow ")
+    assert data["adapted"]["vscode"].startswith("/flow:flow ")
+    assert data["adapted"]["codex"].startswith("$flow:flow ")
+    assert data["adapted"]["opencode"].startswith("Use the flow skill to ")
+    assert data["adapted"]["legacyCodex"].startswith("$flow:flow ")
 
     for prompt in data["ops"].values():
         assert FAKE_FLOW_COMMAND_RE.search(prompt) is None

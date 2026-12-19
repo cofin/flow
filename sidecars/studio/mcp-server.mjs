@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 
 import { CrossHarnessRunner } from "./bridges/cli.mjs";
 import { resolveContainedPath } from "./core/containment.mjs";
-import { isInternalSidecarPath } from "./core/fs-io.mjs";
+import { isInternalSidecarPath, StudioStateStore, sha256Hex, writeJsonAtomic, readJsonSafe } from "./core/fs-io.mjs";
 import {
   initKnowledgeCatalog,
   pullBundleFromKnowledgeCatalog,
@@ -342,6 +342,42 @@ export function buildStatusCardMcpAppHtml() {
   ].join("\n");
 }
 
+const STUDIO_URI = "ui://flow/studio.html";
+const STUDIO_ROUTES = new Set([
+  "/api/studio-context", "/api/bundle-snapshot", "/api/spec-document", "/api/spec-dag",
+  "/api/spec-draft", "/api/spec-review", "/api/review-comments", "/api/spec-save", "/api/create-spec",
+  "/api/catalog-search", "/api/catalog-status", "/api/catalog-entry", "/api/sync",
+  "/api/spec-branches", "/api/okf-validate", "/api/activity", "/api/harnesses",
+]);
+
+function studioTools(entrypoints) {
+  return [{
+    name: "flow_studio",
+    description: "Open the active Flow spec for editing and review.",
+    inputSchema: { type: "object", properties: {} },
+    _meta: { ui: { resourceUri: STUDIO_URI }, "com.google.antigravity/ui": {
+      entrypoints: entrypoints.map(type => ({ type, title: "Flow Studio" })),
+    } },
+  }, {
+    name: "flow_studio_api",
+    description: "Access the current workspace from the Flow Studio view.",
+    inputSchema: { type: "object", properties: {
+      route: { type: "string", enum: [...STUDIO_ROUTES] }, data: { type: "object" },
+    }, required: ["route"] },
+    _meta: { ui: { visibility: ["app"] } },
+  }];
+}
+
+function studioHtml() {
+  const script = (name) => '<script>' + escapeInlineScript(readWebAsset(name)) + '</script>';
+  return readWebAsset("index.html")
+    .replace(/<link rel="[^"]*icon"[^>]+>/g, "")
+    .replace('<script src="/preload.js"></script>', () => script("mcp-ext-apps.bundle.js") +
+      "<script>window.__FLOW_MCP_APP__ = true;</script>")
+    .replace('<link rel="stylesheet" href="/styles.css">', () => "<style>" + readWebAsset("styles.css") + "</style>")
+    .replace(/<script src="\/(host-bridge|app).js"><\/script>/g, (_, name) => script(name + ".js"));
+}
+
 function buildToolsList(clientSupportsUi) {
   if (clientSupportsUi) {
     return BASE_FLOW_MCP_TOOLS;
@@ -380,7 +416,7 @@ export function createMcpSession(options = {}) {
     });
   const state = {
     clientSupportsUi: false,
-    clientSupportsAntigravityUi: false,
+    studioViews: [],
     service,
   };
 
@@ -405,7 +441,7 @@ export function createMcpSession(options = {}) {
  * Handle one MCP JSON-RPC 2.0 message cleanly for both live stdio sessions and automated tests.
  *
  * @param {Record<string, any>} req
- * @param {{ defaultWorkspace?: string, runner?: CrossHarnessRunner | null, session?: { clientSupportsUi: boolean, clientSupportsAntigravityUi: boolean, service: StudioApiService } | null }} [options]
+ * @param {{ defaultWorkspace?: string, runner?: CrossHarnessRunner | null, session?: { clientSupportsUi: boolean, studioViews: string[], service: StudioApiService } | null }} [options]
  */
 export async function handleMcpRequest(
   req,
@@ -434,7 +470,7 @@ export async function handleMcpRequest(
       const supportsUi = Boolean(uiExt || agyExt);
       if (session) {
         session.clientSupportsUi = supportsUi;
-        session.clientSupportsAntigravityUi = Boolean(agyExt);
+        session.studioViews = ["aux_pane", "global"].filter(type => uiExt && agyExt?.entrypoints?.includes(type));
       }
       return {
         jsonrpc: "2.0",
@@ -457,7 +493,7 @@ export async function handleMcpRequest(
 
     if (method === "tools/list") {
       const includeUi = session ? session.clientSupportsUi : true;
-      return { jsonrpc: "2.0", id, result: { tools: buildToolsList(includeUi) } };
+      return { jsonrpc: "2.0", id, result: { tools: [...buildToolsList(includeUi), ...(session?.studioViews?.length ? studioTools(session.studioViews) : [])] } };
     }
 
     if (method === "resources/list") {
@@ -466,6 +502,7 @@ export async function handleMcpRequest(
         id,
         result: {
           resources: [
+            ...(session?.studioViews?.length ? [{ uri: STUDIO_URI, name: "Flow Studio", mimeType: MCP_APP_MIME }] : []),
             {
               uri: STATUS_CARD_UI_URI,
               name: "Flow Status Card",
@@ -480,6 +517,9 @@ export async function handleMcpRequest(
 
     if (method === "resources/read") {
       const uri = String(params.uri || "");
+      if (uri === STUDIO_URI && session?.studioViews?.length) {
+        return { jsonrpc: "2.0", id, result: { contents: [{ uri, mimeType: MCP_APP_MIME, text: studioHtml() }] } };
+      }
       if (uri === STATUS_CARD_UI_URI) {
         return {
           jsonrpc: "2.0",
@@ -505,20 +545,48 @@ export async function handleMcpRequest(
       const engine = new SpecEngine(ws);
       let payload;
 
-      if (name === "flow_status") {
+      if (session?.studioViews?.length && name === "flow_studio_api") {
+        if (!STUDIO_ROUTES.has(args.route)) throw new StudioRequestError("Unsupported Studio action");
+        const root = resolveDefaultWorkspace(activeService, defaultWorkspace);
+        const data = { ...args.data, workspacePath: root, workspaceUri: null, activeWorkspaceUris: [root] };
+        if (data.repoLocator || data.bundleDir) throw new StudioRequestError("Select the local bundle.");
+        if (data.relPath) {
+          const file = resolveContainedPath(root, data.relPath);
+          const bundle = new SpecEngine(root).bundleDir;
+          if (!file || !file.startsWith(fs.realpathSync(bundle) + path.sep)) throw new StudioRequestError("Invalid bundle path");
+        }
+        let value;
+        if (args.route === "/api/spec-draft") {
+          if (!data.relPath) throw new StudioRequestError("Select a specification");
+          const dir = path.join(StudioStateStore.resolveConfigDir(activeService.env), "drafts");
+          const target = path.join(dir, sha256Hex(JSON.stringify([root, data.relPath])) + ".json");
+          if (data.draft === null) fs.rmSync(target, { force: true });
+          else if (data.draft !== undefined) {
+            if (typeof data.draft.raw !== "string" || typeof data.draft.baseRaw !== "string")
+              throw new StudioRequestError("Invalid draft");
+            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+            writeJsonAtomic(target, data.draft);
+          }
+          value = { draft: data.draft === undefined ? readJsonSafe(target) : null };
+        } else {
+          value = await activeService.handleApi(args.route, data);
+        }
+        return { jsonrpc: "2.0", id, result: { content: [], structuredContent: { value } } };
+      }
+      if (session?.studioViews?.length && name === "flow_studio") {
+        payload = { workspace: ws, message: "Flow Studio opened" };
+      } else if (name === "flow_status") {
         payload = engine.status(args.flow_id || null);
       } else if (name === "flow_preflight") {
         payload = engine.preflight(args.flow_id, {
           chapterId: args.chapter_id || null,
-          allReadyChapters: Boolean(args.all_ready_chapters),
+          allReadyChapters: args.all_ready_chapters,
         });
       } else if (name === "flow_tasks") {
-        payload = new TaskPlanner(ws, {
-          ...(args.workers ? { workers: Number(args.workers) } : {}),
-        }).plan({
+        payload = new TaskPlanner(ws, args.workers ? { workers: Number(args.workers) } : {}).plan({
           flowId: args.flow_id,
           chapterId: args.chapter_id || null,
-          allReadyChapters: Boolean(args.all_ready_chapters),
+          allReadyChapters: args.all_ready_chapters,
           includeBriefs: true,
         });
       } else if (name === "flow_sync") {

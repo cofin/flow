@@ -12,7 +12,6 @@ import path from "node:path";
 import {
   normalizeRelPath,
   readJsonSafe,
-  resolveConfinedPath,
   StudioStateStore,
   writeJsonAtomic,
 } from "../core/fs-io.mjs";

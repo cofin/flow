@@ -8,7 +8,7 @@ import path from "node:path";
 
 import { extractH1, FrontmatterDocument, scanWikilinks } from "../core/frontmatter.mjs";
 import { readTextSafe, sha256Hex, toPosixRelative, walkFiles, writeTextAtomic } from "../core/fs-io.mjs";
-import { asOkfList, escapeRegExp, repoSymbolDefined, resolveRepoUri } from "./okf-v03.mjs";
+import { isOkfConcept, asOkfList, escapeRegExp, repoSymbolDefined, resolveRepoUri } from "./okf-v03.mjs";
 
 const RELATION_KEYS = Object.freeze(["corroborates", "complements", "extends", "contradicts", "supersedes"]);
 const MENTION_TARGET_TYPES = new Set(["concept", "pattern", "synthesis"]);
@@ -168,7 +168,7 @@ export class BundleGraph {
       ? files.map((f) => path.resolve(f))
       : fs.existsSync(path.join(absBundle, ".kc-no-export"))
         ? []
-        : walkFiles(absBundle, { extensions: [".md"], maxDepth: 6, skipMarkerFiles: [".kc-no-export"] });
+        : walkFiles(absBundle, { extensions: [".md"], maxDepth: Infinity, skipMarkerFiles: [".kc-no-export"] });
 
     const notes = [];
     for (const absPath of targetFiles) {
@@ -177,11 +177,12 @@ export class BundleGraph {
       if (relBundle.startsWith(".") || relBundle === "log.md") continue;
       const raw = readTextSafe(absPath) || "";
       const doc = FrontmatterDocument.parse(raw);
+      if (!isOkfConcept(absPath, doc.data)) continue;
       const name = path.basename(absPath, ".md");
       const title = doc.text("title") || extractH1(doc.body) || name;
       const aliases = doc.textList("aliases");
-      const type = (doc.text("type") || (relBundle.includes("specs/") ? "spec" : "concept")).toLowerCase();
-      const status = (doc.text("status") || "draft").toLowerCase();
+      const type = doc.text("type").toLowerCase();
+      const status = (doc.text("status") || "stable").toLowerCase();
       const updated = doc.text("updated") || doc.text("verified_at") || "";
       const relations = {};
       for (const relKey of RELATION_KEYS) {

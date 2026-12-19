@@ -343,9 +343,9 @@ if ($IsSubagent) {
         }
     } else {
         $SetupTrigger = switch -Regex ($Harness) {
-            '^codex$' { '$flow:flow-setup' }
-            '^(claude|vscode|copilot)$' { '/flow:flow-setup' }
-            default { '/flow-setup' }
+            '^codex$' { '$flow:flow setup' }
+            '^(claude|vscode|copilot)$' { '/flow:flow setup' }
+            default { '/flow setup' }
         }
         $BaseMsg = "Flow plugin loaded (no .agents/ bundle in this workspace; run $SetupTrigger to initialize)."
     }

@@ -5,6 +5,8 @@
   "args": {
     "type": "object",
     "properties": {
+      "host_slots": {"type": "integer", "description": "Available host workers after other active turns."},
+      "quota_confirmed": {"type": "boolean", "description": "User approved continuing this run at low quota."},
       "subsystems": {
         "type": "array",
         "items": {

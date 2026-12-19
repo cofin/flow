@@ -1,6 +1,6 @@
 # Simplify Review Card (Subtraction-Only Pass)
 
-Read-only subtraction review contract for `quality-reviewer` and `/flow:review simplify`. Work from the pinned goal, target paths or Git range, and false-positive suppressions without editing files or spawning child subagents.
+Read-only subtraction review contract for `quality-reviewer` and `/flow review simplify`. Work from the pinned goal, target paths or Git range, and false-positive suppressions without editing files or spawning child subagents.
 
 ## Inputs and Scope
 
@@ -22,9 +22,13 @@ Read-only subtraction review contract for `quality-reviewer` and `/flow:review s
 4. **Protect boundaries and invariants.** Keep safety checks, auth and validation code, timeouts, path containment, and static linters or schema validators. Also keep required Python docstrings, compiled module boundaries, memory limits, and parallel files such as `.sh` and `.ps1` hooks.
 5. **Already minimal is valid.** When every layer earns its keep, return `verdict: "already_minimal"` and stop.
 
+## Review the whole result
+
+Reconstruct the simplest implementation from the goal and existing repository conventions. Trace each proposed cut through callers and packaging until no obsolete path survives. Look beyond the examples below. Check for type escapes, redundant state, unnecessary I/O and misleading documentation. Treat a single implementation or caller as a clue. Preserve boundaries with demonstrated value.
+
 ## Target Lenses
 
-- **Code:** Pass-through wrappers forwarding arguments untouched, single-implementation interfaces, and standalone private helpers used by one class (move onto the class). Also target dead branches, unused imports or parameters, shims, hand-rolled utilities replaceable by stdlib primitives, nested branches, and correlated SQL subqueries collapsible into a `JOIN`.
+- **Code:** Pass-through wrappers forwarding arguments untouched, single-implementation interfaces, and standalone private helpers used by one class. Also target dead branches, unused imports or parameters, shims, hand-rolled utilities replaceable by stdlib primitives, nested branches, and correlated SQL subqueries collapsible into a `JOIN`.
 - **Tests:** Strict duplicates or checks already covered by a compiler, schema validator, or parameterized test on the same public interface, plus rigid exact-set assertions over extensible registries. Check commit history (`git log -n 10 -- <file>`) before flagging a test, and cite the surviving test or check.
 - **Specs and plans:** Over-split chapters or tasks, speculative flags or interfaces untied to the goal, duplicated requirements, and layers replaceable by static config.
 - **Docs and skills:** Redundant tables, ticket-specific anecdotes, restated rules maintained in a sibling file, filler prose, and copy replaceable by a link to a primary source.

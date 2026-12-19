@@ -66,7 +66,7 @@ Keep user-facing guides focused on **one concept per page** (`~80-200` Markdown 
 - **Verified Code Snippets**:
   - Every code block in documentation must be runnable and free of syntax errors, placeholder ellipses (`...`) that hide required setup, or leaked test harness fixtures.
 
-## Documentation Validation (`/flow:docs validate`)
+## Documentation Validation (`/flow docs validate`)
 
 When auditing repository documentation (`README.md`, `docs/**`, `.agents/bundles/**`, `.agents/skills/**`), verify:
 
@@ -75,4 +75,4 @@ When auditing repository documentation (`README.md`, `docs/**`, `.agents/bundles
 3. **Link Integrity**: Every relative Markdown link resolves to an existing file and heading on disk.
 4. **Prose Hygiene**: Zero AI puffery, numbered buzzwords, stale revision history, or leaked internal workflow ceremony.
 5. **Prospective Voice & Table Width**: Reader-facing PRDs and design docs omit commit SHAs, UUIDs, hash codes, source line numbers, private helper names, and mechanical inventory counts. Keep tables at 5 columns or fewer, one value per cell, sorted by priority, with no standalone `---` horizontal rules in `.agents/bundles/` doc bodies.
-6. **Subtraction Pass for Long Docs**: Before shipping a long design doc, spec, or skill, apply [`templates/agent/simplify-card.md`](../../../templates/agent/simplify-card.md) to drop redundant tables, restated rules, or dense copy.
+6. **Subtraction Pass for Long Docs**: Before shipping a long design doc, spec, or skill, apply [`templates/agent/simplify-card.md`](../../../../templates/agent/simplify-card.md) to drop redundant tables, restated rules, or dense copy.

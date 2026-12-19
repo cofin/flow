@@ -1,0 +1,49 @@
+{
+  "globs": [
+    "skills/**/*.md",
+    "agents/*.md",
+    "rules/*.md",
+    ".agents/rules/*.md",
+    "templates/**/*.md",
+    "CONTRIBUTING.md",
+    "README.md"
+  ],
+  "ignores": [
+    "**/node_modules/**",
+    "**/dist/**",
+    "**/.venv/**"
+  ],
+  "config": {
+    "MD001": false,
+    "MD013": false,
+    "MD025": false,
+    "MD038": false,
+    "MD041": false,
+    "MD056": false,
+    "MD060": false,
+    "MD024": {
+      "siblings_only": true
+    },
+    "MD033": {
+      "allowed_elements": [
+        "workflow",
+        "guardrails",
+        "validation",
+        "example",
+        "context",
+        "br",
+        "details",
+        "summary",
+        "sub",
+        "sup",
+        "div",
+        "picture",
+        "source",
+        "img",
+        "p",
+        "strong",
+        "a"
+      ]
+    }
+  }
+}
