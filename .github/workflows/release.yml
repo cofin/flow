@@ -39,6 +39,7 @@ jobs:
           fi
 
   release:
+    environment: release
     name: Create Release
     needs: detect
     if: needs.detect.outputs.publish == 'true'
