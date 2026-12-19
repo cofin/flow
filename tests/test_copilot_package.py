@@ -35,6 +35,7 @@ def test_generated_copilot_package(tmp_path: Path) -> None:
         assert (root / guide.relative_to(REPO_ROOT)).read_bytes() == guide.read_bytes()
     mcp = json.loads((root / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]["studio"]
     assert mcp["type"] == "stdio"
+    assert "FLOW_STUDIO_SIDECAR" not in mcp.get("env", {})
     server = mcp["args"][0].replace("${PLUGIN_ROOT}", str(root))
     proc = subprocess.run(
         [NODE, server],

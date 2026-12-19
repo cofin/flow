@@ -251,7 +251,10 @@ import {{ createMcpSession }} from {json.dumps(mcp_uri)};
 const ws = process.argv[1];
 const uiSession = createMcpSession({{ defaultWorkspace: ws }});
 const cliSession = createMcpSession({{ defaultWorkspace: ws }});
-const uiCaps = {{ extensions: {{ "io.modelcontextprotocol/ui": {{}} }} }};
+const uiCaps = {{ extensions: {{
+  "io.modelcontextprotocol/ui": {{}},
+  "com.google.antigravity/ui": {{entrypoints: ["aux_pane", "global"]}},
+}} }};
 const uiInit = await uiSession.handle({{
   jsonrpc: "2.0", id: 1, method: "initialize", params: {{ capabilities: uiCaps }},
 }});
@@ -282,9 +285,10 @@ process.stdout.write(JSON.stringify({{
   statusIsError: Boolean(statusRes.result?.isError),
 }}) + "\\n");
 """
+    server = json.loads((REPO_ROOT / "mcp_config.json").read_text(encoding="utf-8"))["mcpServers"]["studio"]
     run_res = subprocess.run(
         [NODE_BIN, "--input-type=module", "-e", probe_js, str(ws)],
-        env={**os.environ, "FLOW_WORKSPACES_CONFIG": str(tmp_path / "ws.json")},
+        env={**os.environ, **server["env"], "FLOW_WORKSPACES_CONFIG": str(tmp_path / "ws.json")},
         capture_output=True,
         text=True,
         check=True,

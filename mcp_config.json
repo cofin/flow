@@ -2,6 +2,7 @@
   "mcpServers": {
     "studio": {
       "command": "node",
+      "env": { "FLOW_STUDIO_SIDECAR": "1" },
       "args": ["${PLUGIN_ROOT}/sidecars/studio/mcp-server.mjs"]
     }
   }
