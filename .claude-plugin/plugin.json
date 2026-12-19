@@ -1,7 +1,7 @@
 {
   "name": "flow",
   "description": "Unified toolkit for Spec-Driven Development with OKF v0.3 knowledge bundles, TDD execution, and independent focused review.",
-  "version": "0.41.0",
+  "version": "0.41.1",
   "author": {
     "name": "cofin"
   },

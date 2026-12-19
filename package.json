@@ -1,6 +1,6 @@
 {
   "name": "flow",
-  "version": "0.41.0",
+  "version": "0.41.1",
   "description": "Spec-driven development for AI coding agents. Edit Markdown specs in Flow Studio and run independent tasks in parallel.",
   "type": "module",
   "main": ".opencode/plugins/flow.js",

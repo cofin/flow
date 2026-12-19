@@ -470,7 +470,10 @@ export async function handleMcpRequest(
       const supportsUi = Boolean(uiExt || agyExt);
       if (session) {
         session.clientSupportsUi = supportsUi;
-        session.studioViews = ["aux_pane", "global"].filter(type => uiExt && agyExt?.entrypoints?.includes(type));
+        // The packaged sidecar already registers both views in Antigravity.
+        session.studioViews = uiExt && activeService.env?.FLOW_STUDIO_SIDECAR !== "1"
+          ? ["aux_pane", "global"].filter(type => agyExt?.entrypoints?.includes(type))
+          : [];
       }
       return {
         jsonrpc: "2.0",

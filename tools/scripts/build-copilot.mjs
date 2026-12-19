@@ -20,6 +20,8 @@ mkdirSync(path.join(out, client, "hooks"), { recursive: true });
 const { name, description, author, version, homepage, repository, license } = JSON.parse(source("plugin.json"));
 writeJson("plugin.json", { $schema: `${schema}/plugin.schema.json`, name, version, description, author, homepage, repository, license });
 const { mcpServers } = JSON.parse(source("mcp_config.json"));
+// Copilot ships without the native Antigravity sidecar.
+delete mcpServers.studio.env.FLOW_STUDIO_SIDECAR;
 for (const server of Object.values(mcpServers)) server.type = "stdio";
 writeJson("mcp.json", { $schema: `${schema}/mcp.schema.json`, mcpServers });
 
