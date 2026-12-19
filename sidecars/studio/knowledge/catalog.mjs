@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import { resolveCatalogWorkerCommand } from "../bridges/python.mjs";
 import { parseFrontmatter, extractTruthBlock, scanWikilinks, wrapUntrustedSnippet } from "../core/frontmatter.mjs";
-import { asOkfList, asOkfTags, evaluateTrust, findWorkspaceBundleRoot, resolveOkfPath, resolveRepoUri } from "./okf-v03.mjs";
+import { isOkfConcept, asOkfList, asOkfTags, evaluateTrust, findWorkspaceBundleRoot, resolveOkfPath, resolveRepoUri } from "./okf-v03.mjs";
 import {
   deriveWorkspaceId,
   StudioStateStore,
@@ -104,7 +104,7 @@ export class NodeBm25FallbackCatalog {
         if (relToBundle === "index.md" || relToBundle === "log.md" || relToBundle.includes("/feedback/")) continue;
         const raw = fs.readFileSync(mdFile, "utf8");
         const { frontmatter, body } = parseFrontmatter(raw);
-        if (path.basename(mdFile, ".md") === "index" && !frontmatter.type) continue;
+        if (!isOkfConcept(mdFile, frontmatter)) continue;
 
         const conceptId = relToBundle.replace(/\.md$/i, "");
         const entryId = `${workspaceId}:${conceptId}`;
@@ -116,7 +116,7 @@ export class NodeBm25FallbackCatalog {
         const state = frontmatter.state ? String(frontmatter.state) : null;
         const truthBlock = extractTruthBlock(body);
         const trustTier = trustEval.trust_tier;
-        const conceptType = String(frontmatter.type || inferConceptType(relToBundle));
+        const conceptType = frontmatter.type;
         const tags = asOkfTags(frontmatter.tags);
 
         const fieldTerms = [
@@ -526,14 +526,6 @@ export class CatalogBridge {
     if (method === "status") return this.fallback.status();
     return { ok: true };
   }
-}
-
-function inferConceptType(relToBundle) {
-  if (relToBundle.startsWith("specs/")) return "Spec";
-  if (relToBundle.includes("decisions/")) return "Decision";
-  if (relToBundle.includes("patterns/")) return "Pattern";
-  if (relToBundle.startsWith("research/")) return "Research";
-  return "Concept";
 }
 
 function extractSources(entryId, wsRoot, bundleRoot, mdFile, fm) {

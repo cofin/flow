@@ -1,13 +1,13 @@
-# Flow Revert (`/flow:revert`)
+# Flow Revert (`/flow revert`)
 
 Revert a task, chapter, phase, or flow with `git revert` and sync `.agents/bundles/specs/<flow_id>/` task frontmatter, chapter specs, `chapters/index.md`, and root `spec.md` in present tense.
 
 ## Usage
 
-- `/flow:revert task <flow_id> <task_id>` — Revert one completed task's commit.
-- `/flow:revert chapter <flow_id> <chapter_id>` — Revert all completed task and sync/closeout commits in a chapter (`specs/<flow_id>/chapters/<chapter_id>/`).
-- `/flow:revert phase <flow_id> <phase_number>` — Revert all completed task commits in a phase.
-- `/flow:revert flow <flow_id>` — Revert all completed chapter and task commits in a flow.
+- `/flow revert task <flow_id> <task_id>` — Revert one completed task's commit.
+- `/flow revert chapter <flow_id> <chapter_id>` — Revert all completed task and sync/closeout commits in a chapter (`specs/<flow_id>/chapters/<chapter_id>/`).
+- `/flow revert phase <flow_id> <phase_number>` — Revert all completed task commits in a phase.
+- `/flow revert flow <flow_id>` — Revert all completed chapter and task commits in a flow.
 
 ## Workflow
 

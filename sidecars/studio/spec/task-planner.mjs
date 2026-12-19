@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { isClosedState, readTextSafe, resolveConfinedPath } from "../core/fs-io.mjs";
-import { SpecEngine, resolveTaskDependency } from "./spec-engine.mjs";
+import { SpecEngine, executionGraph, ownershipPaths, reviewedChapter, resolveTaskDependency } from "./spec-engine.mjs";
 
 export const DEFAULT_MAX_TASK_LOC = 250;
 export const DEFAULT_MAX_TASK_FILES = 3;
@@ -203,10 +203,7 @@ export class TaskPlanner {
    * @returns {string}
    */
   static #cleanPath(raw) {
-    return String(raw || "")
-      .split("::")[0]
-      .trim()
-      .replace(/^\.\//, "");
+    return ownershipPaths({ files: [raw] })[0] || "";
   }
 
   /**
@@ -227,7 +224,7 @@ export class TaskPlanner {
   plan({
     flowId,
     chapterId = null,
-    allReadyChapters = false,
+    allReadyChapters = !chapterId,
     includeBriefs = false,
     excludeTaskIds = [],
     excludePaths = [],
@@ -240,14 +237,14 @@ export class TaskPlanner {
     const effectiveWorkers = workers
       ? Math.max(1, Math.min(MAX_WORKERS_CAP, Number(workers) || this.workers))
       : this.workers;
-    const { spec } = this.engine.status(flowId);
+    const spec = this.engine.readSpec(flowId);
     const allTasks = spec.has_chapters ? spec.chapters.flatMap((c) => c.tasks) : spec.tasks;
-    const closedChapters = new Set(spec.chapters.filter((c) => isClosedState(c.state)).map((c) => c.chapter_id));
+    const closedChapters = new Set(spec.chapters.filter(reviewedChapter).map((c) => c.chapter_id));
 
     let scopeChapters = [];
     let scopeTasks = spec.tasks;
     if (spec.has_chapters) {
-      if (chapterId && !allReadyChapters) {
+      if (chapterId) {
         const target = spec.chapters.find((c) => c.chapter_id === chapterId) || null;
         scopeChapters = target ? [target] : [];
         scopeTasks = target?.tasks || [];
@@ -270,36 +267,32 @@ export class TaskPlanner {
 
     const excludedIds = new Set((excludeTaskIds || []).map((id) => String(id || "").trim()).filter(Boolean));
     const excludedPaths = new Set((excludePaths || []).map((p) => TaskPlanner.#cleanPath(p)).filter(Boolean));
-    for (const t of scopeTasks) {
-      if (t.state === "in_progress" && t.claimed_by) {
-        for (const p of [...(t.files || []), ...(t.tests || []), ...(t.lock_scopes || [])]) {
-          const clean = TaskPlanner.#cleanPath(p);
-          if (clean) excludedPaths.add(clean);
-        }
-      }
-    }
-
-    const readyTasks = scopeTasks.filter(
-      (t) =>
-        !isClosedState(t.state) &&
-        t.state !== "blocked" &&
-        !(t.state === "in_progress" && t.claimed_by) &&
-        !excludedIds.has(t.id) &&
-        !excludedIds.has(t.short_id) &&
-        !excludedIds.has(t.rel_path) &&
-        t.depends_on.every((d) => {
-          const dep = resolveTaskDependency(t, d, allTasks, spec.flow_id);
-          return dep && isClosedState(dep.state);
-        }),
-    );
+    const graph = executionGraph(spec);
+    const readyTasks = scopeTasks.filter((t) => graph.ready(t)
+      && ![t.id, t.short_id, t.rel_path].some((id) => excludedIds.has(id)));
 
     const atomicGroups = readyTasks.map((task) => this.#toTaskGroup(spec.flow_id, task, allTasks));
 
-    const grouped = this.#groupSameFileTasks(atomicGroups, effectiveMaxLoc);
+    const grouped = this.#groupSameFileTasks(atomicGroups, effectiveMaxLoc, effectiveMaxFiles);
+    // Schedule the least conflicting choices first. Rank equivalent choices by
+    // downstream work so a long chain starts before independent leaf tasks.
+    const counts = new Map();
+    for (const group of grouped) {
+      for (const key of ownershipPaths(group)) counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const priorities = new Map(readyTasks.map((t) => [t.id, t.priority || "P2"]));
+    const keys = new Map(grouped.map((g) => {
+      const paths = ownershipPaths(g);
+      const conflicts = paths.length ? paths.reduce((sum, p) => sum + counts.get(p) - 1, 0) : Infinity;
+      return [g, { conflicts, rank: Math.max(...g.task_ids.map((id) => graph.rank.get(id))) }];
+    }));
+    grouped.sort((a, b) => (effectiveWorkers > 1 ? keys.get(a).conflicts - keys.get(b).conflicts : 0)
+      || b.task_ids.length - a.task_ids.length
+      || keys.get(b).rank - keys.get(a).rank
+      || priorities.get(a.task_id).localeCompare(priorities.get(b.task_id))
+      || a.task_id.localeCompare(b.task_id));
     const steps = this.#planSteps(grouped, excludedPaths, {
       workers: effectiveWorkers,
-      maxTaskLoc: effectiveMaxLoc,
-      maxTaskFiles: effectiveMaxFiles,
     });
 
     if (includeBriefs) {
@@ -322,7 +315,9 @@ export class TaskPlanner {
     const readyNow = steps.length > 0 && !steps[0].waits_for_inflight ? steps[0].tasks : [];
 
     return {
-      ok: true,
+      ok: graph.summary.findings.length === 0,
+      ...graph.summary,
+      utilization: readyNow.length / effectiveWorkers,
       flow_id: spec.flow_id,
       chapter_id: allReadyChapters ? chapterIds[0] || null : chapterId || scopeChapters[0]?.chapter_id || null,
       chapter_ids: chapterIds,
@@ -390,7 +385,7 @@ export class TaskPlanner {
     target.title = `${target.title} + ${src.title}`;
   }
 
-  #groupSameFileTasks(groups, maxTaskLoc = this.maxTaskLoc) {
+  #groupSameFileTasks(groups, maxTaskLoc, maxTaskFiles) {
     const out = [];
     for (const group of groups) {
       const target =
@@ -399,6 +394,7 @@ export class TaskPlanner {
               (cand) =>
                 cand.files.length === 1 &&
                 cand.files[0] === group.files[0] &&
+                new Set([...cand.files, ...cand.tests, ...group.tests]).size <= maxTaskFiles &&
                 (!cand.chapter_id || !group.chapter_id || cand.chapter_id === group.chapter_id) &&
                 cand.task_ids.length + group.task_ids.length <= this.maxTasksPerWorker &&
                 cand.estimated_loc + group.estimated_loc <= maxTaskLoc,
@@ -416,7 +412,7 @@ export class TaskPlanner {
   #planSteps(
     groups,
     excludedPaths = new Set(),
-    { workers = this.workers, maxTaskLoc = this.maxTaskLoc, maxTaskFiles = this.maxTaskFiles } = {},
+    { workers = this.workers } = {},
   ) {
     const steps = [];
     const remaining = groups.map((g) => ({ ...g }));
@@ -433,6 +429,7 @@ export class TaskPlanner {
       while (idx < remaining.length && stepTasks.length < workers) {
         const cand = remaining[idx];
         const owned = [...cand.files, ...cand.tests, ...(cand.lock_scopes || [])];
+        if (!owned.length && (stepTasks.length || activeExcludedPaths.size)) break;
         const conflict = owned.some((p) => usedOwnedPaths.has(p) || activeExcludedPaths.has(p));
         if (conflict) {
           idx += 1;
@@ -441,43 +438,7 @@ export class TaskPlanner {
         for (const p of owned) usedOwnedPaths.add(p);
         stepTasks.push(cand);
         remaining.splice(idx, 1);
-      }
-
-      if (stepTasks.length > 0 && remaining.length > 0) {
-        let remIdx = 0;
-        while (remIdx < remaining.length) {
-          const cand = remaining[remIdx];
-          const owned = [...cand.files, ...cand.tests, ...(cand.lock_scopes || [])];
-          if (owned.some((p) => activeExcludedPaths.has(p))) {
-            remIdx += 1;
-            continue;
-          }
-          const eligibleTargets = stepTasks
-            .filter((target) => {
-              if (cand.chapter_id && target.chapter_id && cand.chapter_id !== target.chapter_id) return false;
-              const mergedFiles = new Set([...target.files, ...cand.files]);
-              const mergedTasks = target.task_ids.length + cand.task_ids.length;
-              if (mergedFiles.size > maxTaskFiles) return false;
-              if (mergedTasks > this.maxTasksPerWorker) return false;
-              if (target.estimated_loc + cand.estimated_loc > maxTaskLoc) return false;
-              return !stepTasks.some(
-                (other) =>
-                  other !== target &&
-                  owned.some(
-                    (p) =>
-                      other.files.includes(p) || other.tests.includes(p) || (other.lock_scopes || []).includes(p),
-                  ),
-              );
-            })
-            .sort((a, b) => a.estimated_loc - b.estimated_loc || a.task_ids.length - b.task_ids.length);
-          if (eligibleTargets.length > 0) {
-            this.#mergeGroupsInto(eligibleTargets[0], cand);
-            for (const p of owned) usedOwnedPaths.add(p);
-            remaining.splice(remIdx, 1);
-          } else {
-            remIdx += 1;
-          }
-        }
+        if (!owned.length) break;
       }
 
       if (stepTasks.length === 0 && remaining.length > 0) {

@@ -52,8 +52,8 @@ def test_self_test_proof_fixtures_pass() -> None:
 
 
 def test_health_rules_reference_matches_catalog_byte_for_byte() -> None:
-    """Shipped skills/debloat/references/health-rules.md matches render_markdown_reference()."""
-    ref_path = REPO_ROOT / "skills" / "debloat" / "references" / "health-rules.md"
+    """Shipped skills/flow/guides/debloat/health-rules.md matches render_markdown_reference()."""
+    ref_path = REPO_ROOT / "skills" / "flow" / "guides" / "debloat" / "health-rules.md"
     assert ref_path.is_file()
     assert ref_path.read_text(encoding="utf-8") == render_markdown_reference()
 

@@ -14,7 +14,7 @@ Flow delegates model selection, task planning, multi-branch sync, and verificati
 
 1. **Plan Separate-File Tasks**: Size tasks around `<= 250` estimated LOC and `<= 3` target files whenever boundaries permit, using `flow tasks plan --briefs --flow <id> --chapter <ch> --json`.
 2. **Pre-Extracted `< 4k`-Token Briefs**: Build `<= 120`-line symbol/file excerpts plus `<= 15`-line upstream change summaries so workers start implementing without broad repository searches.
-3. **Parallel Steps & CLI Sync**: Dispatch up to `4` workers (`workers`, `tasks_per_worker`, `parallel_tasks`) editing separate files in each step (`small_swarm` on Antigravity; isolated subagents or worktrees elsewhere).
+3. **Parallel Steps & CLI Sync**: Dispatch up to the available worker budget (`workers`, `tasks_per_worker`, `parallel_tasks`) editing separate files in each step (`small_swarm` on Antigravity; isolated subagents or worktrees elsewhere).
 4. **Sync Between Steps**: Run `flow sync` (or `flow spec sync`) to update checklists, clean stale claims (`> 15` minutes), and update progress between steps, then run consolidated closeout verification once.
 
 ## Cross-Harness Execution Surfaces

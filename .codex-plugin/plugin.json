@@ -1,6 +1,6 @@
 {
   "name": "flow",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "description": "Unified toolkit for Spec-Driven Development with OKF v0.3 knowledge bundles, TDD execution, and independent focused review.",
   "author": {
     "name": "cofin"
@@ -29,9 +29,12 @@
       "Write"
     ],
     "defaultPrompt": [
-      "Use $flow:flow-setup to set up Flow on this project",
-      "Use $flow:flow-planning to create a PRD for user authentication",
-      "Use $flow:flow-planning to research adding Stripe billing"
-    ]
-  }
+      "Use $flow:flow setup to set up Flow on this project",
+      "Use $flow:flow prd to create a PRD for user authentication",
+      "Use $flow:flow to research adding Stripe billing"
+    ],
+    "composerIcon": "./vscode-extension/icon.png",
+    "logo": "./vscode-extension/icon.png"
+  },
+  "onboardingSkill": "./skills/flow/SKILL.md"
 }

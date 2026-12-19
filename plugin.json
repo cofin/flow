@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "flow",
   "displayName": "Flow",
-  "version": "0.40.0",
+  "version": "0.41.0",
   "author": {
     "name": "cofin",
     "url": "https://github.com/cofin"
@@ -14,7 +14,7 @@
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "Open Flow Studio to inspect active specs, chapters, and knowledge",
-    "Run /flow-setup to scaffold OKF v0.3 bundles for this repository",
+    "Run /flow setup to scaffold OKF v0.3 bundles for this repository",
     "Plan a new feature specification with testable tasks"
   ]
 }

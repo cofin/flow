@@ -89,7 +89,8 @@ def test_vscode_extension_manifest_declares_bundled_entry_and_editor_native_comm
 
     views = contributes["views"]["flowStudio"]
     view_ids = {v["id"] for v in views}
-    assert view_ids == {"flowSpecsTree"}
+    assert view_ids == {"flowSpecsTree", "flowWork", "flowReview"}
+    assert pkg["capabilities"]["untrustedWorkspaces"]["supported"] is False
 
     cmd_ids = {c["command"] for c in contributes["commands"]}
     assert {
@@ -151,6 +152,7 @@ let webviewMessageListener = null;
 let capturedPanel = null;
 const postedWebviewMessages = [];
 const createdThreads = [];
+const issues = [];
 const statusBarItems = [];
 let commentControllerRef = null;
 
@@ -277,7 +279,16 @@ const vscodeMock = {
     showTextDocument: async () => {},
     createTerminal: () => ({ show() {}, sendText() {} }),
   },
+  DiagnosticSeverity: { Error: 0, Warning: 1 },
+  Diagnostic: class Diagnostic {
+    constructor(range, message, severity) { Object.assign(this, {range, message, severity}); }
+  },
   languages: {
+    createDiagnosticCollection: () => ({
+      clear: () => { issues.length = 0; },
+      set: (uri, items) => issues.push(...items.map(item => ({file: uri.fsPath, code: item.code}))),
+      dispose() {},
+    }),
     registerCodeLensProvider: (_sel, provider) => {
       codeLensProviders.push(provider);
       return { dispose() {} };
@@ -322,6 +333,7 @@ await registeredCommands.get("flow.replySpecComment")({ thread: openThread, text
 const lensesWithNotes = await codeLensProviders[0].provideCodeLenses(specDocMock);
 await registeredCommands.get("flow.reviseSpec")({ flowId: "studio-ui", workspacePath: wsPath });
 
+const reviewRows = await treeProviders.get("flowReview").getChildren();
 const latestOpenThread = [...createdThreads].reverse().find((t) => !t.disposed && t.flowMeta?.commentId);
 await registeredCommands.get("flow.resolveSpecComment")(latestOpenThread);
 const resolvedThread = [...createdThreads].reverse().find((t) => !t.disposed && t.flowMeta?.commentId);
@@ -329,6 +341,9 @@ const resolvedThread = [...createdThreads].reverse().find((t) => !t.disposed && 
 const specsTree = treeProviders.get("flowSpecsTree");
 const rootSpecs = await specsTree.getChildren();
 const childChapters = await specsTree.getChildren(rootSpecs[0]);
+const activeRows = await treeProviders.get("flowWork").getChildren();
+await registeredCommands.get("flow.dispatchTask")(activeRows[0]);
+await registeredCommands.get("flow.validatePlan")();
 
 await registeredCommands.get("flow.openStudio")({
   flowId: "studio-ui",
@@ -337,6 +352,15 @@ await registeredCommands.get("flow.openStudio")({
 const queuedBeforeReady = postedWebviewMessages.length;
 await webviewMessageListener({ type: "ready" });
 const navAfterReady = postedWebviewMessages.find((m) => m.type === "navigateTo");
+const save = { type: "apiRequest", routePath: "/api/spec-save", payload: {
+  workspacePath: wsPath, relPath: activeRows[0].relPath, raw: "edit", baseRaw: "base",
+}};
+vscodeMock.workspace.isTrusted = false;
+await webviewMessageListener({...save, id: 21});
+vscodeMock.workspace.isTrusted = true;
+specDocMock.isDirty = true;
+await webviewMessageListener({...save, id: 22});
+specDocMock.isDirty = false;
 
 await webviewMessageListener({
   type: "apiRequest",
@@ -359,6 +383,10 @@ process.stdout.write(JSON.stringify({
   statusBarText: statusBarItems[0]?.text || "",
   specLabels: rootSpecs.map((item) => item.label),
   chapterLabels: childChapters.map((item) => item.label),
+  issues,
+  taskId: activeRows[0].flowTask.id,
+  workCommand: activeRows[0].command.command,
+  reviewLabels: reviewRows.map(r => r.label),
   webviewHtml: capturedPanel ? capturedPanel.webview.html : "",
   queuedBeforeReady,
   navAfterReady,
@@ -380,6 +408,19 @@ process.stdout.write(JSON.stringify({
     assert out["statusBarTextAtActivation"] == ""
     assert out["refreshesAfterBurst"] == 1
     assert not (tmp_path / "cfg" / "studio-cache.sqlite").exists()
+    assert any(
+        issue["file"].endswith("t01-catalog.md") and issue["code"] == "VERIFICATION_MISSING" for issue in out["issues"]
+    )
+    assert out["taskId"] == "studio-ui:ch01:t01"
+    assert out["workCommand"] == "flow.openStudio"
+    assert out["reviewLabels"] == ["Clarify retry backoff."]
+    errors = {m.get("id"): m.get("error") for m in out["postedWebviewMessages"]}
+    assert "Trust this workspace" in errors[21]
+    assert "unsaved Markdown" in errors[22]
+    assert any(
+        cmd["id"] == "workbench.action.chat.open" and out["taskId"] in cmd["args"][0]["query"]
+        for cmd in out["executedHostCommands"]
+    )
     assert out["rangeCount"] == 1
     assert out["openThreadCount"] == 2
     assert out["resolvedContextValue"] == "flowReviewResolved"
@@ -397,7 +438,7 @@ process.stdout.write(JSON.stringify({
     assert api_resp["result"]["specs"][0]["flowId"] == "studio-ui"
     assert any(
         cmd["id"] == "workbench.action.chat.open"
-        and "/flow:flow-planning" in cmd["args"][0]["query"]
+        and "/flow:flow " in cmd["args"][0]["query"]
         and "studio-ui" in cmd["args"][0]["query"]
         for cmd in out["executedHostCommands"]
     )
@@ -748,7 +789,8 @@ Promise.resolve(ext.activate(ctx)).then(() => new Promise((r) => setTimeout(r, 3
         check=True,
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert out == {"commands": 14, "spawns": 0}
+    manifest = json.loads((EXT_DIR / "package.json").read_text(encoding="utf-8"))
+    assert out == {"commands": len(manifest["contributes"]["commands"]), "spawns": 0}
 
 
 @pytest.mark.skipif(NODE_BIN is None, reason="node is required")

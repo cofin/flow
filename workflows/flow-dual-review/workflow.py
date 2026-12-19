@@ -15,6 +15,8 @@ from flow_common import (
     QUOTA_MARKERS,
     SIMPLIFY_SCHEMA,
     acquire_runtime_lease,
+    worker_budget,
+    quota_guard,
     git_porcelain,
     release_runtime_lease,
     resolve_dynamic_route,
@@ -55,10 +57,11 @@ goal = str(args.get("goal", "")).strip()
 harness = str(args.get("harness") or os.environ.get("FLOW_HARNESS") or "agy")
 author_vendor = str(args.get("author_vendor") or "")
 timeout_seconds = int(args.get("timeout_seconds", 600))
-workers = max(1, min(12, int(args.get("workers") or 4)))
 plugin_root = resolve_plugin_root(args.get("plugin_root"), marker="agents/code-reviewer.md")
 
 route = resolve_dynamic_route(plugin_root, "spec_review", harness=harness, author_vendor=author_vendor or None)
+workers = worker_budget(args, route)
+agent = quota_guard(agent, args)
 preferred_review_model = str(args.get("reviewer_model") or os.environ.get("FLOW_REVIEWER_MODEL") or route["runtime_target"])
 fallback_model = str(args.get("fallback_model") or os.environ.get("FLOW_FALLBACK_MODEL") or "flash")
 code_reviewer_agent = str(args.get("code_reviewer_agent") or os.environ.get("FLOW_REVIEWER_AGENT") or "self")
@@ -128,7 +131,7 @@ async def _run_seat_with_fallback(
     chosen_model: str,
     schema: dict | None = None,
 ) -> tuple[dict, str]:
-    """Execute one read-only review seat with automatic quota fallback."""
+    """Execute one read-only review seat with explicitly authorized quota fallback."""
     active_schema = schema if schema is not None else REVIEW_SCHEMA
     active_model = fallback_model if (quota_state["degraded"] and chosen_model != fallback_model) else chosen_model
     active_agent = "self" if quota_state["degraded"] else agent_type
@@ -148,7 +151,7 @@ async def _run_seat_with_fallback(
         return out, active_model
     except Exception as exc:
         msg = str(exc).lower()
-        if active_model != fallback_model and any(m in msg for m in QUOTA_MARKERS):
+        if active_model != fallback_model and args.get("allow_model_fallback") is True and any(m in msg for m in QUOTA_MARKERS):
             quota_state["degraded"] = True
             log(f"Quota hit on {active_model} for {role}; retrying on '{fallback_model}'")
             out = await with_budget(

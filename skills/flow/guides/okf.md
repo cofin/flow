@@ -1,8 +1,3 @@
----
-name: okf
-description: "Use when creating, editing, validating, or structuring Open Knowledge Format (OKF v0.3) bundle files (.agents/bundles/), YAML frontmatter, Attested Computations, provenance footnotes, or catalog bundle trees. Don't use for drafting user READMEs or PR bodies (use flow-docs) or managing plugin manifests (use multi-harness-plugins)."
----
-
 # Open Knowledge Format (OKF v0.3)
 
 Author, validate, scan, migrate, and synchronize Open Knowledge Format (`OKF v0.3`) knowledge bundles (`.agents/bundles/`) compatible with local agent workflows and Google Cloud Knowledge Catalog (`okf-bundle` EntryType + `okf` AspectType).
@@ -162,6 +157,6 @@ Produce valid OKF v0.3 Markdown documents, `index.md` catalogs, and `log.md` aud
 
 ## References
 
-- [OKF v0.3 Specification Reference](references/spec.md)
-- [Frontmatter and Tagging Guide](references/frontmatter-and-tagging.md)
-- [Flow State Contract](../flow/references/state.md)
+- [OKF v0.3 Specification Reference](okf/spec.md)
+- [Frontmatter and Tagging Guide](okf/frontmatter-and-tagging.md)
+- [Flow State Contract](../references/state.md)

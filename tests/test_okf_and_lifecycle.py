@@ -767,7 +767,7 @@ def test_state_contract_and_lifecycle_references_stay_lean() -> None:
 
 def test_flow_docs_reference_inventory() -> None:
     """Verify flow-docs maintains its three tool-agnostic reference chapters."""
-    docs_refs_dir = REPO_ROOT / "skills" / "flow-docs" / "references"
+    docs_refs_dir = REPO_ROOT / "skills" / "flow" / "guides" / "flow-docs"
     found_docs_refs = {p.name for p in docs_refs_dir.glob("*.md")}
     assert found_docs_refs == {
         "agent-context.md",
@@ -781,7 +781,7 @@ def test_flow_docs_remains_tool_agnostic(forbidden_lockin: str) -> None:
     """Verify skills/flow-docs contains no documentation-generator lock-in terms."""
     offenders = [
         doc_file.relative_to(REPO_ROOT).as_posix()
-        for doc_file in (REPO_ROOT / "skills" / "flow-docs").rglob("*.md")
+        for doc_file in (REPO_ROOT / "skills" / "flow" / "guides" / "flow-docs").rglob("*.md")
         if forbidden_lockin in doc_file.read_text(encoding="utf-8").lower()
     ]
     assert offenders == []
@@ -1130,6 +1130,7 @@ def test_flow_spec_planning_workflow_quota_fallback_and_disk_idle_recovery(tmp_p
             "bundle_root": str(bundle_dir),
             "plugin_root": str(REPO_ROOT),
             "disk_idle_grace_seconds": 1,
+            "allow_model_fallback": True,
             "planner_timeout_seconds": 30,
             "review": "single",
         },
@@ -1767,6 +1768,7 @@ def test_flow_dual_review_and_spec_planning_crash_isolation_and_quota_fallback(
             "review_mode": "dual",
             "reviewer_model": "pro",
             "fallback_model": "flash",
+            "allow_model_fallback": True,
             "max_concurrency": 2,
             "plugin_root": str(REPO_ROOT),
         },

@@ -351,14 +351,26 @@ def test_subcommand_help_describes_flags_and_writes(tmp_path: Path) -> None:
     assert _flow_raw(tmp_path, "--help").startswith("flow — ")
 
 
-def test_router_lifecycle_skills_allow_model_invocation() -> None:
-    router = (REPO_ROOT / "skills" / "flow" / "SKILL.md").read_text(encoding="utf-8")
-    targets = sorted(set(re.findall(r"\]\(\.\./(flow-[a-z-]+)/SKILL\.md\)", router)))
-    assert targets
-    for name in targets:
-        text = (REPO_ROOT / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
-        frontmatter = text.split("---", 2)[1]
-        assert "disable-model-invocation" not in frontmatter, name
+def test_router_discloses_all_internal_guides_on_demand() -> None:
+    root = REPO_ROOT / "skills" / "flow"
+    router = (root / "SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation" not in router.split("---", 2)[1]
+    guides = {p.stem for p in (root / "guides").glob("*.md")}
+    assert guides == {
+        "flow-setup",
+        "flow-planning",
+        "flow-execution",
+        "flow-dispatch",
+        "flow-learn",
+        "flow-docs",
+        "flow-completion",
+        "debloat",
+        "okf",
+        "multi-harness-plugins",
+    }
+    for name in guides:
+        assert f"(guides/{name}.md)" in router
+        assert "```" in (root / "guides" / f"{name}.md").read_text(encoding="utf-8")
 
 
 def test_checklist_trailing_sha_is_read_and_setext_headings_survive_apply(tmp_path: Path) -> None:

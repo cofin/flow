@@ -120,6 +120,7 @@ const API_ROUTES = [
   "/api/spec-dag",
   "/api/spec-review",
   "/api/review-comments",
+  "/api/spec-save",
   "/api/create-spec",
   "/api/import-plan",
   "/api/sync",

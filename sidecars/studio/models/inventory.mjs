@@ -75,7 +75,7 @@ export function normalizeQuotaFraction(raw) {
   const num = Number(cleaned);
   if (!Number.isFinite(num)) return null;
   const clamped = Math.max(0, Math.min(100, num));
-  return clamped > 1 ? clamped / 100 : clamped;
+  return clamped > 1 || String(raw).trim().endsWith("%") ? clamped / 100 : clamped;
 }
 
 /**

@@ -342,7 +342,7 @@ function bundleSummary(workspaceDir) {
   const effectiveRoot = wt.effectiveAgentsRoot;
   const agentsDir = path.join(effectiveRoot, ".agents");
   if (!fs.existsSync(agentsDir)) {
-    return "Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow-setup skill to initialize).";
+    return "Flow plugin loaded (no .agents/ bundle in this workspace; invoke the flow skill to initialize).";
   }
 
   const bundleRel = wt.bundleRel || ".agents/bundles";
@@ -421,10 +421,9 @@ function bundleSummary(workspaceDir) {
           if (planningQuality === "degraded") degradedPlans.push(flowId);
           try {
             if (TaskPlanner) {
-              const planned = new TaskPlanner(effectiveRoot).plan({ flowId, chapterId: hasCh ? currentChapter : null });
-              if (planned.steps?.length > 0) {
-                const s0 = planned.steps[0];
-                nextStepHints.push(`${flowId} step-1: ${s0.tasks.map((t) => t.task_id).join(",")}`);
+              const planned = new TaskPlanner(effectiveRoot).plan({ flowId, allReadyChapters: true });
+              if (planned.ready_tasks?.length) {
+                nextStepHints.push(`${flowId} step-1: ${planned.ready_tasks.map((t) => t.task_id).join(",")}`);
               }
             }
           } catch {
@@ -568,7 +567,9 @@ const flowPlugin = {
 
     await ctx.session.hook("context", (event) => {
       if (!isActive()) return;
-      event.system.push({ type: "text", text: readBundleSummary(workspaceDir, notices) });
+      const directory = event.session?.directory ?? event.location?.directory ?? event.directory;
+      const root = typeof directory === "string" && path.isAbsolute(directory) ? directory : workspaceDir;
+      event.system.push({ type: "text", text: readBundleSummary(root, notices) });
     });
   },
 };

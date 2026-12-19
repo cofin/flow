@@ -1,4 +1,4 @@
-# Flow Validate (`/flow:validate`)
+# Flow Validate (`/flow validate`)
 
 Validate `.agents/bundles/`, `.agents/skills/`, `.agents/agents/`, and single-chapter or multi-chapter specs against `OKF v0.3`, present-tense hygiene, and the Flow state contract ([`state.md`](state.md)).
 
@@ -49,4 +49,4 @@ Validate `.agents/bundles/`, `.agents/skills/`, `.agents/agents/`, and single-ch
 
 - Verify that `[x] [<sha>]` task commits and `last_reviewed_commit` stamps satisfy `workflow_preferences.sha_tracking` (`strict` by default, with `git patch-id --stable` and rewritten-`HEAD` tolerance; `advisory` or `off` for squash-merge repos).
 - Verify that every `completed` task commit touches at least one non-ignored declared path in `files:` or `tests:` (excluding paths matched by `git check-ignore`, such as `.agents/` under `local-only` stealth mode).
-- When validation finds repairable drift (missing `index.md` links, out-of-sync checklist markers, frontmatter on subdirectory `index.md`, or unmigrated legacy directories), offer an interactive prompt to auto-fix via `/flow:learn sync` or `/flow:cleanup`.
+- When validation finds repairable drift (missing `index.md` links, out-of-sync checklist markers, frontmatter on subdirectory `index.md`, or unmigrated legacy directories), offer an interactive prompt to auto-fix via `/flow learn sync` or `/flow cleanup`.

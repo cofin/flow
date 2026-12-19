@@ -2,6 +2,12 @@
 
 Flow Studio is a companion UI and editor integration for specs, chapter progress, line-anchored review comments, bundle notes, and cross-harness runs. It needs no Python, DuckDB, or database by default.
 
+## Working with a spec
+
+Studio opens the active document. Use Edit beside a heading for a section, Source for Markdown and Changes to compare a draft with disk. Saving returns the plan to draft. Review the saved revision before resuming execution. The Graph view shows dependencies and the critical path. Open Actions to find operations and preview the message to your agent.
+
+Antigravity Apps advertising MCP UI entrypoints offer Flow Studio in the side panel and full page. The inline status card works separately. Sandboxed MCP views recover drafts from the Flow configuration directory under `drafts/`. Other views use session storage where available. Remote and historical documents remain read-only.
+
 ## Where Specs Come From
 
 - **Working tree**: `<bundle-root>/specs/` is read straight from disk on every view.
@@ -15,14 +21,14 @@ Flow Studio is a companion UI and editor integration for specs, chapter progress
 2. **MCP Tools (`mcp_config.json` + `mcp-server.mjs`)**: Agent tools (`flow_status`, `flow_preflight`, `flow_tasks`, `flow_sync`, `flow_spec_branches`, `flow_spec_feedback`, `flow_spec_pr`, `flow_plan_strong`, `flow_verify_strong`) plus the inline `flow_status` card (`ui://flow/status-card.html`). Plain JSON on clients without MCP Apps. `flow_okf` `bundle_dir` and Studio `/api/okf-*` paths must resolve, symlinks included, inside the workspace or one of its linked worktrees.
 3. **Standalone Loopback Server (`npx --yes --package github:cofin/flow flow-studio` / `make studio`)**: Binds `127.0.0.1` (`--port 0` or `$FLOW_STUDIO_PORT`) with Server-Sent Events (`/api/events`) for Claude Code, Codex CLI, OpenCode V2, or a browser tab. Requests must name the loopback host; `POST /api/*` and `POST /a2a` also need `Content-Type: application/json`, a same-origin or absent `Origin`, and the per-launch `X-Flow-Studio-Token` (carried by the dashboard page; set `FLOW_STUDIO_TOKEN` to choose it).
 4. **VS Code & Cursor Extension (`vscode-extension/`)**:
-   - **Inline Spec Review (`CommentController`)**: Add, reply to, resolve, and reopen review threads in the gutter of `.agents/bundles/specs/**/*.md` and bundle notes, stored in `<git-common-dir>/spec-feedback/` and sent to `/flow:revise`.
-   - **Status Bar, Specs & Tasks Tree, CodeLenses**: Active spec progress and open notes, a Specs & Tasks tree, and `spec.md` CodeLenses (`Implement`, `Review`, `Sync`, `Revise`, `Open in Flow Studio`). Activation only registers views and commands; spec files refresh on a debounced watcher. The Studio webview and its backing service start the first time you open them.
+   - **Inline Spec Review (`CommentController`)**: Add, reply to, resolve, and reopen review threads in the gutter of `.agents/bundles/specs/**/*.md` and bundle notes, stored in `<git-common-dir>/spec-feedback/` and sent to `/flow revise`.
+   - **Status Bar, Specs & Tasks Tree, CodeLenses**: Active spec progress and open notes, Active Work, Specifications and Review trees, and `spec.md` CodeLenses (`Implement`, `Review`, `Sync`, `Revise`, `Open in Flow Studio`). Activation only registers views and commands; spec files refresh on a debounced watcher. The Studio webview and its backing service start the first time you open them.
    - **Installation**: `npx --yes --package github:cofin/flow flow-studio-vscode [--target vscode|cursor|windsurf|positron]` (or `make install-vscode` from a checkout) installs the `.vsix` with each editor CLI on `PATH` (`code --install-extension`). Run it from a Remote-SSH / WSL terminal to install on the remote host. `SessionStart` updates existing installs in the background.
 
 ## Spec Review & Authoring Loop
 
-- **Create Spec / PRD (`+ New Spec`)**: Scaffolds `.agents/bundles/specs/<flow_id>/spec.md` (and optional `chapters/` directory) on disk and dispatches `/flow:spec` or `/flow:prd` to plan the full spec.
-- **Line-Anchored Review Comments & Multi-Branch Sync**: Attach review notes in VS Code gutters or Flow Studio's `Reader` / `Source` views. Notes store under `<git-common-dir>/spec-feedback/<flow_id>/<author_slug>.json` (with `<spec_dir>/feedback/` fallback outside Git), merge across sibling stores, sync with spec PRs (`flow spec pr`), and dispatch `/flow:revise`.
+- **Create Spec / PRD (`+ New Spec`)**: Scaffolds `.agents/bundles/specs/<flow_id>/spec.md` (and optional `chapters/` directory) on disk and dispatches `/flow spec` or `/flow prd` to plan the full spec.
+- **Line-Anchored Review Comments & Multi-Branch Sync**: Attach review notes in VS Code gutters or Flow Studio's `Reader` / `Source` views. Notes store under `<git-common-dir>/spec-feedback/<flow_id>/<author_slug>.json` (with `<spec_dir>/feedback/` fallback outside Git), merge across sibling stores, sync with spec PRs (`flow spec pr`), and dispatch `/flow revise`.
 
 ## Instant Bundle Search & Optional DuckDB Catalog (`flow-catalog`)
 

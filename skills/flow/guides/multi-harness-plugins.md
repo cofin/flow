@@ -1,8 +1,3 @@
----
-name: multi-harness-plugins
-description: "Use when creating, structuring, or validating multi-harness plugins or project-local .agents/ skills, subagents, hooks, rules, and MCP configs across Antigravity, Claude Code, Codex CLI, Cursor, OpenCode, and VS Code. Don't use for application feature code or OKF knowledge bundle authoring (use okf)."
----
-
 # Multi-Harness Plugins & Project-Local `.agents/` Architecture
 
 Build and maintain skills, subagents, hooks, rules, and MCP configs across **Google Antigravity**, **Claude Code**, **Codex CLI**, **Cursor**, **OpenCode V2**, and **VS Code / Copilot**. Applies to both project-local `.agents/` folders and extension-wide plugins.
@@ -22,7 +17,7 @@ How each harness discovers project-local instructions, skills, subagents, hooks,
 ## Workflow
 
 1. **Choose the Target Scope**:
-   - **Project-Local (`.agents/` inside a repository)**: Used by `/flow:setup`, `/flow:learn`, and repository maintainers to store `.agents/bundles/` knowledge, `.agents/skills/<domain>/` skills, `.agents/agents/<name>.md` subagents, `.codex/agents/<name>.toml` agents, and MCP configs.
+   - **Project-Local (`.agents/` inside a repository)**: Used by `/flow setup`, `/flow learn`, and repository maintainers to store `.agents/bundles/` knowledge, `.agents/skills/<domain>/` skills, `.agents/agents/<name>.md` subagents, `.codex/agents/<name>.toml` agents, and MCP configs.
    - **Extension-Wide Plugin (Plugin Repository Root)**: Used when packaging reusable skills, subagents, hooks, rules, and MCP servers as an installable plugin across all six harnesses.
 2. **Author Progressive-Disclosure Skills**:
    - Keep every `SKILL.md` concise (`<= 200` lines and strictly `< 24,000` bytes so Google Antigravity never truncates the bottom of the file).
@@ -36,7 +31,7 @@ How each harness discovers project-local instructions, skills, subagents, hooks,
    - Do not require `python3`, `node`, or `jq` in `SessionStart` shell hooks (`agy` and `codex` ship as static native binaries).
    - Pair pure POSIX `sh` + `awk` (`hooks/<name>.sh`) with native PowerShell (`hooks/<name>.ps1`, `pwsh` / Windows PowerShell 5.1+) and `"commandWindows"` for Windows hosts, plus `.opencode/plugins/<name>.js` in native `node:fs` / `node:path`.
 5. **Validate Structural Parity**:
-   - Run `/flow:validate` to verify `SKILL.md` byte budgets, subagent frontmatter and H1 headings, hook schemas, and relative links.
+   - Run `/flow validate` to verify `SKILL.md` byte budgets, subagent frontmatter and H1 headings, hook schemas, and relative links.
 
 ## Guardrails
 
@@ -47,9 +42,9 @@ How each harness discovers project-local instructions, skills, subagents, hooks,
 
 ## References
 
-- [Skills, Subagents, Local `.agents/`, & MCP Limits](references/skills-subagents-and-mcp-limits.md) — How each harness loads `.agents/` folders, local MCP configs (`.agents/mcp_config.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `opencode.json`), H1 subagent sections, and Antigravity's Python `run_workflow` API.
-- [Hooks & Runtime Portability](references/hooks-and-runtime-portability.md) — Project-local and plugin hook schemas (flat Antigravity lifecycle hooks vs. nested Claude/Codex matchers), stdout JSON keys, Cursor deduplication, and OpenCode V2 `setup(ctx)`.
-- [Manifests & Single-Root Packaging](references/manifests-and-packaging.md) — Root layout and manifest schemas for `plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`, `.agents/plugins/marketplace.json`, `package.json`, and OpenCode V2.
+- [Skills, Subagents, Local `.agents/`, & MCP Limits](multi-harness-plugins/skills-subagents-and-mcp-limits.md) — How each harness loads `.agents/` folders, local MCP configs (`.agents/mcp_config.json`, `.mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `opencode.json`), H1 subagent sections, and Antigravity's Python `run_workflow` API.
+- [Hooks & Runtime Portability](multi-harness-plugins/hooks-and-runtime-portability.md) — Project-local and plugin hook schemas (flat Antigravity lifecycle hooks vs. nested Claude/Codex matchers), stdout JSON keys, Cursor deduplication, and OpenCode V2 `setup(ctx)`.
+- [Manifests & Single-Root Packaging](multi-harness-plugins/manifests-and-packaging.md) — Root layout and manifest schemas for `plugin.json`, `.claude-plugin/`, `.codex-plugin/`, `.cursor-plugin/`, `.agents/plugins/marketplace.json`, `package.json`, and OpenCode V2.
 
 ## Validation
 
@@ -59,7 +54,7 @@ How each harness discovers project-local instructions, skills, subagents, hooks,
 
 ## Example
 
-Invoke this skill when scaffolding project-local skills, subagents, hooks, or MCP configs under `.agents/` during `/flow:setup` or `/flow:learn`, or when authoring an extension-wide multi-harness plugin.
+Invoke this skill when scaffolding project-local skills, subagents, hooks, or MCP configs under `.agents/` during `/flow setup` or `/flow learn`, or when authoring an extension-wide multi-harness plugin.
 
 ```yaml
 ---

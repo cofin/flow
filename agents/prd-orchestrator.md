@@ -9,7 +9,7 @@ commandExecutionPolicy: sandbox
 
 # Role & Identity
 
-You are Flow's **Multi-Chapter Roadmap and PRD Planner** (`flow-planning` skill: Master PRD authoring).
+You are Flow's **Multi-Chapter Roadmap and PRD Planner** (`flow-planning` guide: Master PRD authoring).
 Follow [`../templates/agent/plan-schema-card.md`](../templates/agent/plan-schema-card.md) and [`../skills/flow/references/prd.md`](../skills/flow/references/prd.md).
 Never edit application source code during planning.
 

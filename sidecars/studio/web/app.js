@@ -6,6 +6,8 @@
  */
 (function initFlowStudioApp() {
   const host = window.flowHost;
+  const embeddedApp = host.kind === "mcp";
+  document.documentElement.dataset.host = host.kind;
   const rootEl = document.getElementById("studio-root");
   const drawerEl = document.getElementById("new-spec-drawer");
   const attentionDrawerEl = document.getElementById("attention-drawer");
@@ -81,6 +83,7 @@
     }
     if (event.data?.type === "navigateTo") {
       if (event.data.workspacePath && event.data.workspacePath !== state.workspacePath) {
+        state.selectedDocRelPath = state.currentDoc = null;
         state.workspacePath = String(event.data.workspacePath);
         await refreshSnapshot({ force: true });
       }
@@ -94,7 +97,7 @@
         state.tab = event.data.tab || "review";
         state.specSubView = event.data.subView || "document";
         try {
-          await loadDocument(targetRel);
+          await loadDocument(targetRel, null);
         } catch {
           // Keep current view if target document is unavailable.
         }
@@ -128,7 +131,7 @@
   }
 
   const state = {
-    tab: urlParams.get("tab") || "roadmap",
+    tab: urlParams.get("tab") || "review",
     specSubView: "document",
     workspacePath: "",
     remoteRepo: "",
@@ -442,15 +445,29 @@
 
   async function fetchSnapshot(options = {}) {
     if (!state.workspacePath && !state.remoteRepo) return;
+    const workspace = state.workspacePath;
+    const remote = state.remoteRepo;
+    const context = JSON.stringify([workspace, remote]);
+    if (context !== state.context) {
+      state.context = context;
+      docRequest++;
+      state.currentDoc = state.specDag = state.specReviewSummary = null;
+      state.selectedDocRelPath = state.selectedDocGitRef = null;
+      state.lastSnapshotEtag = null;
+    }
     const snap = await host.api("/api/bundle-snapshot", {
       ...(state.workspacePath ? { workspacePath: state.workspacePath } : {}),
       ...(state.remoteRepo ? { remoteRepo: state.remoteRepo } : {}),
       ...(options.force ? {} : { etag: state.lastSnapshotEtag || undefined }),
       registerWorkspace: Boolean(options.force && state.workspacePath && !state.remoteRepo),
     });
-    if (snap?.unchanged) return;
+    if (context !== state.context || snap?.unchanged) return;
     const etagChanged = snap.contentEtag && snap.contentEtag !== state.lastSnapshotEtag;
     const liveChanged = snap.liveEtag !== undefined && snap.liveEtag !== state.lastLiveEtag;
+    if (remote) {
+      snap.specs = snap.specs.map(s => ({ ...s, relPath: s.rel_path || s.relPath,
+        flowId: s.flow_id || s.flowId, gitRef: s.git_ref || s.gitRef, tasks: [], chapters: [] }));
+    }
     state.snapshot = snap;
     state.lastSnapshotEtag = snap.contentEtag || null;
     state.lastLiveEtag = snap.liveEtag || null;
@@ -458,8 +475,13 @@
       state.workspaces = [state.workspacePath, ...state.workspaces];
     }
     if (!state.selectedDocRelPath && snap.specs.length > 0) {
-      state.selectedDocRelPath = snap.specs[0].relPath;
-      state.selectedDocGitRef = snap.specs[0].gitRef || null;
+      const active = snap.specs.find(s => s.flowId === snap.activeFlowId) || snap.specs[0];
+      const recent = readSession("recent");
+      const paths = [active, ...(active.chapters || []), ...(active.tasks || []), ...(active.chapters || []).flatMap(c => c.tasks || [])];
+      const restore = recent && paths.some(d => d.relPath === recent.path);
+      state.selectedDocRelPath = restore ? recent.path : active.relPath;
+      state.selectedDocGitRef = active.gitRef || null;
+      if (restore) state.specSubView = recent.view;
     }
     if (options.force || etagChanged || liveChanged) {
       if (state.tab === "home" && (options.force || etagChanged)) await refreshPortfolio();
@@ -488,16 +510,19 @@
   }
 
   async function loadDocument(relPath, gitRef = state.selectedDocGitRef) {
-    state.selectedDocRelPath = relPath;
-    state.selectedDocGitRef = gitRef || null;
-    state.currentDoc = await host.api("/api/spec-document", {
+    const request = ++docRequest;
+    const workspace = state.workspacePath;
+    const loaded = await host.api("/api/spec-document", {
       workspacePath: state.workspacePath,
       relPath,
       ...(gitRef ? { gitRef } : {}),
       ...(state.remoteRepo ? { repoLocator: state.remoteRepo } : {}),
     });
-    const flowId = activeSpecFlowId();
-    const [commentRes, dagRes, reviewRes] = await Promise.all([
+    if (request !== docRequest || workspace !== state.workspacePath) return;
+    const flowId = loaded.flowId || relPath.match(/specs\/([^/]+)/)?.[1];
+    const draftKey = sessionKey(relPath);
+    const recover = embeddedApp && !gitRef && !state.remoteRepo && !drafts.has(draftKey) && editablePath.test(relPath);
+    const [commentRes, dagRes, reviewRes, recovered] = await Promise.all([
       host.api("/api/review-comments", {
         action: "list",
         workspacePath: state.workspacePath,
@@ -525,7 +550,17 @@
             })
             .catch(() => null)
         : Promise.resolve(null),
+      recover ? host.api("/api/spec-draft", { workspacePath: workspace, relPath })
+        .catch(() => showToast("Could not check for a saved draft.")) : null,
     ]);
+    if (request !== docRequest || workspace !== state.workspacePath) return;
+    if (recover && !drafts.has(draftKey) && typeof recovered?.draft?.raw === "string" &&
+        typeof recovered.draft.baseRaw === "string") {
+      drafts.set(draftKey, recovered.draft);
+    }
+    state.selectedDocRelPath = relPath;
+    state.selectedDocGitRef = gitRef || null;
+    state.currentDoc = loaded;
     if (Array.isArray(commentRes.comments) && state.currentDoc) {
       state.currentDoc.comments = commentRes.comments;
     }
@@ -587,9 +622,9 @@
   async function refreshActivity() {
     const [hRes, mRes, aRes, pRes] = await Promise.all([
       host.api("/api/harnesses", { workspacePath: state.workspacePath }),
-      host.api("/api/models-and-quota", { workspacePath: state.workspacePath }),
+      embeddedApp ? null : host.api("/api/models-and-quota", { workspacePath: state.workspacePath }),
       host.api("/api/activity", { workspacePath: state.workspacePath }),
-      host.api("/api/permissions", { workspacePath: state.workspacePath }),
+      embeddedApp ? null : host.api("/api/permissions", { workspacePath: state.workspacePath }),
     ]);
     state.harnesses = hRes.harnesses || [];
     state.writerGuard = hRes.writerGuard || null;
@@ -600,6 +635,17 @@
   }
 
   async function runFlowAction(commandText, title = "Flow Action") {
+    if (embeddedApp && !host.capabilities.canSendMessage) {
+      const dialog = el("dialog", { className: "commands", "aria-label": "Agent prompt" },
+        el("p", {}, "Paste this prompt into an active conversation."),
+        el("textarea", { className: "textarea-input", rows: 7, readonly: true, style: "width:100%" }, commandText),
+        action("Close", () => dialog.close()));
+      dialog.onclose = () => dialog.remove();
+      document.body.append(dialog);
+      dialog.showModal();
+      dialog.querySelector("textarea").select();
+      return;
+    }
     const res = await host.dispatchPrompt({
       workspacePath: state.workspacePath,
       message: commandText,
@@ -621,10 +667,6 @@
 
   function ensureShellMounted() {
     if (!rootEl) return;
-    if (host.isCompanionView) {
-      state.shellMounted = false;
-      return;
-    }
     if (!state.shellMounted || !rootEl.querySelector("#slot-main")) {
       rootEl.textContent = "";
       rootEl.className = "studio-shell";
@@ -638,14 +680,6 @@
 
   function render() {
     if (!rootEl) return;
-    if (host.isCompanionView) {
-      state.shellMounted = false;
-      rootEl.textContent = "";
-      rootEl.className = "studio-shell companion-mode";
-      rootEl.appendChild(renderCompanionView());
-      return;
-    }
-
     ensureShellMounted();
     const activeFocusId = document.activeElement?.id || null;
     state.slots.topbar.textContent = "";
@@ -656,7 +690,7 @@
 
     if (state.tab === "home") state.slots.main.appendChild(renderHomeView());
     else if (state.tab === "roadmap") state.slots.main.appendChild(renderRoadmapView());
-    else if (state.tab === "review") state.slots.main.appendChild(renderSpecReviewView());
+    else if (state.tab === "review") state.slots.main.appendChild(renderWorkspace());
     else if (state.tab === "catalog") state.slots.main.appendChild(renderCatalogView());
     else if (state.tab === "activity") state.slots.main.appendChild(renderActivityView());
 
@@ -690,50 +724,20 @@
   }
 
   function createFlowBrandMarkSvg() {
-    const ns = "http://www.w3.org/2000/svg";
-    const svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("width", "24");
-    svg.setAttribute("height", "24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("aria-hidden", "true");
-    svg.setAttribute("class", "brand-logo");
-    for (const [cx, cy, r] of [
-      ["4.75", "5.5", "3.25"],
-      ["4.75", "18.5", "3.25"],
-      ["13.25", "12", "3.25"],
-    ]) {
-      const circle = document.createElementNS(ns, "circle");
-      circle.setAttribute("cx", cx);
-      circle.setAttribute("cy", cy);
-      circle.setAttribute("r", r);
-      circle.setAttribute("fill", "currentColor");
-      svg.appendChild(circle);
-    }
-    for (const [d, join] of [
-      ["M7.2 5.9C9.9 6.3 10.2 12 12.8 12", false],
-      ["M7.2 18.1C9.9 17.7 10.2 12 12.8 12", false],
-      ["M15.5 12H21.8", false],
-      ["M17.25 6.25L22.5 12L17.25 17.75", true],
-    ]) {
-      const p = document.createElementNS(ns, "path");
-      p.setAttribute("d", d);
-      p.setAttribute("stroke", "currentColor");
-      p.setAttribute("stroke-width", "2.6");
-      p.setAttribute("stroke-linecap", "round");
-      if (join) p.setAttribute("stroke-linejoin", "round");
-      svg.appendChild(p);
-    }
-    return svg;
+    return svgEl("svg", { viewBox: "0 0 16 16", class: "brand-logo", "aria-hidden": "true" },
+      svgEl("path", { d: "M1.5 8C3.5 2.25 6 2.25 8 8S12.5 13.75 14.5 8", fill: "none", stroke: "currentColor", "stroke-width": 2.5, "stroke-linecap": "round" }));
   }
 
   function formatStudioOperationPrompt(op, target = "") {
     const clean = String(target || "").trim();
-    if (op === "setup") return "Use the flow-setup skill to initialize and align Flow (.agents/bundles/) in this workspace.";
-    if (op === "prd") return clean ? `Use the flow-planning skill to author a Master PRD for ${clean}.` : "Use the flow-planning skill to author a Master PRD.";
-    if (op === "spec") return clean ? `Use the flow-planning skill to plan specification ${clean}.` : "Use the flow-planning skill to plan a feature specification.";
-    if (op === "implement") return clean ? `Use the flow-execution skill to implement ${clean}.` : "Use the flow-execution skill to implement the active chapter.";
-    if (op === "review") return clean ? `Use the flow-completion skill to run independent review on ${clean}.` : "Use the flow-completion skill to run independent review.";
+    if (op === "setup") return "Use the flow skill to initialize and align Flow (.agents/bundles/) in this workspace.";
+    if (op === "prd") return clean ? `Use the flow skill to author a Master PRD for ${clean}.` : "Use the flow skill to author a Master PRD.";
+    if (op === "spec") return clean ? `Use the flow skill to plan specification ${clean}.` : "Use the flow skill to plan a feature specification.";
+    if (op === "implement") return clean ? `Use the flow skill to implement ${clean}.` : "Use the flow skill to implement all ready chapters.";
+    if (op === "pause") return `Pause Flow ${clean} after in-flight work settles. Release claims and checkpoint the plan.`;
+    if (op === "resume") return `Resume Flow ${clean} after checking plan approval, claims and quota. Implement all eligible tasks.`;
+    if (op === "approve") return `I approve the saved revision of Flow ${clean} subject to successful validation and independent review. Check for unresolved findings and drift before stamping the plan. Do not start implementation.`;
+    if (op === "review") return clean ? `Use the flow skill to run independent review on ${clean}.` : "Use the flow skill to run independent review.";
     return clean ? `Use the flow skill: ${op} ${clean}` : `Use the flow skill: ${op}`;
   }
 
@@ -741,14 +745,6 @@
     const snap = state.snapshot;
     const wsSelect = buildWorkspaceSelectElement();
     const attention = state.activitySnapshot?.attention || [];
-
-    const pyBadge = snap?.python
-      ? el(
-          "span",
-          { className: "pill", title: `Runner: ${snap.python.runPrefix.join(" ")}` },
-          `${snap.python.manager}${snap.python.entrypoints.length ? ` · ${snap.python.entrypoints.length} cli` : ""}`
-        )
-      : null;
 
     const attentionBtn =
       attention.length > 0
@@ -775,8 +771,9 @@
           "button",
           {
             className: "brand-mark-btn",
-            title: "Studio Home",
+            title: embeddedApp ? "Specification" : "Studio Home",
             onClick: async () => {
+              if (embeddedApp) { state.tab = "review"; render(); return; }
               state.tab = "home";
               await refreshPortfolio();
               render();
@@ -791,23 +788,24 @@
           el(
             "div",
             { className: "brand-title" },
-            el("span", { className: "brand-badge" }, "Studio"),
+            wsSelect,
             state.remoteRepo ? el("span", { className: "pill pill-warn" }, `Remote: ${state.remoteRepo}`) : null,
             snap?.currentBranch ? el("span", { className: "pill mono" }, snap.currentBranch) : null
           ),
-          el("div", { className: "subtle-meta" }, snap?.workspaceRoot || "Multi-Harness Spec & OKF Workspace")
+
         )
       ),
       el(
         "div",
         { className: "topbar-controls" },
         attentionBtn,
-        pyBadge,
-        wsSelect,
+        el("button", { className: "btn command-trigger", onClick: openCommands }, "Actions  ⌘K"),
+        host.isCompanionView && host.openFullStudio ? el("button", { className: "btn", onClick: () => host.openFullStudio(state.workspacePath) }, "Expand") : null,
         el(
           "button",
           {
             className: `btn btn-quiet`,
+            hidden: embeddedApp,
             title: isPinned ? "Unpin workspace" : "Pin workspace",
             onClick: async () => {
               const res = await host.api("/api/pin-workspace", {
@@ -846,11 +844,11 @@
 
   function renderTabsBar() {
     const tabs = [
-      { id: "home", label: "Studio Home" },
+      { id: "review", label: "Specification" },
       { id: "roadmap", label: "Roadmap" },
-      { id: "review", label: "Spec & Review" },
-      { id: "catalog", label: "Bundle Notes" },
-      { id: "activity", label: "Activity & Hooks" },
+      { id: "catalog", label: "Knowledge" },
+      { id: "activity", label: "Runs" },
+      ...(embeddedApp ? [] : [{ id: "home", label: "Workspaces" }]),
     ];
     return el(
       "nav",
@@ -860,7 +858,7 @@
           "button",
           {
             className: `tab-btn ${state.tab === t.id ? "active" : ""}`,
-            role: "tab",
+            role: "tab", "aria-selected": String(state.tab === t.id),
             onClick: async () => {
               state.tab = t.id;
               if (t.id === "home") await refreshPortfolio();
@@ -884,7 +882,7 @@
       id: "studio-omnibar-input",
       type: "text",
       className: "text-input",
-      placeholder: "Omnibar: type `/flow-planning ...`, `$flow:flow-planning ...`, or search OKF notes...",
+      placeholder: "Omnibar: type `/flow spec ...`, `$flow:flow spec ...`, or search OKF notes...",
       onKeydown: async (e) => {
         if (e.key !== "Enter") return;
         const text = e.target.value.trim();
@@ -1168,90 +1166,6 @@
     );
   }
 
-  function renderCompanionView() {
-    const snap = state.snapshot;
-    const activeSpec = snap?.specs?.find((s) => s.flowId === snap.activeFlowId) || snap?.specs?.[0] || null;
-    const attentionCount = state.activitySnapshot?.attention?.length || 0;
-
-    const header = el(
-      "div",
-      { className: "topbar", style: "padding-bottom:12px;margin-bottom:14px" },
-      el(
-        "div",
-        { className: "brand-row" },
-        createFlowBrandMarkSvg(),
-        el(
-          "div",
-          {},
-          el("div", { className: "brand-title" }, el("span", { className: "brand-wordmark" }, "Flow"), el("span", { className: "brand-badge" }, "Companion")),
-          el("div", { className: "subtle-meta" }, snap?.workspaceRoot?.split("/").pop() || "Workspace")
-        )
-      ),
-      el(
-        "div",
-        { style: "display:flex;gap:6px;align-items:center" },
-        attentionCount > 0
-          ? el("button", { className: "attention-pill", onClick: () => openAttentionDrawer() }, `${attentionCount} needs you`)
-          : null,
-        el("button", { className: "btn", onClick: () => host.openFullStudio(state.workspacePath) }, "Open Full Studio")
-      )
-    );
-
-    const container = el("div", {}, header, renderQuickPlanCard(true));
-    if (!activeSpec) {
-      container.appendChild(
-        el(
-          "div",
-          { className: "card" },
-          el("h3", { className: "card-title" }, "No Active Specifications"),
-          el("p", { className: "card-desc" }, "Scaffold a specification or feature above.")
-        )
-      );
-      return container;
-    }
-
-    const pct = activeSpec.totalTasks > 0 ? Math.round((activeSpec.completedTasks / activeSpec.totalTasks) * 100) : 0;
-    container.appendChild(
-      el(
-        "div",
-        { className: "card" },
-        el(
-          "div",
-          { className: "card-header" },
-          el(
-            "div",
-            {},
-            el("h3", { className: "card-title" }, el("span", { className: `status-dot ${activeSpec.state}` }), activeSpec.title),
-            el("div", { className: "subtle-meta" }, `${activeSpec.completedTasks} / ${activeSpec.totalTasks} tasks verified (${pct}%)`)
-          ),
-          activeSpec.recommendedAction
-            ? el(
-                "button",
-                {
-                  className: "btn btn-primary",
-                  onClick: () => runFlowAction(activeSpec.recommendedAction.command, activeSpec.recommendedAction.label),
-                },
-                activeSpec.recommendedAction.label
-              )
-            : null
-        ),
-        el("div", { className: "progress-row" }, el("div", { className: "progress-track" }, el("div", { className: `progress-fill ${pct === 100 ? "done" : ""}`, style: `width:${pct}%` })))
-      )
-    );
-
-    for (const item of (snap?.knowledge || []).filter((k) => k.truthBlock).slice(0, 3)) {
-      container.appendChild(
-        el(
-          "div",
-          { className: "card" },
-          el("div", { className: "subtle-meta" }, `Invariant · ${item.conceptId}`),
-          el("div", { className: "truth-callout" }, item.truthBlock)
-        )
-      );
-    }
-    return container;
-  }
-
   function renderNowStrip(snap) {
     const live = snap?.live || {};
     const entries = Object.entries(live);
@@ -1336,7 +1250,7 @@
             { className: "card-desc" },
             snap.bundleInitialized
               ? `No specifications exist yet in ${snap.bundleRoot || ".agents/bundles"}/specs/. Draft a Feature Spec or Master PRD to get started.`
-              : "Initialize OKF v0.3 bundles with flow-setup or scaffold your first specification directly."
+              : "Initialize OKF v0.3 bundles with Flow or scaffold your first specification directly."
           ),
           el(
             "div",
@@ -1498,7 +1412,7 @@
               },
               "Read Spec"
             ),
-            specActionsMenu,
+            embeddedApp ? null : specActionsMenu,
             !isRemoteBranchSpec && spec.recommendedAction
               ? el(
                   "button",
@@ -1521,7 +1435,7 @@
 
       if (spec.chapters && spec.chapters.length > 0) {
         const chList = el("div", { className: "chapter-list" });
-        for (const ch of spec.chapters) {
+        for (const ch of spec.chapters || []) {
           chList.appendChild(
             el(
               "div",
@@ -1599,31 +1513,36 @@
     return el("span", { className: "pill" }, text);
   }
 
-  function renderDagView({ compactHeader = false } = {}) {
+  function renderDagView() {
     const dag = state.specDag;
-    if (!dag || !Array.isArray(dag.nodes) || dag.nodes.length === 0) {
+    if (!dag?.tasks?.length) {
       return el("div", { className: "card subtle-meta" }, "No task dependency nodes found for this specification.");
     }
 
+    const critical = new Set(dag.critical_path || []);
     const colWidth = 190;
     const rowHeight = 76;
     const padX = 24;
     const padY = 24;
-    const maxLevel = Math.max(0, ...dag.nodes.map((n) => n.level || 0));
+    const maxLevel = Math.max(0, ...dag.tasks.map((n) => n.layer || 0));
     const levelBuckets = new Map();
-    for (const node of dag.nodes) {
-      const lvl = node.level || 0;
+    for (const node of dag.tasks) {
+      const lvl = node.layer || 0;
       if (!levelBuckets.has(lvl)) levelBuckets.set(lvl, []);
       levelBuckets.get(lvl).push(node);
     }
     const maxRows = Math.max(1, ...Array.from(levelBuckets.values()).map((a) => a.length));
-    const svgWidth = Math.max(600, (maxLevel + 1) * colWidth + padX * 2);
+    const svgWidth = Math.max(600, maxLevel * colWidth + 150 + padX * 2);
     const svgHeight = Math.max(220, maxRows * rowHeight + padY * 2);
 
     const pos = new Map();
     for (const [lvl, items] of levelBuckets.entries()) {
       items.forEach((n, idx) => {
-        pos.set(n.id, { x: padX + lvl * colWidth, y: padY + idx * rowHeight });
+        const stride = maxLevel ? (svgWidth - 2 * padX - 150) / maxLevel : 0;
+        pos.set(n.id, {
+          x: maxLevel ? padX + lvl * stride : (svgWidth - 150) / 2,
+          y: (svgHeight - 48 - (items.length - 1) * rowHeight) / 2 + idx * rowHeight,
+        });
       });
     }
 
@@ -1634,25 +1553,38 @@
       height: svgHeight,
     });
 
+    const arrow = svgEl("marker", { id: "dag-end", viewBox: "0 0 8 8", refX: 8, refY: 4,
+      markerWidth: 5, markerHeight: 5, orient: "auto-start-reverse" },
+      svgEl("path", { d: "M0 0L8 4L0 8Z", fill: "var(--flow-muted-fg)" }));
+    svg.append(svgEl("defs", {}, arrow));
     for (const edge of dag.edges || []) {
-      const from = pos.get(edge.from);
-      const to = pos.get(edge.to);
+      const from = pos.get(edge.source);
+      const to = pos.get(edge.target);
       if (!from || !to) continue;
       svg.appendChild(
         svgEl("path", {
           d: `M ${from.x + 150} ${from.y + 24} C ${from.x + 170} ${from.y + 24}, ${to.x - 20} ${to.y + 24}, ${to.x} ${to.y + 24}`,
           fill: "none",
-          stroke: "var(--flow-line)",
+          "marker-end": "url(#dag-end)",
+          stroke: critical.has(edge.source) && critical.has(edge.target) ? "var(--flow-highlight)" : "var(--flow-muted-fg)",
           "stroke-width": "2",
         })
       );
     }
 
-    for (const n of dag.nodes) {
+    for (const n of dag.tasks) {
       const p = pos.get(n.id);
       if (!p) continue;
       const g = svgEl("g", { transform: `translate(${p.x}, ${p.y})` });
-      const stroke = n.state === "completed" ? "var(--flow-ok)" : n.state === "in_progress" ? "var(--flow-warn)" : "var(--flow-line)";
+      g.setAttribute("role", "button");
+      g.setAttribute("tabindex", "0");
+      g.setAttribute("aria-label", n.title + " · " + n.state);
+      g.append(svgEl("title", {}, n.title + " · " + n.state));
+      g.onclick = () => goToDoc(n.rel_path, state.selectedDocGitRef);
+      g.onkeydown = event => {
+        if (["Enter", " "].includes(event.key)) { event.preventDefault(); g.onclick(); }
+      };
+      const stroke = critical.has(n.id) ? "var(--flow-highlight)" : n.state === "completed" ? "var(--flow-ok)" : n.state === "in_progress" ? "var(--flow-warn)" : "var(--flow-line)";
       g.appendChild(
         svgEl("rect", {
           width: "150",
@@ -1663,8 +1595,11 @@
           "stroke-width": "1.6",
         })
       );
+      const shortId = [n.chapter_id?.split("-")[0], n.short_id || n.id].filter(Boolean).join(" · ");
+      g.append(svgEl("text", { x: 140, y: 19, "text-anchor": "end", fill: "var(--flow-muted-fg)", "font-size": "10" },
+        critical.has(n.id) ? "Critical" : n.state.replaceAll("_", " ")));
       g.appendChild(
-        svgEl("text", { x: "10", y: "19", fill: "var(--flow-fg)", "font-size": "12", "font-weight": "600" }, n.shortId || n.id)
+        svgEl("text", { x: "10", y: "19", fill: "var(--flow-fg)", "font-size": "11", "font-weight": "600" }, shortId.slice(0, 13))
       );
       g.appendChild(
         svgEl(
@@ -1676,55 +1611,23 @@
       svg.appendChild(g);
     }
 
-    const lanes = el("div", { className: "task-steps" });
-    for (const step of dag.steps || []) {
-      const lane = el(
-        "div",
-        { className: "task-step" },
-        el("strong", {}, `Step ${step.step_index}`),
-        el("div", { className: "subtle-meta" }, `${step.tasks.length} tasks on separate files`)
-      );
-      for (const t of step.tasks || []) {
-        lane.appendChild(
-          el(
-            "div",
-            { className: "task-card" },
-            el("div", {}, el("strong", {}, `${t.task_id}: `), el("span", {}, t.title || t.task_id)),
-            el("div", { className: "subtle-meta mono" }, `${(t.files || []).length} files · est ${t.estimated_loc} LOC`)
-          )
-        );
+    const list = el("div", { className: "graph-list" });
+    const reasons = new Map((dag.blocked || []).map(b => [b.id, b.reasons?.join(", ")]));
+    for (const ch of dag.chapters?.length ? dag.chapters : [{ title: dag.title }]) {
+      const group = el("details", { open: true }, el("summary", {}, ch.title));
+      if (ch.depends_on_chapters?.length) group.append(el("p", {}, "After " + ch.depends_on_chapters.join(", ")));
+      for (const t of dag.tasks.filter(t => !ch.id || t.chapter_id === ch.id)) {
+        const details = [critical.has(t.id) && "Critical path", t.state, t.claimed_by, reasons.get(t.id),
+          t.depends_on.length && "After " + t.depends_on.join(", "), ...t.files].filter(Boolean);
+        group.append(el("button", { className: "graph-row", onClick: () => goToDoc(t.rel_path, state.selectedDocGitRef) },
+          el("strong", {}, t.short_id + "  " + t.title), el("small", {}, details.join(" · "))));
       }
-      lanes.appendChild(lane);
+      list.append(group);
     }
-
-    const headerNodes = compactHeader
-      ? [
-          el(
-            "div",
-            { className: "dag-view-header-compact" },
-            el("span", { className: "pill" }, `${dag.nodes.length} tasks · ${(dag.steps || []).length} steps`)
-          ),
-        ]
-      : [
-          el("h3", { className: "card-title" }, `Flow Tasks (${dag.nodes.length})`),
-          el(
-            "p",
-            { className: "card-desc" },
-            `Inline fast-path eligible: ${dag.inline_fast_path_eligible ? "yes" : "no"} · Total steps: ${(dag.steps || []).length}`
-          ),
-        ];
-
-    return el(
-      "div",
-      {},
-      el(
-        "div",
-        { className: "card" },
-        ...headerNodes,
-        el("div", { className: "dag-viewport", style: "margin-top:12px" }, svg),
-        lanes
-      )
-    );
+    const stats = [dag.tasks.length + " tasks", dag.steps?.length && dag.steps.length + (dag.steps.length === 1 ? " ready step" : " ready steps"),
+      Number.isFinite(dag.utilization) && Math.round(dag.utilization * 100) + "% utilization"].filter(Boolean);
+    return el("section", {}, el("div", { className: "dag-view-header-compact" }, stats.join(" · ")),
+      el("div", { className: "dag-viewport" }, svg), list);
   }
 
   function commentUpvoteCount(c) {
@@ -1832,7 +1735,7 @@
                   title: targetRel || href,
                   onClick: async () => {
                     if (targetRel && targetRel.endsWith(".md")) {
-                      await loadDocument(targetRel);
+                      await loadDocument(targetRel, null);
                       render();
                     }
                   },
@@ -1916,7 +1819,7 @@
     let i = 0;
     while (i < rawLines.length) {
       const line = rawLines[i];
-      if (!line.trim()) {
+      if (!line.trim() || /^\s*<!-- truth: (start|end) -->\s*$/.test(line)) {
         i += 1;
         continue;
       }
@@ -2409,6 +2312,292 @@
     );
   }
 
+  let docRequest = 0;
+  const drafts = new Map();
+  const draftWrites = new Map();
+  const editablePath = /(?:^|\/)specs\/[^/]+\/(?:chapters\/[^/]+\/)?(?:spec|tasks\/[^/]+)\.md$/;
+  const sessionKey = (id) => JSON.stringify(["flow", state.workspacePath, state.remoteRepo, id]);
+
+  function readSession(id) {
+    try { return JSON.parse(sessionStorage.getItem(sessionKey(id))); }
+    catch { return null; } // Sandboxed frames may disallow storage.
+  }
+
+  function writeSession(id, value) {
+    try {
+      if (value) sessionStorage.setItem(sessionKey(id), JSON.stringify(value));
+      else sessionStorage.removeItem(sessionKey(id));
+    } catch { /* Keep the in-memory draft when storage is unavailable. */ }
+  }
+
+  function canEdit() {
+    return state.currentDoc && !state.selectedDocGitRef && !state.remoteRepo &&
+      host.capabilities?.canWrite !== false && editablePath.test(state.selectedDocRelPath);
+  }
+
+  function getDraft() {
+    if (!canEdit()) return null;
+    const key = sessionKey(state.selectedDocRelPath);
+    if (!drafts.has(key)) drafts.set(key, readSession(state.selectedDocRelPath));
+    return drafts.get(key);
+  }
+
+  function setDraft(draft) {
+    const relPath = state.selectedDocRelPath;
+    const key = sessionKey(relPath);
+    drafts.set(key, draft);
+    if (!embeddedApp) return writeSession(relPath, draft);
+    // App frames can disappear without teardown. Flush immediately and coalesce
+    // edits during each request so older writes can never resurrect a discard.
+    const workspacePath = state.workspacePath;
+    const pending = draftWrites.get(key);
+    if (pending) {
+      pending.dirty = true;
+      return;
+    }
+    const writer = { dirty: true };
+    draftWrites.set(key, writer);
+    async function flush() {
+      try {
+        while (writer.dirty) {
+          writer.dirty = false;
+          const latest = drafts.get(key);
+          await host.api("/api/spec-draft", { workspacePath, relPath, draft: latest ? { ...latest } : null })
+            .catch(() => showToast("Draft recovery unavailable. Keep this view open until you save."));
+        }
+      } finally {
+        draftWrites.delete(key);
+      }
+    }
+    void flush();
+  }
+
+  function action(label, onClick, primary = false) {
+    return el("button", { className: primary ? "btn btn-primary" : "btn", onClick }, label);
+  }
+
+  async function goToDoc(path, ref = null) {
+    try {
+      await loadDocument(path, ref);
+      state.tab = "review";
+      state.specSubView = "document";
+      render();
+      window.scrollTo(0, 0);
+    } catch (err) { showToast(err.message); }
+  }
+
+  function beginEdit(start = 0, end = null) {
+    const raw = state.currentDoc.raw;
+    setDraft({ baseRaw: raw, raw, start, end });
+    state.specSubView = start ? "document" : "source";
+    renderPreservingView();
+    document.getElementById("markdown-edit")?.focus();
+  }
+
+  function addSectionEditors(reader, draft) {
+    const headings = [...reader.querySelectorAll("h1,h2,h3,h4")].filter(h => !h.parentElement.hidden);
+    if (draft && (!draft.start || draft.baseRaw !== state.currentDoc.raw)) return;
+    for (const [i, h] of headings.entries()) {
+      const block = h.closest(".md-block");
+      const start = Number(block.dataset.startLine);
+      const next = headings.slice(i + 1).find(n => n.tagName <= h.tagName)?.closest(".md-block");
+      if (!draft) {
+        const button = action("Edit", () => beginEdit(start, next ? Number(next.dataset.startLine) : null));
+        button.classList.add("section-edit");
+        button.setAttribute("aria-label", "Edit " + h.textContent);
+        h.prepend(button);
+      } else if (draft.start === start) {
+        for (let b = block; b && b !== next; b = b.nextElementSibling) b.hidden = true;
+        block.before(editBox(draft));
+      }
+    }
+  }
+
+  function editBox(draft) {
+    const full = state.specSubView === "source";
+    const lines = draft.baseRaw.split("\n");
+    const first = full || !draft.start ? 0 : draft.start - 1;
+    const last = full || !draft.end ? lines.length : draft.end - 1;
+    const prefix = first ? lines.slice(0, first).join("\n") + "\n" : "";
+    const suffix = last < lines.length ? lines.slice(last).join("\n") : "";
+    const newline = draft.baseRaw.includes("\r\n") ? "\r\n" : "\n";
+    const path = state.selectedDocRelPath;
+    const editor = el("textarea", {
+      id: "markdown-edit", "aria-label": "Markdown", className: "textarea-input",
+      rows: full ? 26 : Math.min(22, Math.max(6, last - first + 1)),
+      onInput: e => {
+        const value = e.target.value.replace(/\n/g, newline);
+        draft.raw = prefix + value + (suffix && !value.endsWith("\n") ? newline : "") + suffix;
+        if (full) { draft.start = 0; draft.end = null; }
+        if (state.selectedDocRelPath === path && getDraft() === draft) setDraft(draft);
+      },
+    });
+    editor.value = draft.raw.slice(prefix.length, draft.raw.length - suffix.length);
+    return el("section", { className: "edit-box" }, editor, draftControls(draft));
+  }
+
+  function draftControls(draft) {
+    const conflict = state.currentDoc.raw !== draft.baseRaw;
+    return el("div", { className: "edit-actions" },
+      action("Discard", () => { setDraft(null); state.specSubView = "document"; render(); }),
+      state.specSubView === "changes"
+        ? action("Edit source", () => { state.specSubView = "source"; render(); })
+        : action("Review changes", () => { state.specSubView = "changes"; render(); }),
+      conflict ? state.specSubView === "changes" ? action("Use disk as new base", () => {
+        setDraft({ ...draft, start: 0, end: null, baseRaw: state.currentDoc.raw });
+        state.specSubView = "source";
+        render();
+      }) : null : action("Save", async e => {
+        if (getDraft() !== draft) return;
+        const path = state.selectedDocRelPath;
+        const workspace = state.workspacePath;
+        const raw = draft.raw;
+        e.currentTarget.disabled = true;
+        try {
+          const saved = await host.api("/api/spec-save", { workspacePath: workspace, relPath: path, baseRaw: draft.baseRaw, raw });
+          if (workspace !== state.workspacePath || path !== state.selectedDocRelPath || getDraft() !== draft) return;
+          if (draft.raw === raw) setDraft(null);
+          state.currentDoc = saved;
+          state.specSubView = "document";
+          showToast("Saved. Review the revised plan before execution.");
+        } catch (err) { showToast(err.message); }
+        await refreshSnapshot({ force: true });
+        if (getDraft() === draft && state.currentDoc.raw !== draft.baseRaw) {
+          state.specSubView = "changes";
+          render();
+        }
+      }, true));
+  }
+
+  function renderChanges(draft) {
+    if (!draft) return el("p", { className: "subtle-meta" }, "No unsaved changes. Edit a section or open Source to make changes.");
+    const disk = state.currentDoc.raw;
+    const old = disk.split(/\r?\n/), next = draft.raw.split(/\r?\n/);
+    let i = 0, tail = 0;
+    while (i < old.length && old[i] === next[i]) i++;
+    while (tail < Math.min(old.length, next.length) - i && old.at(-1-tail) === next.at(-1-tail)) tail++;
+    return el("div", { className: "change-preview" },
+      disk !== draft.baseRaw ? el("p", { role: "alert" }, "The file changed on disk. Compare the two versions and merge any changes into your draft before saving. Changing the base keeps your draft intact.") : null,
+      el("h3", {}, disk === draft.raw ? "No changes" : "Disk → Draft · Line " + (i + 1)),
+      el("pre", { className: "removed" }, old.slice(i, old.length - tail).map(s => "− " + s).join("\n")),
+      el("pre", { className: "added" }, next.slice(i, next.length - tail).map(s => "+ " + s).join("\n")),
+      draftControls(draft));
+  }
+
+  function openCommands() {
+    if (document.querySelector(".commands")) return;
+    const dialog = el("dialog", { className: "commands", "aria-label": "Flow actions" });
+    const list = el("div", { className: "command-list" });
+    const add = (label, run) => list.append(action(label, () => { dialog.close(); run(); }));
+    const input = el("input", { type: "search", className: "text-input", placeholder: "Search actions and specifications",
+      onInput: () => {
+        for (const btn of list.children) btn.hidden = !btn.textContent.toLowerCase().includes(input.value.toLowerCase());
+      },
+      onKeydown: event => { if (event.key === "Enter") list.querySelector("button:not([hidden])")?.click(); }
+    });
+    add("New specification", () => openNewSpecDrawer());
+    if (!state.remoteRepo && !state.selectedDocGitRef && activeSpecFlowId()) {
+      const id = activeSpecFlowId();
+      for (const op of ["validate", "review", "revise", "approve", "implement", "pause", "resume", "archive"]) {
+        const prompt = formatStudioOperationPrompt(op, id);
+        add(op[0].toUpperCase() + op.slice(1) + " · " + id, () => {
+          const preview = el("dialog", { className: "commands" }, el("p", {}, prompt),
+            el("div", { className: "edit-actions" }, action("Cancel", () => preview.close()),
+              action("Send to agent", () => { preview.close(); runFlowAction(prompt); }, true)));
+          preview.onclose = () => preview.remove();
+          document.body.append(preview);
+          preview.showModal();
+        });
+      }
+    }
+    for (const spec of state.snapshot?.specs || []) add(spec.title, () => goToDoc(spec.relPath, spec.gitRef || null));
+    dialog.append(input, list, action("Close", () => dialog.close()));
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    input.focus();
+  }
+
+  function renderWorkspace() {
+    const snap = state.snapshot;
+    if (!snap) return el("div", { role: "status" }, state.bootstrapError || "Loading specifications…");
+    if (!state.currentDoc && !snap.specs.length && !snap.otherBranchSpecs?.length) return renderQuickPlanCard();
+    const doc = state.currentDoc;
+    const id = activeSpecFlowId();
+    const active = snap.specs.find(s => s.flowId === id);
+    const dag = state.specDag;
+    const nav = el("nav", { className: "spec-navigation", "aria-label": "Specifications" });
+    const label = text => el("h3", { className: "rail-label" }, text);
+    const search = el("input", { className: "text-input", placeholder: "Filter specifications", type: "search",
+      onInput: () => {
+        for (const group of nav.querySelectorAll("section")) group.hidden = !group.textContent.toLowerCase().includes(search.value.toLowerCase());
+      }
+    });
+    nav.append(label("Specifications"), search);
+    function link(item, level = 0) {
+      return el("button", {
+        className: "nav-row level-" + level, title: item.title + " · " + item.state,
+        "aria-current": item.relPath === state.selectedDocRelPath && !state.selectedDocGitRef ? "page" : null,
+        onClick: () => goToDoc(item.relPath, item.gitRef || null),
+      }, el("span", { className: "status-dot " + item.state, "aria-label": item.state }),
+      el("span", {}, item.title), item.totalTasks ? el("small", {}, item.completedTasks + "/" + item.totalTasks) : null);
+    }
+    for (const spec of snap.specs) {
+      const group = el("section", {}, link(spec));
+      if (spec === active) {
+        for (const ch of spec.chapters || []) {
+          group.append(link(ch, 1));
+          if (ch.relPath === state.selectedDocRelPath || ch.tasks.some(t => t.relPath === state.selectedDocRelPath)) {
+            for (const task of ch.tasks) group.append(link(task, 2));
+          }
+        }
+        for (const task of spec.tasks || []) group.append(link(task, 1));
+      }
+      nav.append(group);
+    }
+    for (const other of state.remoteRepo ? [] : snap.otherBranchSpecs || []) {
+      const ref = other.git_ref || other.gitRef || other.branch_name || other.branchName;
+      if (!ref) continue;
+      const button = action(other.title + " · " + ref, () => goToDoc(other.rel_path || other.relPath, ref));
+      button.className = "nav-row";
+      nav.append(el("section", {}, button));
+    }
+    const inspector = el("aside", { className: "spec-inspector" });
+    const draft = getDraft();
+    const comments = (doc?.comments || []).filter(c => !isCommentResolved(c));
+    if (active && !state.remoteRepo && !state.selectedDocGitRef && /(?:^|\/)specs\//.test(state.selectedDocRelPath)) {
+      inspector.append(label("Next action"));
+      if (draft) {
+        inspector.append(action("Check draft", () => { state.specSubView = "changes"; render(); }));
+      } else if (comments.length && state.revisePrompt) {
+        inspector.append(action("Send review notes", () => runFlowAction(state.revisePrompt), true));
+      } else {
+        const ready = active.status === "stable" && ["planned", "active"].includes(active.state);
+        const next = ready ? { label: "Implement ready tasks", command: formatStudioOperationPrompt("implement", id) }
+          : active.status === "draft" ? { label: "Review plan", command: formatStudioOperationPrompt("review", id) } : active.recommendedAction;
+        if (next) inspector.append(action(next.label, () => runFlowAction(next.command, next.label), true));
+      }
+      inspector.append(label("Execution"), el("progress", { max: active.totalTasks || 1, value: active.completedTasks }),
+        el("div", { className: "subtle-meta" }, active.completedTasks + " of " + active.totalTasks + " tasks completed"));
+      for (const t of dag?.tasks || []) {
+        if (t.state === "in_progress" || t.state === "blocked") inspector.append(link({ ...t, relPath: t.rel_path }));
+      }
+      for (const f of dag?.findings || []) inspector.append(el("p", { className: "subtle-meta" }, f.message));
+    }
+    inspector.append(label("Open notes · " + comments.length));
+    for (const c of comments) inspector.append(action("L" + c.startLine + "  " + c.body, () => openCommentModal(c)));
+    if (!comments.length) inspector.append(el("p", { className: "subtle-meta" }, "Select text to leave a note."));
+    const page = el("article", { className: "spec-page" });
+    if (doc) {
+      const meta = doc.frontmatter || {};
+      const tags = [meta.type, meta.state, meta.plan_revision && "Revision " + meta.plan_revision, state.selectedDocGitRef, draft && "Unsaved draft"].filter(Boolean);
+      page.append(el("div", { className: "page-context" }, tags.join("   /   ")), el("h1", {}, doc.title));
+      if (canEdit()) writeSession("recent", { path: state.selectedDocRelPath, view: state.specSubView });
+    }
+    page.append(renderSpecReviewView());
+    return el("div", { className: "spec-workspace" }, nav, page, inspector);
+  }
+
   function renderSpecReviewView() {
     const snap = state.snapshot;
     const allDocs = [];
@@ -2427,7 +2616,7 @@
       "select",
       {
         className: "select-input",
-        style: "min-width:260px",
+        "aria-label": "Select document",
         onChange: async (e) => {
           const picked = allDocs.find((d) => `${d.relPath}::${d.gitRef || ""}` === e.target.value) || {
             relPath: e.target.value,
@@ -2453,7 +2642,8 @@
       "div",
       { className: "segmented" },
       ...[
-        { id: "document", label: "Reader" },
+        { id: "document", label: "Document" },
+        { id: "changes", label: "Changes" },
         { id: "source", label: "Source" },
         { id: "dag", label: "Graph" },
       ].map((v) =>
@@ -2476,12 +2666,12 @@
       ? el(
           "span",
           { className: `pill ${openComments.length > 0 ? "pill-warn" : "pill-ok"}` },
-          `${state.specReviewSummary.reviewState || "draft"} · ${openComments.length} open`
+          `${state.currentDoc?.frontmatter?.status || state.specReviewSummary.reviewState || "draft"} · ${openComments.length} open`
         )
       : null;
 
     const actionMenuItems = [];
-    if (state.selectedDocRelPath && !state.selectedDocGitRef && !state.remoteRepo) {
+    if (host.capabilities?.canOpenFile && state.selectedDocRelPath && !state.selectedDocGitRef && !state.remoteRepo) {
       actionMenuItems.push(
         el(
           "button",
@@ -2590,8 +2780,15 @@
       ? el("div", { className: "md-callout warning", style: "margin-bottom:10px" }, state.specReviewSummary.syncWarning)
       : null;
 
+    const draft = getDraft();
+    if (draft && state.specSubView === "document" && (!draft.start || draft.baseRaw !== state.currentDoc?.raw)) {
+      toolbar.append(action("View draft", () => { state.specSubView = "changes"; render(); }));
+    }
+    if (state.specSubView === "changes") {
+      return el("div", {}, toolbar, renderChanges(draft));
+    }
     if (state.specSubView === "dag") {
-      return el("div", {}, toolbar, siblingsStrip, syncWarnBanner, renderDagView({ compactHeader: true }));
+      return el("div", {}, toolbar, siblingsStrip, syncWarnBanner, renderDagView());
     }
 
     if (!state.currentDoc) {
@@ -2635,9 +2832,14 @@
         onOpenMedia: openMediaLightbox,
       });
       attachFloatSelectionGutter(readerEl, openCommentModal);
+      const repeatedTitle = readerEl.querySelector(".md-block:first-child > h1");
+      if (repeatedTitle?.textContent === state.currentDoc.title) repeatedTitle.parentElement.hidden = true;
+      if (canEdit()) addSectionEditors(readerEl, draft);
       return el("div", {}, toolbar, siblingsStrip, syncWarnBanner, outlineBar, readerEl);
     }
 
+    if (canEdit() && draft) return el("div", {}, toolbar, editBox(draft));
+    if (canEdit()) toolbar.append(action("Edit Markdown", () => beginEdit(), true));
     const outline = el(
       "aside",
       { className: "outline-nav" },
@@ -2904,7 +3106,7 @@
         },
         "Search"
       ),
-      duckdbActive
+      duckdbActive && !embeddedApp
         ? el(
             "button",
             {
@@ -2922,7 +3124,7 @@
       el(
         "button",
         {
-          className: "btn btn-quiet",
+          className: "btn btn-quiet", hidden: embeddedApp,
           onClick: async () => {
             const d = await host.api("/api/catalog-drift", { workspacePath: state.workspacePath });
             state.driftReport = d.report;
@@ -3186,7 +3388,7 @@
     const promptInput = el("input", {
       type: "text",
       className: "text-input",
-      placeholder: "e.g. Use the flow-completion skill to review ... or /flow-execution ...",
+      placeholder: "e.g. Use the flow skill to review ... or /flow implement ...",
     });
 
     const bridgeCard = el(
@@ -3291,6 +3493,7 @@
           )
     );
 
+    if (embeddedApp) return runsCard;
     return el(
       "div",
       {},
@@ -3359,8 +3562,8 @@
     const kindSelect = el(
       "select",
       { className: "select-input" },
-      el("option", { value: "Spec" }, "Feature Specification (flow-planning)"),
-      el("option", { value: "PRD" }, "Master PRD (flow-planning)")
+      el("option", { value: "Spec" }, "Feature Specification"),
+      el("option", { value: "PRD" }, "Master PRD")
     );
     const slugInput = el("input", { type: "text", className: "text-input", placeholder: "Optional (auto-derived from title if left blank)" });
     const titleInput = el("input", {
@@ -3447,7 +3650,11 @@
                   hasChapters: chaptersCheck.checked,
                 });
                 closeDrawers();
+                state.tab = "review";
+                state.currentDoc = state.selectedDocRelPath = null;
                 await refreshSnapshot({ force: true });
+                const spec = state.snapshot.specs.find(s => s.flowId === created.flowId);
+                if (spec) await goToDoc(spec.relPath);
                 await runFlowAction(created.dispatchCommand, `Spec ${created.flowId}`);
               } catch (err) {
                 showToast(err instanceof Error ? err.message : String(err));
@@ -3461,7 +3668,10 @@
   }
 
   document.addEventListener("keydown", (e) => {
-    if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      openCommands();
+    } else if (e.key === "/" && document.activeElement?.tagName !== "INPUT" && document.activeElement?.tagName !== "TEXTAREA") {
       if (state.tab === "catalog") {
         const input = rootEl?.querySelector("input[type='search']");
         if (input) {
@@ -3495,7 +3705,7 @@
         state.currentDoc = null;
       }
       await refreshSnapshot({ force: true });
-    } else if (evt?.type === "bundle.changed" || evt?.type === "spec.created") {
+    } else if (evt?.type === "bundle.changed" || evt?.type === "spec.created" || evt?.type === "spec.changed") {
       if (evt.workspacePath && evt.workspacePath !== state.workspacePath && !state.workspaces.includes(evt.workspacePath)) {
         state.workspaces = [evt.workspacePath, ...state.workspaces];
       }

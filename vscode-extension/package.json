@@ -1,8 +1,8 @@
 {
   "name": "flow-studio",
   "displayName": "Flow Studio",
-  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to flow-planning, active-flow status bar, Specs & Tasks sidebar, CodeLenses, and an optional Studio dashboard. Specs are read straight from your working tree.",
-  "version": "0.40.0",
+  "description": "Editor-native Spec-Driven Development for VS Code, Cursor, Windsurf, and Positron: inline spec review comments synced to Flow, active-flow status bar, Active Work, Specifications and Review views, CodeLenses, and an editable Studio workspace. Specs are read straight from your working tree.",
+  "version": "0.41.0",
   "publisher": "cofin",
   "license": "Apache-2.0",
   "icon": "icon.png",
@@ -35,8 +35,16 @@
     "views": {
       "flowStudio": [
         {
+          "id": "flowWork",
+          "name": "Active Work"
+        },
+        {
           "id": "flowSpecsTree",
-          "name": "Specs & Tasks"
+          "name": "Specifications"
+        },
+        {
+          "id": "flowReview",
+          "name": "Review"
         }
       ]
     },
@@ -118,6 +126,48 @@
         "title": "Reopen Note",
         "category": "Flow",
         "icon": "$(issues)"
+      },
+      {
+        "command": "flow.setup",
+        "title": "Initialize Workspace",
+        "category": "Flow",
+        "icon": "$(tools)"
+      },
+      {
+        "command": "flow.openSource",
+        "title": "Open Markdown",
+        "category": "Flow",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "flow.showGraph",
+        "title": "Show Dependencies",
+        "category": "Flow",
+        "icon": "$(type-hierarchy)"
+      },
+      {
+        "command": "flow.openOwned",
+        "title": "Open Task Files",
+        "category": "Flow",
+        "icon": "$(files)"
+      },
+      {
+        "command": "flow.verifyTask",
+        "title": "Verify Task",
+        "category": "Flow",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "flow.validatePlan",
+        "title": "Validate Plan",
+        "category": "Flow",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "flow.diff",
+        "title": "Compare with HEAD",
+        "category": "Flow",
+        "icon": "$(diff)"
       }
     ],
     "menus": {
@@ -136,18 +186,43 @@
           "command": "flow.openStudio",
           "when": "view == flowSpecsTree",
           "group": "navigation@3"
+        },
+        {
+          "command": "flow.validatePlan",
+          "when": "view == flowWork",
+          "group": "navigation@1"
         }
       ],
       "view/item/context": [
         {
-          "command": "flow.openStudio",
-          "when": "view == flowSpecsTree && viewItem == flowSpec",
+          "command": "flow.openSource",
+          "when": "viewItem =~ /^flow(Spec|Chapter|Task)$/",
           "group": "inline@1"
         },
         {
           "command": "flow.dispatchTask",
-          "when": "view == flowSpecsTree && (viewItem == flowSpec || viewItem == flowChapter)",
+          "when": "viewItem =~ /^flow(Spec|Chapter|Task)$/",
           "group": "inline@2"
+        },
+        {
+          "command": "flow.showGraph",
+          "when": "viewItem =~ /^flow(Spec|Chapter|Task)$/",
+          "group": "inline@3"
+        },
+        {
+          "command": "flow.openOwned",
+          "when": "viewItem == flowTask",
+          "group": "work@1"
+        },
+        {
+          "command": "flow.verifyTask",
+          "when": "viewItem == flowTask",
+          "group": "work@2"
+        },
+        {
+          "command": "flow.diff",
+          "when": "viewItem =~ /^flow(Spec|Chapter|Task)$/",
+          "group": "work@3"
         }
       ],
       "comments/commentThread/context": [
@@ -178,6 +253,28 @@
           "when": "commentController == flowSpecReview",
           "group": "inline@2"
         }
+      ],
+      "commandPalette": [
+        {
+          "command": "flow.openSource",
+          "when": "false"
+        },
+        {
+          "command": "flow.showGraph",
+          "when": "false"
+        },
+        {
+          "command": "flow.openOwned",
+          "when": "false"
+        },
+        {
+          "command": "flow.verifyTask",
+          "when": "false"
+        },
+        {
+          "command": "flow.diff",
+          "when": "false"
+        }
       ]
     },
     "configuration": {
@@ -207,7 +304,27 @@
           "description": "Execution mode when dispatching Flow tasks to external CLI harnesses."
         }
       }
-    }
+    },
+    "viewsWelcome": [
+      {
+        "view": "flowSpecsTree",
+        "contents": "Initialize Flow to plan work in this workspace.\n[Initialize Flow](command:flow.setup)",
+        "when": "!flow.initialized"
+      },
+      {
+        "view": "flowSpecsTree",
+        "contents": "Create your first specification.\n[New specification](command:flow.newSpec)",
+        "when": "flow.initialized"
+      },
+      {
+        "view": "flowWork",
+        "contents": "No running, blocked or ready tasks."
+      },
+      {
+        "view": "flowReview",
+        "contents": "No open review notes."
+      }
+    ]
   },
   "repository": {
     "type": "git",
@@ -220,5 +337,11 @@
   "devDependencies": {
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Flow can edit workspace specifications and launch local development tools."
+    }
   }
 }

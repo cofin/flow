@@ -1,15 +1,10 @@
----
-name: flow-setup
-description: "Use when initializing or aligning Flow in a repository, migrating legacy .agents/ layouts, or scaffolding OKF v0.3 bundles and project skills. Don't use for feature planning (use flow-planning), task execution, or routine knowledge refreshes (use flow-learn)."
----
-
 # Flow Setup
 
 <!-- lifecycle-ownership: owner=flow-setup; operations=setup -->
 
 ## Trigger
 
-Use for Flow `setup` (`/flow-setup` in Antigravity and Cursor, `/flow:flow-setup` in Claude Code and VS Code, `$flow:flow-setup` in Codex CLI, and `flow-setup` in OpenCode). Follow [`../flow/references/setup.md`](../flow/references/setup.md).
+Use for Flow `setup` (`/flow setup` in Antigravity and Cursor, `/flow:flow setup` in Claude Code and VS Code, `$flow:flow setup` in Codex CLI, and the `flow` skill in OpenCode). Follow [`../references/setup.md`](../references/setup.md).
 
 ## Workflow
 
@@ -19,12 +14,12 @@ Use for Flow `setup` (`/flow-setup` in Antigravity and Cursor, `/flow:flow-setup
    - Probe installed host binaries (`uv`, `python3`, `cargo`, `go`, `bun`, `pnpm`, `npm`, `make`, `just`, `pwsh`, `powershell`) alongside repository manifests. Fan out parallel read-only `@researcher` workers (`type_name="self"` with `agents/researcher.md` on Google Antigravity; `model="inherit"`).
 2. **Scaffold Core Context Chapters & OKF v0.3 Bundle (`.agents/bundles/`)**:
    - Initialize `.agents/bundles/index.md` (`okf_version: "0.3"`, `title`, `description`) and frontmatter-free `.agents/bundles/log.md` (`## YYYY-MM-DD`), `product/index.md`, `knowledge/index.md`, `research/index.md`, and `specs/index.md`.
-   - Create core context chapters with `<= 40`-line `<!-- truth: start -->` blocks and zero body `---` separators. Include `product/product.md`, `product/product-guidelines.md`, `product/tech-stack.md`, and `knowledge/workflow.md` using verified host commands from [`../../templates/agent/workflow.md`](../../templates/agent/workflow.md).
+   - Create core context chapters with `<= 40`-line `<!-- truth: start -->` blocks and zero body `---` separators. Include `product/product.md`, `product/product-guidelines.md`, `product/tech-stack.md`, and `knowledge/workflow.md` using verified host commands from [`../../../templates/agent/workflow.md`](../../../templates/agent/workflow.md).
    - Write evidence-backed nested chapters across `knowledge/{architecture,patterns,domains,testing,gotchas,decisions}/` with `sources: [{ id, resource, title }]`, `[^id]:` footnotes, and `verified: [{ by, at }]`. Use parallel domain workers when `>= 2` domains exist.
 3. **Seed Engineering Disciplines, Project Skills, & Subagents**:
-   - Follow [`../multi-harness-plugins/SKILL.md`](../multi-harness-plugins/SKILL.md) and [`../flow-docs/references/agent-context.md`](../flow-docs/references/agent-context.md).
+   - Follow [`multi-harness-plugins.md`](multi-harness-plugins.md) and [`flow-docs/agent-context.md`](flow-docs/agent-context.md).
    - Embed baseline engineering rules into the knowledge and skill set: deep-module design, domain modeling and ADRs, public-interface TDD, bug diagnosis, and present-tense documentation for first-time readers.
-   - Generate domain skills (`.agents/skills/<domain>/SKILL.md` `<= 200` lines + `references/*.md`), review skills (`.agents/skills/review-<domain>/SKILL.md` + `references/checklist.md` + `references/false-positive-suppressions.md`), and `.agents/skills/index.md`. Pair them with project subagents (`.agents/agents/<domain>-reviewer.md` and `.agents/agents/<domain>-specialist.md`) using H1 headings, `mainAgent: false`, `subagent: true`, `model: inherit`, and `commandExecutionPolicy: sandbox`.
+   - Generate domain skills (`.agents/skills/<domain>/SKILL.md` `<= 200` lines + `references/*.md`), review skills (`.agents/skills/review-<domain>/SKILL.md` + `flow-setup/checklist.md` + `flow-setup/false-positive-suppressions.md`), and `.agents/skills/index.md`. Pair them with project subagents (`.agents/agents/<domain>-reviewer.md` and `.agents/agents/<domain>-specialist.md`) using H1 headings, `mainAgent: false`, `subagent: true`, `model: inherit`, and `commandExecutionPolicy: sandbox`.
 4. **Worktrees, Permissions, `Stop` Hooks, `AGENTS.md`, & Setup State**:
    - Ask once whether `.agents/` is **`shared`** (tracked in Git, Recommended) or **`local-only`** (stealth mode via `.git/info/exclude`). In linked `git worktree` checkouts, edit worktree `.agents/` when `shared` or the primary checkout's `.agents/` when `local-only`, and verify `.venv` / `node_modules` symlinks.
    - Offer opt-in non-destructive harness permissions (`.claude/settings.local.json` with backup, Codex `writable_roots`, `.cursor/hooks.json`, `opencode.json`). Update root `AGENTS.md` (preserving `<!-- project-customization: start -->` blocks) and write `.agents/setup-state.json` (`okf_version: "0.3"`, `workflow_preferences.ignore_policy`, `workflow_preferences.model_routing: "auto"`).

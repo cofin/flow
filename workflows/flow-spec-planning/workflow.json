@@ -5,6 +5,9 @@
   "args": {
     "type": "object",
     "properties": {
+      "host_slots": {"type": "integer", "description": "Available host workers after other active turns."},
+      "quota_confirmed": {"type": "boolean", "description": "User approved continuing this run at low quota."},
+      "allow_model_fallback": {"type": "boolean", "description": "User approved a fallback model after a capacity error."},
       "flow_id": {
         "type": "string",
         "description": "Flow identifier under .agents/bundles/specs/<flow_id>."
@@ -43,12 +46,12 @@
       "worksheet_format": {
         "type": "string",
         "enum": ["full", "compact"],
-        "description": "Task worksheet structure (default full)."
+        "description": "Task worksheet structure (default compact)."
       },
       "review": {
         "type": "string",
-        "enum": ["single", "per_chapter", "none"],
-        "description": "Independent spec review mode (default single)."
+        "enum": ["auto", "single", "per_chapter", "none"],
+        "description": "Independent spec review mode (auto combines up to four chapters)."
       },
       "mode": {
         "type": "string",
@@ -61,11 +64,11 @@
       },
       "planner_model": {
         "type": "string",
-        "description": "Preferred planner model option (default inherit when session is Pro/Pro-Next, or pass pro when session is Flash; falls back to flash on quota)."
+        "description": "Preferred planner model option (default inherit when session is Pro/Pro-Next, or pass pro when session is Flash; fallback requires explicit approval)."
       },
       "reviewer_model": {
         "type": "string",
-        "description": "Preferred spec-reviewer model option (default inherit when session is Pro/Pro-Next, or pass pro when session is Flash; falls back to flash on quota)."
+        "description": "Preferred spec-reviewer model option (default inherit when session is Pro/Pro-Next, or pass pro when session is Flash; fallback requires explicit approval)."
       },
       "planner_agent": {
         "type": "string",

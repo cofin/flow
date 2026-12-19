@@ -55,7 +55,7 @@ low_signal_tests:
   3. **Bulk Layer Tests**: Writing all tests before any implementation. Work one task at a time: one public interface, one test, one minimal implementation per cycle.
 - **Canonical Test Modules Only**: Add tests to the existing test file for the module under test; never create standalone `test_*remediation*.py` or `test_*audit*.py` files.
 - **Fast Chapter Check (`< 60s`) vs. Full Release Check (`> 60s`)**: Group edits across the active chapter (`<= 4` tasks per worker) so shared files are edited once.
-- **Chapter Check Cadence**: Run the fast chapter check (`make lint` plus targeted unit tests in `< 60s`) once per chapter; run the full suite (`> 60s`) once at `/flow:finish` or CI.
+- **Chapter Check Cadence**: Run the fast chapter check (`make lint` plus targeted unit tests in `< 60s`) once per chapter; run the full suite (`> 60s`) once at `/flow finish` or CI.
 
 ## 2. Bug Diagnosis Loop
 
@@ -81,11 +81,11 @@ When diagnosing a hard bug, test failure, or performance regression, run these s
    - Tag temporary debug logs with a unique prefix (`[DEBUG-a4f2]`) for easy cleanup.
    - For performance regressions, measure a baseline (profiler, timing harness, query plan) before bisecting.
 5. **Public Interface Regression Test & Narrow Fix**:
-   - Turn the minimized repro into a failing regression test at the public interface (if none can exercise the bug, note the gap in `## Notes & Discoveries` and route to `/flow:revise`).
+   - Turn the minimized repro into a failing regression test at the public interface (if none can exercise the bug, note the gap in `## Notes & Discoveries` and route to `/flow revise`).
    - Watch the regression test fail, apply the minimal fix, watch it pass, and re-run the Stage 1 command against the original scenario.
 6. **Cleanup**:
    - Remove all `[DEBUG-...]` logs, delete throwaway files in `.agents/scratch/`, and state the confirmed root cause in the commit message and `## Notes & Discoveries`.
-   - **Stop-Loop Limit**: If 3 fixes fail in a row, stop, mark the task `state: blocked`, and route to `/flow:revise`.
+   - **Stop-Loop Limit**: If 3 fixes fail in a row, stop, mark the task `state: blocked`, and route to `/flow revise`.
 
 ## 3. Verification & Finding Decisions
 
@@ -103,7 +103,7 @@ When diagnosing a hard bug, test failure, or performance regression, run these s
   - Default cohesive single features to `has_chapters: false`. Split into `chapters/` (`ch01..chNN`) only for staged checkpoints, parallel subsystems, or `empirical_dependent` triggers, with no artificial caps on task count, `read_set`, `files`, or `estimated_loc`.
   - Allow `compact` worksheets for straightforward tasks, and author multi-chapter specs in parallel Chapter Planner subagents.
 - **Current-State Markdown Sync**:
-  - When a chapter completes (`/flow:implement`) or a plan changes (`/flow:revise`), rewrite `chapters/<ch_id>/spec.md`, `chapters/index.md`, root `specs/<flow_id>/spec.md` (`## 6. Current State & Remaining Plan Snapshot`), `.agents/bundles/knowledge/**`, and `docs/**` in place in present tense *before* review.
+  - When a chapter completes (`/flow implement`) or a plan changes (`/flow revise`), rewrite `chapters/<ch_id>/spec.md`, `chapters/index.md`, root `specs/<flow_id>/spec.md` (`## 6. Current State & Remaining Plan Snapshot`), `.agents/bundles/knowledge/**`, and `docs/**` in place in present tense *before* review.
   - Living Markdown states current reality, remaining work, and the full plan; chronological history belongs in `.agents/bundles/log.md` and signed Git commits.
 - **Model Routing & Packaged Workflows ([`orchestration.md`](orchestration.md))**:
   - Resolve `(model, effort)` via `flow models route --json`. Planning, independent spec review, semantic validation, and adversarial review use the strongest model (`strong`); stamp `planning_quality: degraded` and `planning_degraded_reason` (`planned_with_model`) only when the route returns `degraded: true`.

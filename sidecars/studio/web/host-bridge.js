@@ -8,9 +8,27 @@
  *   4. Standalone Loopback Server (`npx --yes --package github:cofin/flow flow-studio` HTTP + SSE)
  */
 (function initFlowHostBridge() {
+  const sdk = window.__FLOW_MCP_APP__ && window.__MCP_EXT_APPS__;
+  const app = sdk ? new sdk.App({ name: "Flow Studio", version: "1" }, {}) : null;
+  let connected;
+  let calls = 0;
+  const queue = [];
+  async function studioRequest(route, data) {
+    await connected;
+    if (calls >= 4) await new Promise(resolve => queue.push(resolve));
+    else calls++;
+    try {
+      const result = await app.callServerTool({ name: "flow_studio_api", arguments: { route, data } });
+      if (result.isError) throw new Error(result.content?.[0]?.text || "Studio request failed");
+      return result.structuredContent.value;
+    } finally {
+      if (queue.length) queue.shift()();
+      else calls--;
+    }
+  }
   const vscodeApi = typeof window.acquireVsCodeApi === "function" ? window.acquireVsCodeApi() : null;
   const isSidecar = Boolean(window.sidecar && !vscodeApi && !window.__FLOW_STANDALONE__);
-  const hostKind = vscodeApi ? "vscode" : isSidecar ? "antigravity" : "standalone";
+  const hostKind = app ? "mcp" : vscodeApi ? "vscode" : isSidecar ? "antigravity" : "standalone";
   const READ_TIMEOUT_MS = 15_000;
 
   const READ_API_ROUTES = new Set([
@@ -182,7 +200,7 @@
       }
     });
   } else if (
-    !isSidecar &&
+    !app && !isSidecar &&
     urlParams.get("sse") !== "0" &&
     typeof window.EventSource === "function"
   ) {
@@ -219,6 +237,7 @@
    * @param {Record<string, any>} [payload]
    */
   async function api(routePath, payload = {}) {
+    if (app) return studioRequest(routePath, payload);
     const enrichedPayload = { ...payload };
     const convId =
       enrichedPayload.conversationId ||
@@ -319,6 +338,10 @@
     const message = String(options.message || "").trim();
     if (!message) return { sent: false, reason: "Empty command" };
 
+    if (app && capabilities.canSendMessage) {
+      await app.sendMessage({ role: "user", content: [{ type: "text", text: message }] });
+      return { sent: true, mode: "mcp" };
+    }
     if (options.targetHarness && options.targetHarness !== "host") {
       const run = await api("/api/harness-dispatch", {
         workspacePath: options.workspacePath,
@@ -387,6 +410,10 @@
   async function attachContext(text) {
     const clean = String(text || "").trim();
     if (!clean) return { attached: false };
+    if (app && capabilities.canUpdateContext) {
+      await app.updateModelContext({ content: [{ type: "text", text: clean }] });
+      return { attached: true };
+    }
     await copyText(clean);
     return { attached: false, copied: true };
   }
@@ -499,6 +526,19 @@
     return uris.length > 0 ? uris[0] : null;
   }
 
+  if (app) {
+    const applyContext = ctx => {
+      if (ctx?.theme) sdk.applyDocumentTheme(ctx.theme);
+      if (ctx?.styles?.variables) sdk.applyHostStyleVariables(ctx.styles.variables);
+    };
+    app.onhostcontextchanged = applyContext;
+    connected = app.connect().then(() => {
+      applyContext(app.getHostContext());
+      const caps = app.getHostCapabilities() || {};
+      capabilities.canSendMessage = Boolean(caps.message);
+      capabilities.canUpdateContext = Boolean(caps.updateModelContext);
+    });
+  }
   window.flowHost = {
     kind: hostKind,
     isCompanionView:

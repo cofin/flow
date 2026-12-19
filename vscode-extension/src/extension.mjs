@@ -12,10 +12,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildEntrypointCommand, detectWorkspacePython } from "../../sidecars/studio/bridges/python.mjs";
+import { resolveContainedPath } from "../../sidecars/studio/core/containment.mjs";
 import { toPosixRelative } from "../../sidecars/studio/core/fs-io.mjs";
 import { adaptPromptForHarness, formatFlowOperationPrompt } from "../../sidecars/studio/core/harness-skills.mjs";
+import { validateOkfBundle } from "../../sidecars/studio/knowledge/okf-v03.mjs";
 import { StudioApiService } from "../../sidecars/studio/router.mjs";
 import { BundleSnapshotBuilder } from "../../sidecars/studio/snapshot.mjs";
+import { SpecEngine, taskRefPath } from "../../sidecars/studio/spec/spec-engine.mjs";
 import { SpecFeedbackStore } from "../../sidecars/studio/spec/feedback.mjs";
 
 const EXT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -25,7 +28,14 @@ const STUDIO_WEB_DIR = fs.existsSync(path.join(EXT_DIR, "web", "index.html"))
   ? path.join(EXT_DIR, "web")
   : path.join(PLUGIN_ROOT, "sidecars", "studio", "web");
 
-const REVIEWABLE_MD_RE = /\/\.agents\/bundles\/(specs|knowledge|research)\/.*\.md$/i;
+function isReviewable(vscode, document) {
+  if (!document?.uri?.fsPath?.endsWith(".md")) return false;
+  const ws = resolveUriWorkspaceRoot(vscode, document.uri);
+  if (!ws) return false;
+  const relative = toPosixRelative(ws, document.uri.fsPath);
+  const prefix = getCachedSnapshot(ws).bundleRoot + "/";
+  return relative.startsWith(prefix) && /^(specs|knowledge|research)\//.test(relative.slice(prefix.length));
+}
 const REFRESH_DEBOUNCE_MS = 300;
 
 /** @type {StudioApiService | null} */
@@ -155,8 +165,9 @@ function flushWebviewQueue() {
 }
 
 class SpecsTreeProvider {
-  constructor(vscode) {
+  constructor(vscode, view) {
     this.vscode = vscode;
+    this.view = view;
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
   }
@@ -169,105 +180,80 @@ class SpecsTreeProvider {
     return element;
   }
 
-  async getChildren(element) {
-    const ws = resolveWorkspaceRoot(this.vscode);
-    const snap = getCachedSnapshot(ws);
-    if (!snap.bundleInitialized) {
-      const setupPrompt = formatFlowOperationPrompt("setup");
-      const empty = new this.vscode.TreeItem(
-        "No .agents/bundles found — initialize Flow",
-        this.vscode.TreeItemCollapsibleState.None,
-      );
-      empty.command = {
-        command: "flow.dispatchTask",
-        title: "Initialize Flow (flow-setup)",
-        arguments: [{ prompt: setupPrompt, workspacePath: ws }],
-      };
-      return [empty];
+  getChildren(parent) {
+    const vscode = this.vscode;
+    const workspacePath = parent?.workspacePath || resolveWorkspaceRoot(vscode);
+    const snap = getCachedSnapshot(workspacePath);
+    if (!snap.bundleInitialized) return [];
+    const active = snap.specs.find((s) => s.flowId === snap.activeFlowId) || snap.specs[0];
+    const { None, Expanded, Collapsed } = vscode.TreeItemCollapsibleState;
+
+    function row(kind, flowId, data, expandable = false) {
+      const task = kind === "flowTask";
+      const label = task ? `${data.shortId} · ${data.title}` : data.title;
+      const item = new vscode.TreeItem(label, expandable ? (data === active ? Expanded : Collapsed) : None);
+      const target = { flowId, workspacePath, relPath: data.relPath };
+      Object.assign(item, target, { [kind]: data, contextValue: kind });
+      item.iconPath = iconForState(vscode, data.state);
+      item.description = task ? data.state : `${data.completedTasks}/${data.totalTasks} · ${data.state}`;
+      if (data.unresolvedComments) item.description += ` · ${data.unresolvedComments} notes`;
+      item.tooltip = [label, data.relPath, data.claimedBy].filter(Boolean).join("\n");
+      item.command = { command: "flow.openStudio", title: "Read in Studio", arguments: [target] };
+      return item;
     }
 
-    if (!element) {
-      if (snap.specs.length === 0) {
-        const empty = new this.vscode.TreeItem(
-          "No active specs — click + to draft one",
-          this.vscode.TreeItemCollapsibleState.None,
-        );
-        empty.command = { command: "flow.newSpec", title: "New Spec" };
-        return [empty];
-      }
-      return snap.specs.map((spec) => {
-        const hasChildren = (spec.chapters?.length || 0) > 0 || (spec.tasks?.length || 0) > 0;
-        const item = new this.vscode.TreeItem(
-          spec.title || spec.flowId,
-          hasChildren ? this.vscode.TreeItemCollapsibleState.Expanded : this.vscode.TreeItemCollapsibleState.None,
-        );
-        const notesSuffix = spec.unresolvedComments > 0 ? ` · ${spec.unresolvedComments} notes` : "";
-        item.description = `${spec.state} · ${spec.completedTasks}/${spec.totalTasks}${notesSuffix}`;
-        item.iconPath = iconForState(this.vscode, spec.state);
-        item.contextValue = "flowSpec";
-        item.flowSpec = spec;
-        item.workspacePath = ws;
-        const absPath = path.join(ws, spec.relPath);
-        item.command = {
-          command: "vscode.open",
-          title: "Open Spec",
-          arguments: [this.vscode.Uri.file(absPath)],
-        };
-        return item;
-      });
+    if (this.view === "flowReview") {
+      const store = new SpecFeedbackStore(workspacePath);
+      return snap.specs.flatMap((spec) => store.listForFlow(spec.flowId)
+        .filter((note) => !note.parentCommentId && !note.resolved)
+        .map((note) => {
+          const item = new vscode.TreeItem(note.body.split("\n")[0], None);
+          item.description = spec.title;
+          item.tooltip = note.body;
+          item.iconPath = makeIcon(vscode, "comment-discussion");
+          const target = { workspacePath, relPath: note.relPath || spec.relPath, line: note.startLine };
+          item.command = { command: "flow.openSource", title: "Open Note", arguments: [target] };
+          return item;
+        }));
     }
 
-    if (element.flowSpec) {
-      const spec = element.flowSpec;
-      if (Array.isArray(spec.chapters) && spec.chapters.length > 0) {
-        return spec.chapters.map((ch) => {
-          const hasTasks = Array.isArray(ch.tasks) && ch.tasks.length > 0;
-          const chItem = new this.vscode.TreeItem(
-            ch.title || ch.chapterId,
-            hasTasks ? this.vscode.TreeItemCollapsibleState.Collapsed : this.vscode.TreeItemCollapsibleState.None,
-          );
-          const notesSuffix = ch.unresolvedComments > 0 ? ` · ${ch.unresolvedComments} notes` : "";
-          chItem.description = `${ch.state} · ${ch.completedTasks}/${ch.totalTasks}${notesSuffix}`;
-          chItem.iconPath = iconForState(this.vscode, ch.state);
-          chItem.contextValue = "flowChapter";
-          chItem.flowChapter = ch;
-          chItem.flowId = spec.flowId;
-          chItem.workspacePath = ws;
-          if (ch.relPath) {
-            chItem.command = {
-              command: "vscode.open",
-              title: "Open Chapter Spec",
-              arguments: [this.vscode.Uri.file(path.join(ws, ch.relPath))],
-            };
-          }
-          return chItem;
+    if (this.view === "flowWork") {
+      if (!active) return [];
+      const { next_runnable: next } = new SpecEngine(workspacePath).status(active.flowId);
+      const ready = new Set(next?.ready_tasks.map((t) => t.id));
+      return (active.chapters.length ? active.chapters.flatMap((ch) => ch.tasks) : active.tasks)
+        .filter((task) => ready.has(task.id) || ["in_progress", "blocked"].includes(task.state))
+        .map((task) => {
+          const item = row("flowTask", active.flowId, task);
+          if (ready.has(task.id)) item.description = "ready";
+          return item;
         });
-      }
-      return (spec.tasks || []).map((t) => this.#buildTaskItem(ws, t));
     }
 
-    if (element.flowChapter) {
-      return (element.flowChapter.tasks || []).map((t) => this.#buildTaskItem(ws, t));
+    if (!parent) return snap.specs.map((s) => row("flowSpec", s.flowId, s, s.chapters.length || s.tasks.length));
+    if (parent.flowSpec?.chapters.length) {
+      return parent.flowSpec.chapters.map((ch) => row("flowChapter", parent.flowId, ch, ch.tasks.length));
     }
-
-    return [];
+    return (parent.flowChapter || parent.flowSpec)?.tasks.map((task) => row("flowTask", parent.flowId, task)) || [];
   }
+}
 
-  #buildTaskItem(ws, task) {
-    const item = new this.vscode.TreeItem(
-      `${task.shortId}: ${task.title}`,
-      this.vscode.TreeItemCollapsibleState.None,
-    );
-    item.description = task.state;
-    item.iconPath = iconForState(this.vscode, task.state);
-    item.contextValue = "flowTask";
-    const absPath = path.join(ws, task.relPath);
-    item.command = {
-      command: "vscode.open",
-      title: "Open Task Worksheet",
-      arguments: [this.vscode.Uri.file(absPath)],
-    };
-    return item;
+function requireSavedSpec(vscode, workspacePath, relPath) {
+  if (vscode.workspace.isTrusted === false) throw new Error("Trust this workspace before saving a specification.");
+  if (!listVscodeWorkspacePaths(vscode).includes(workspacePath)) throw new Error("Open this workspace before saving.");
+  const engine = new SpecEngine(workspacePath);
+  const file = path.resolve(engine.effectiveRoot, relPath);
+  const relative = path.relative(engine.specsDir, file);
+  const flow = relative.split(path.sep)[0];
+  if (!flow || relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("Invalid specification path.");
+  const targets = [file, path.join(engine.specsDir, flow, "spec.md")];
+  if (path.basename(path.dirname(file)) === "tasks") targets.push(path.resolve(file, "../../spec.md"));
+  const canonical = new Set(targets.map((target) => fs.realpathSync(target)));
+  for (const doc of vscode.workspace.textDocuments || []) {
+    if (doc.isDirty && doc.uri.scheme === "file" && fs.existsSync(doc.uri.fsPath)
+        && canonical.has(fs.realpathSync(doc.uri.fsPath))) {
+      throw new Error(`Save or discard unsaved Markdown edits in ${doc.uri.fsPath} before saving in Studio.`);
+    }
   }
 }
 
@@ -284,20 +270,22 @@ class SpecCodeLensProvider {
 
   async provideCodeLenses(document) {
     const fsPath = String(document?.uri?.fsPath || "").replace(/\\/g, "/");
-    if (!fsPath.includes("/.agents/bundles/specs/") || !fsPath.endsWith("/spec.md")) {
+    if (!fsPath.includes("/specs/") || !/\/(spec|tasks\/[^/]+)\.md$/.test(fsPath)) {
       return [];
     }
     const docWorkspace = resolveUriWorkspaceRoot(this.vscode, document.uri) || resolveWorkspaceRoot(this.vscode);
     const relPath = docWorkspace ? toPosixRelative(docWorkspace, document.uri.fsPath) : "";
+    if (!relPath.startsWith(getCachedSnapshot(docWorkspace).bundleRoot + "/specs/")) return [];
     const text = typeof document.getText === "function" ? document.getText() : "";
     const flowId =
       text.match(/^flow_id:\s*["']?([^#"'\r\n]+)["']?/m)?.[1]?.trim() ||
       relPath.match(/specs\/([^/]+)/)?.[1] ||
       "spec";
-    const curChapter = text.match(/^current_chapter:\s*["']?([^#"'\r\n]+)["']?/m)?.[1]?.trim() || "";
+    const curChapter = text.match(/^chapter_id:\s*["']?([^#"'\r\n]+)["']?/m)?.[1]?.trim() || "";
     const topRange = new this.vscode.Range(0, 0, 0, 0);
 
-    const implCmd =
+    const taskId = relPath.includes("/tasks/") && text.match(/^id:\s*["']?([^#"'\r\n]+)/m)?.[1]?.trim();
+    const implCmd = taskId ? formatFlowOperationPrompt("implement", { target: `${flowId} ${taskId}` }) :
       curChapter && curChapter !== "null"
         ? formatFlowOperationPrompt("implement", { target: `${flowId} ${curChapter}` })
         : formatFlowOperationPrompt("implement", { target: flowId });
@@ -315,7 +303,7 @@ class SpecCodeLensProvider {
 
     const lenses = [
       new this.vscode.CodeLens(topRange, {
-        title: curChapter && curChapter !== "null" ? `Implement ${curChapter}` : "Implement Flow",
+        title: taskId ? "Implement Task" : curChapter && curChapter !== "null" ? `Implement ${curChapter}` : "Implement All Ready",
         command: "flow.dispatchTask",
         arguments: [{ prompt: implCmd, workspacePath: docWorkspace }],
       }),
@@ -371,8 +359,7 @@ class SpecCommentController {
     this.controller = vscode.comments.createCommentController("flowSpecReview", "Flow Spec Review");
     this.controller.commentingRangeProvider = {
       provideCommentingRanges: (document) => {
-        const fsPath = String(document?.uri?.fsPath || "").replace(/\\/g, "/");
-        if (!REVIEWABLE_MD_RE.test(fsPath)) return [];
+        if (!isReviewable(vscode, document)) return [];
         const lastLine = Math.max(0, Number(document.lineCount || 1) - 1);
         return [new vscode.Range(0, 0, lastLine, 0)];
       },
@@ -406,7 +393,7 @@ class SpecCommentController {
   refreshDocument(document) {
     if (!this.controller || !document?.uri?.fsPath) return;
     const fsPath = String(document.uri.fsPath).replace(/\\/g, "/");
-    if (!REVIEWABLE_MD_RE.test(fsPath)) return;
+    if (!isReviewable(this.vscode, document)) return;
 
     const ws = resolveUriWorkspaceRoot(this.vscode, document.uri) || resolveWorkspaceRoot(this.vscode);
     const relPath = toPosixRelative(ws, document.uri.fsPath);
@@ -601,7 +588,36 @@ export async function activateWithVscode(context, vscode) {
     }
   };
 
-  const specsTree = new SpecsTreeProvider(vscode);
+  const trees = ["flowSpecsTree", "flowWork", "flowReview"].map((id) => new SpecsTreeProvider(vscode, id));
+  const diagnostics = vscode.languages.createDiagnosticCollection?.("Flow");
+  if (diagnostics) context.subscriptions.push(diagnostics);
+  const validatePlan = (ws, flowId, checkLinks = false) => {
+    if (!flowId || !diagnostics) return;
+    diagnostics.clear();
+    const engine = new SpecEngine(ws);
+    const { findings } = engine.preflight(flowId);
+    if (checkLinks) {
+      const report = validateOkfBundle(engine.bundleDir, { workspaceRoot: ws });
+      for (const issue of report.findings) {
+        if (issue.path.startsWith(`specs/${flowId}/`) && issue.level !== "info") {
+          findings.push({ ...issue, path: path.join(engine.bundleRel, issue.path), severity: issue.level });
+        }
+      }
+    }
+    const byPath = new Map();
+    for (const issue of findings) {
+      const items = byPath.get(issue.path) || [];
+      const level = issue.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning;
+      const line = Math.max(0, (issue.line || 1) - 1);
+      const diagnostic = new vscode.Diagnostic(new vscode.Range(line, 0, line, 3), issue.message, level);
+      diagnostic.source = "Flow";
+      diagnostic.code = issue.code;
+      items.push(diagnostic);
+      byPath.set(issue.path, items);
+    }
+    for (const [file, items] of byPath) diagnostics.set(vscode.Uri.file(path.join(ws, file)), items);
+    return findings.length;
+  };
   const codeLensProvider = new SpecCodeLensProvider(vscode);
 
   const statusBarItem =
@@ -617,6 +633,7 @@ export async function activateWithVscode(context, vscode) {
     if (!statusBarItem) return;
     const ws = resolveWorkspaceRoot(vscode);
     const snap = getCachedSnapshot(ws);
+    void vscode.commands.executeCommand?.("setContext", "flow.initialized", snap.bundleInitialized);
     if (!snap.bundleInitialized) {
       statusBarItem.hide?.();
       return;
@@ -635,7 +652,7 @@ export async function activateWithVscode(context, vscode) {
 
   const refreshAllViews = (ws = null) => {
     invalidateSnapshots(ws);
-    specsTree.refresh();
+    for (const tree of trees) tree.refresh();
     codeLensProvider.refresh();
     refreshStatusBar();
   };
@@ -684,7 +701,7 @@ export async function activateWithVscode(context, vscode) {
   };
 
   context.subscriptions.push(
-    vscode.window.registerTreeDataProvider("flowSpecsTree", specsTree),
+    ...trees.map((tree) => vscode.window.registerTreeDataProvider(tree.view, tree)),
     vscode.languages.registerCodeLensProvider({ language: "markdown", scheme: "file" }, codeLensProvider),
   );
 
@@ -695,7 +712,14 @@ export async function activateWithVscode(context, vscode) {
   }
   if (typeof vscode.workspace?.onDidSaveTextDocument === "function") {
     context.subscriptions.push(
-      vscode.workspace.onDidSaveTextDocument((doc) => commentController.refreshDocument(doc)),
+      vscode.workspace.onDidSaveTextDocument((doc) => {
+        commentController.refreshDocument(doc);
+        const ws = resolveUriWorkspaceRoot(vscode, doc.uri);
+        if (!ws || doc.languageId !== "markdown") return;
+        const rel = toPosixRelative(ws, doc.uri.fsPath);
+        const spec = getCachedSnapshot(ws).specs.find((s) => rel.startsWith(path.posix.dirname(s.relPath) + "/"));
+        if (spec) validatePlan(ws, spec.flowId);
+      }),
     );
   }
 
@@ -801,9 +825,12 @@ export async function activateWithVscode(context, vscode) {
           ) {
             syncActiveWorkspace(reqPayload.workspacePath.trim(), false);
           }
+          if (msg.routePath === "/api/spec-save") {
+            requireSavedSpec(vscode, service.resolveWorkspace(reqPayload), reqPayload.relPath);
+          }
           if (msg.routePath === "/api/models-and-quota") await syncVsCodeModels(service);
           const result = await service.handleApi(msg.routePath, reqPayload);
-          if (msg.routePath === "/api/review-comments" || msg.routePath === "/api/sync") {
+          if (["/api/review-comments", "/api/sync", "/api/spec-save"].includes(msg.routePath)) {
             refreshAllViews();
             commentController.refreshOpenDocuments();
           }
@@ -831,8 +858,13 @@ export async function activateWithVscode(context, vscode) {
         return;
       }
       if (msg.type === "openFile" && msg.absPath) {
-        const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(msg.absPath));
-        await vscode.window.showTextDocument(doc);
+        const uri = vscode.Uri.file(msg.absPath);
+        const workspacePath = resolveUriWorkspaceRoot(vscode, uri);
+        if (workspacePath) {
+          await vscode.commands.executeCommand("flow.openSource", {
+            workspacePath, relPath: toPosixRelative(workspacePath, msg.absPath), line: msg.line,
+          });
+        }
       }
     });
     panel.webview.html = buildWebviewHtml(vscode, panel.webview, resolveWorkspaceRoot(vscode));
@@ -840,6 +872,59 @@ export async function activateWithVscode(context, vscode) {
   };
 
   context.subscriptions.push(
+    vscode.commands.registerCommand("flow.setup", () =>
+      routePromptToHostHarness(vscode, resolveWorkspaceRoot(vscode), formatFlowOperationPrompt("setup"))),
+    vscode.commands.registerCommand("flow.openSource", async (arg) => {
+      if (!arg?.workspacePath || !arg?.relPath) return;
+      const target = resolveContainedPath(arg.workspacePath, arg.relPath);
+      if (!target) throw new Error("Document lies outside this workspace.");
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(target));
+      const line = Math.max(0, (arg.line || 1) - 1);
+      await vscode.window.showTextDocument(doc, { selection: new vscode.Range(line, 0, line, 0) });
+    }),
+    vscode.commands.registerCommand("flow.showGraph", (arg) =>
+      vscode.commands.executeCommand("flow.openStudio", { ...arg, subView: "dag" })),
+    vscode.commands.registerCommand("flow.openOwned", async (arg) => {
+      if (!arg?.flowTask) return;
+      const engine = new SpecEngine(arg.workspacePath);
+      const spec = engine.readSpec(arg.flowId);
+      const task = [...spec.tasks, ...spec.chapters.flatMap((ch) => ch.tasks)].find((t) => t.id === arg.flowTask.id);
+      if (!task) throw new Error("Task no longer exists.");
+      const paths = [...new Set([...task.files, ...task.tests].map(taskRefPath))];
+      const choices = paths.filter((file) => fs.existsSync(resolveContainedPath(arg.workspacePath, file) || ""));
+      if (!choices.length) return vscode.window.showInformationMessage("No owned files exist yet.");
+      const relPath = choices.length === 1 ? choices[0] : await vscode.window.showQuickPick(choices);
+      if (relPath) await vscode.commands.executeCommand("flow.openSource", { workspacePath: arg.workspacePath, relPath });
+    }),
+    vscode.commands.registerCommand("flow.verifyTask", async (arg) => {
+      if (!arg?.flowTask) return;
+      const prompt = formatFlowOperationPrompt("review", {
+        target: arg.flowTask.id,
+        body: `Run the verification in ${arg.relPath}. Report results without modifying source or task state.`,
+      });
+      await routePromptToHostHarness(vscode, arg.workspacePath, prompt, "read-only");
+    }),
+    vscode.commands.registerCommand("flow.diff", async (arg) => {
+      if (!arg?.workspacePath || !arg.relPath) return;
+      const target = resolveContainedPath(arg.workspacePath, arg.relPath);
+      if (!target) throw new Error("Document lies outside this workspace.");
+      const git = await vscode.extensions.getExtension("vscode.git")?.activate();
+      const api = git?.getAPI(1);
+      const uri = vscode.Uri.file(target);
+      const repo = api?.getRepository(uri);
+      if (!repo || !(await repo.show("HEAD", target).catch(() => null))) {
+        return vscode.window.showInformationMessage("This specification has no version in HEAD.");
+      }
+      await vscode.commands.executeCommand("vscode.diff", api.toGitUri(uri, "HEAD"), uri, `${path.basename(target)} · HEAD ↔ Working Tree`);
+    }),
+    vscode.commands.registerCommand("flow.validatePlan", async () => {
+      const ws = resolveWorkspaceRoot(vscode);
+      const snap = getCachedSnapshot(ws);
+      const active = snap.activeFlowId || snap.specs[0]?.flowId;
+      if (!active) return vscode.window.showInformationMessage("Open a specification first.");
+      if (validatePlan(ws, active, true)) return vscode.commands.executeCommand("workbench.actions.view.problems");
+      return vscode.window.showInformationMessage(`${active} passed Flow preflight.`);
+    }),
     vscode.commands.registerCommand("flow.openStudio", async (arg) => {
       const spec = arg?.flowSpec || null;
       const targetWs =
@@ -856,6 +941,7 @@ export async function activateWithVscode(context, vscode) {
           flowId,
           relPath,
           tab: arg?.tab || "review",
+          subView: arg?.subView || "document",
         });
       }
     }),
@@ -931,7 +1017,9 @@ export async function activateWithVscode(context, vscode) {
 
     vscode.commands.registerCommand("flow.dispatchTask", async (arg) => {
       let prompt = arg?.prompt || "";
-      if (!prompt && arg?.flowChapter && arg?.flowId) {
+      if (!prompt && arg?.flowTask) {
+        prompt = formatFlowOperationPrompt("implement", { target: `${arg.flowId} ${arg.flowTask.id}` });
+      } else if (!prompt && arg?.flowChapter && arg?.flowId) {
         prompt = formatFlowOperationPrompt("implement", {
           target: `${arg.flowId} ${arg.flowChapter.chapterId}`,
         });

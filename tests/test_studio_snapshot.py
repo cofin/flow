@@ -181,7 +181,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         assert spec["completedTasks"] == 1
         assert spec["totalTasks"] == 2
         assert spec["recommendedAction"]["command"] == (
-            "Use the flow-execution skill to implement idempotent-webhooks ch01-dedup-store."
+            "Use the flow skill to implement idempotent-webhooks ch01-dedup-store."
         )
 
         spec_rel = ".agents/bundles/specs/idempotent-webhooks/spec.md"
@@ -208,7 +208,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
         )
         assert added["comment"]["startLine"] == 12
         assert "Specify a 7-day TTL" in added["revisePrompt"]
-        assert "Use the flow-planning skill to revise idempotent-webhooks in present tense." in added["revisePrompt"]
+        assert "Use the flow skill to revise idempotent-webhooks in present tense." in added["revisePrompt"]
 
         created = _post_json(
             f"{base_url}/api/create-spec",
@@ -223,7 +223,7 @@ def test_standalone_studio_server_snapshot_review_and_spec_creation(tmp_path: Pa
             auth,
         )
         assert created["flowId"] == "ledger-reconciliation"
-        assert "Use the flow-planning skill to plan specification ledger-reconciliation" in created["dispatchCommand"]
+        assert "Use the flow skill to plan specification ledger-reconciliation" in created["dispatchCommand"]
         assert (ws / created["relPath"]).is_file()
 
         cat_hits = _post_json(
@@ -1558,9 +1558,18 @@ def test_bundle_graph_no_export_marker_and_ambiguous_links(tmp_path: Path) -> No
     (bundle / "knowledge" / "private").mkdir(parents=True)
     (bundle / "knowledge" / "private" / ".kc-no-export").write_text("", encoding="utf-8")
     (bundle / "knowledge" / "private" / "secret.md").write_text("# Private\n", encoding="utf-8")
-    (bundle / "knowledge" / "a" / "shared.md").write_text("---\ntitle: Shared A\n---\n# Shared A\n", encoding="utf-8")
-    (bundle / "knowledge" / "b" / "shared.md").write_text("---\ntitle: Shared B\n---\n# Shared B\n", encoding="utf-8")
-    (bundle / "index.md").write_text("Link to [[shared]] and [[knowledge/a/shared]].\n", encoding="utf-8")
+    (bundle / "knowledge" / "a" / "shared.md").write_text(
+        "---\ntype: Note\ntitle: Shared A\n---\n# Shared A\n", encoding="utf-8"
+    )
+    (bundle / "knowledge" / "b" / "shared.md").write_text(
+        "---\ntype: Note\ntitle: Shared B\n---\n# Shared B\n", encoding="utf-8"
+    )
+    (bundle / "index.md").write_text("# Catalog", encoding="utf-8")
+    (bundle / "knowledge" / "index.md").write_text("---\ntype: Note\n---\n", encoding="utf-8")
+    (bundle / "untyped.md").write_text("# Plain Markdown", encoding="utf-8")
+    (bundle / "links.md").write_text(
+        "---\ntype: Note\n---\nLink to [[shared]] and [[knowledge/a/shared]].\n", encoding="utf-8"
+    )
 
     graph_uri = (REPO_ROOT / "sidecars" / "studio" / "knowledge" / "bundle-graph.mjs").as_uri()
     js = (
@@ -1577,7 +1586,7 @@ def test_bundle_graph_no_export_marker_and_ambiguous_links(tmp_path: Path) -> No
         check=True,
     )
     out = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert "knowledge/private/secret.md" not in out["paths"]
+    assert out["paths"] == ["knowledge/a/shared.md", "knowledge/b/shared.md", "links.md"]
     assert len(out["lint"]["ambiguous_links"]) == 1
     assert out["lint"]["ambiguous_links"][0]["target"] == "shared"
     assert len(out["lint"]["ambiguous_links"][0]["candidates"]) == 2

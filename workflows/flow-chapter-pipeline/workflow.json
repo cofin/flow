@@ -5,12 +5,15 @@
   "args": {
     "type": "object",
     "properties": {
+      "host_slots": {"type": "integer", "description": "Available host workers after other active turns."},
+      "quota_confirmed": {"type": "boolean", "description": "User approved continuing this run at low quota."},
+      "allow_model_fallback": {"type": "boolean", "description": "User approved a fallback model after a capacity error."},
       "flow_id": {"type": "string", "description": "Flow identifier under .agents/bundles/specs/<flow_id>."},
       "chapter_id": {"type": "string", "description": "Optional chapter directory slug to pin execution."},
       "tasks": {"type": "array", "items": {"type": "string"}, "description": "Optional ordered task worksheet relative paths."},
       "single_chapter": {"type": "boolean", "description": "Pin execution to chapter_id instead of running ready tasks across all ready chapters."},
       "all_ready_chapters": {"type": "boolean", "description": "Run ready tasks across all unblocked chapters."},
-      "workers": {"type": "integer", "description": "Maximum concurrent workers (default 4; clamped 1..12)."},
+      "workers": {"type": "integer", "description": "Maximum concurrent workers (default 4, up to 6 with healthy quota)."},
       "allow_uncommitted": {"type": "boolean", "description": "Allow uncommitted deferred-commit receipts in post-execution OKF validation."},
       "base_commit": {"type": "string", "description": "Base Git commit SHA prior to execution."},
       "bundle_root": {"type": "string", "description": "Bundle root path (default .agents/bundles)."},

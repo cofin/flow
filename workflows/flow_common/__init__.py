@@ -548,6 +548,50 @@ def resolve_dynamic_route(
     }
 
 
+class QuotaPausedError(RuntimeError):
+    """A model declined further dispatches until the coordinator confirms recovery."""
+
+
+def quota_guard(invoke: Callable[..., Awaitable[Any]], args: dict[str, Any]) -> Callable[..., Awaitable[Any]]:
+    """Stop queued turns on capacity failure, leaving already-running agents to finish."""
+    paused = False
+
+    async def guarded(*positional: Any, **kwargs: Any) -> Any:
+        nonlocal paused
+        message = "Quota exhausted. Ask the user to pause or select an available model before resuming."
+        if paused:
+            raise QuotaPausedError(message)
+        try:
+            return await invoke(*positional, **kwargs)
+        except Exception as exc:
+            if args.get("allow_model_fallback") is True or not any(m in str(exc).lower() for m in QUOTA_MARKERS):
+                raise
+            paused = True
+            raise QuotaPausedError(message) from exc
+
+    return guarded
+
+
+def worker_budget(args: dict[str, Any], *routes: dict[str, Any]) -> int:
+    """Limit all delegated turns to remaining host slots and confirmed model capacity."""
+    fractions = [float(r["quota_fraction"]) for r in routes if r.get("quota_fraction") is not None]
+    remaining = min(fractions, default=None)
+    if remaining is not None and (remaining <= 0 or (remaining <= 0.25 and args.get("quota_confirmed") is not True)):
+        reset = next((r["reset_at"] for r in routes if r.get("reset_at")), "unknown")
+        msg = (
+            f"Dispatch paused with {remaining:.0%} quota remaining (reset {reset}). "
+            "Ask the user to pause, change models, reduce workers, or continue. "
+            "Only resume available capacity with quota_confirmed=true after confirmation."
+        )
+        raise RuntimeError(msg)
+    slots = int(args.get("host_slots", 6))
+    if slots < 1:
+        msg = "Dispatch paused until a host slot is available."
+        raise RuntimeError(msg)
+    ceiling = 6 if len(fractions) == len(routes) and remaining is not None and remaining > 0.5 else 4
+    return min(slots, ceiling, max(1, int(args.get("workers") or args.get("max_concurrency") or ceiling)))
+
+
 def load_schema_card(plugin_root: Path, filename: str) -> str:
     """Load an agent schema card verbatim from ``templates/agent/``."""
     card_path = plugin_root / "templates" / "agent" / filename
@@ -717,12 +761,16 @@ def prefetch_seeds(
     *,
     max_files: int = 8,
     end_line: int = 120,
+    cache: dict[tuple[Path, int, int, int], str] | None = None,
     workspace: Path | str | None = None,
 ) -> list[dict[str, str]]:
     """Prefetch bounded line windows from existing seed files using ``call_tool('read_file', ...)``."""
     ws_root = Path(workspace).resolve() if workspace is not None else None
     digests: list[dict[str, str]] = []
-    for raw_path in paths[:max_files]:
+    seen: set[tuple[Path, int, int, int]] = set()
+    for raw_path in paths:
+        if len(digests) >= max_files:
+            break
         raw_str = str(raw_path).strip()
         rel_path = source_ref_path(raw_str)
         if not rel_path:
@@ -740,8 +788,22 @@ def prefetch_seeds(
         elif not target.is_file():
             continue
         try:
-            content = call_tool_fn("read_file", {"Path": str(target), "StartLine": 1, "EndLine": end_line})
-            cleaned = _strip_read_file_framing(str(content))
+            span = re.search(r":(\d+)(?:-(\d+))?$", raw_str)
+            start = max(1, int(span[1])) if span else 1
+            stop = start + end_line - 1
+            if span and span[2]:
+                stop = min(stop, max(start, int(span[2])))
+            key = (target.resolve(), target.stat().st_mtime_ns, start, stop)
+            if key in seen:
+                continue
+            seen.add(key)
+            if cache is not None and key in cache:
+                cleaned = cache[key]
+            else:
+                content = call_tool_fn("read_file", {"Path": str(target), "StartLine": start, "EndLine": stop})
+                cleaned = _strip_read_file_framing(str(content))
+                if cache is not None:
+                    cache[key] = cleaned[:4000]
             digests.append({"path": raw_str, "snippet": cleaned[:4000]})
         except Exception:
             continue
@@ -970,6 +1032,7 @@ class WorkerPool:
         self.all_ready_chapters = bool(all_ready_chapters)
         self.max_loc = max(50, int(max_loc))
         self.max_files = max(1, int(max_files))
+        self._owner = f"agy:{secrets.token_hex(12)}"
         self._latched_chapter: str | None = self.chapter_id
         self._warm_handles: dict[str, tuple[Any, str]] = {}
         self._cli_runner = cli_runner or (lambda root, argv: run_node_cli(root, argv, cwd=self.workspace))
@@ -1014,6 +1077,8 @@ class WorkerPool:
             argv.append("--all-ready-chapters")
         elif active_chapter:
             argv.extend(["--chapter", active_chapter])
+        else:
+            argv.append("--current")
         if exclude_task_ids:
             argv.extend(["--exclude-tasks", ",".join(sorted(exclude_task_ids))])
         if exclude_paths:
@@ -1021,6 +1086,8 @@ class WorkerPool:
         rc, parsed, stdout, stderr = self._cli_runner(self.plugin_root, argv)
         if rc != 0 or not isinstance(parsed, dict):
             raise RuntimeError(f"tasks plan failed (rc={rc}): {stderr or stdout}")
+        if parsed.get("ok") is False:
+            raise RuntimeError(f"Invalid task graph: {parsed.get('findings') or parsed.get('error')}")
         return parsed
 
     def _claim_tasks(self, task_group: dict[str, Any], worker_id: int) -> str | None:
@@ -1036,7 +1103,7 @@ class WorkerPool:
             "--tasks",
             ",".join(task_ids),
             "--by",
-            f"worker-{worker_id}",
+            f"{self._owner}:worker-{worker_id}",
             "--no-release-stale",
             "--root",
             str(self.workspace),
@@ -1046,25 +1113,26 @@ class WorkerPool:
             return None
         claimed = parsed.get("claimed") if isinstance(parsed, dict) else None
         if isinstance(claimed, list) and claimed:
-            self._release_claims([str(tid) for tid in claimed])
+            self._release_claims([str(tid) for tid in claimed], worker_id)
         skipped = parsed.get("skipped") if isinstance(parsed, dict) else None
         return f"spec claim failed (rc={rc}): {json.dumps(skipped) if skipped else (stderr or stdout).strip()[:400]}"
 
-    def _release_claims(self, task_ids: list[str]) -> list[str]:
+    def _release_claims(self, task_ids: list[str], worker_id: int = 0) -> list[str]:
         """Release claims via ``spec release-claim``; return task IDs whose release was not confirmed."""
         unreleased: list[str] = []
         for tid in task_ids:
             argv = ["spec", "release-claim", "--flow", self.flow_id, "--task", tid, "--root", str(self.workspace)]
+            argv.extend(["--by", f"{self._owner}:worker-{worker_id}"])
             rc, parsed, _, _ = self._cli_runner(self.plugin_root, argv)
             if rc != 0 or not isinstance(parsed, dict) or parsed.get("released") is not True:
                 unreleased.append(tid)
         return unreleased
 
-    def _complete_tasks(self, task_group: dict[str, Any], receipt: dict[str, Any]) -> None:
+    def _complete_tasks(self, task_group: dict[str, Any], receipt: dict[str, Any]) -> list[str]:
         """Persist task completion or blocked state without releasing sibling claims."""
         task_ids = self._group_task_ids(task_group)
         if not task_ids:
-            return
+            return []
         raw_status = str(receipt.get("status") or "completed").strip().lower()
         task_status = "completed" if raw_status == "completed" else "blocked"
         commit_sha = str(receipt.get("commit") or "").strip() or None
@@ -1075,6 +1143,7 @@ class WorkerPool:
                 "taskId": tid,
                 "status": task_status,
                 "commit": commit_sha,
+                "verification_evidence": receipt.get("verification_evidence"),
                 "commit_deferred_to_coordinator": deferred,
                 "blocked_reason": blocked_reason if task_status == "blocked" else None,
             }
@@ -1091,7 +1160,18 @@ class WorkerPool:
             "--root",
             str(self.workspace),
         ]
-        self._cli_runner(self.plugin_root, argv)
+        argv.extend(["--by", f"{self._owner}:worker-{receipt['worker_id']}"])
+        rc, result, _, stderr = self._cli_runner(self.plugin_root, argv)
+        if (
+            rc
+            or not isinstance(result, dict)
+            or result.get("ok") is False
+            or result.get("skipped")
+            or result.get("missing")
+        ):
+            raise RuntimeError(f"Task completion rejected: {result or stderr}")
+
+        return [str(cid) for cid in result.get("drained_chapters", []) if _is_valid_slug(str(cid))]
 
     @staticmethod
     def _group_task_ids(task_group: dict[str, Any]) -> list[str]:
@@ -1138,6 +1218,7 @@ class WorkerPool:
     async def run(
         self,
         execute_group: Callable[[dict[str, Any], int], Awaitable[dict[str, Any]] | dict[str, Any]],
+        review_chapter: Callable[[str], Awaitable[None]] | None = None,
     ) -> dict[str, Any]:
         """Run ready task groups across up to ``workers`` concurrent workers."""
         cond = asyncio.Condition()
@@ -1152,6 +1233,9 @@ class WorkerPool:
         claim_failures: list[dict[str, Any]] = []
         release_failures: list[str] = []
 
+        pending: list[dict[str, Any]] = []
+        reviewing: set[str] = set()
+
         async def _worker(worker_id: int) -> None:
             """Claim, run, and record ready task groups until none remain."""
             nonlocal last_plan_summary, plan_error, stopped_reason
@@ -1159,6 +1243,8 @@ class WorkerPool:
                 chosen: dict[str, Any] | None = None
                 async with cond:
                     while True:
+                        if plan_error or stopped_reason == "quota_paused":
+                            return
                         if runtime_lease_lost(self.lease):
                             stopped_reason = "runtime_lease_lost"
                             cond.notify_all()
@@ -1173,8 +1259,13 @@ class WorkerPool:
                                 has_active_unscoped = True
                             inflight_paths.update(active_owned)
                         try:
-                            async with io_lock:
-                                planned = self._plan_tasks(inflight_tasks, inflight_paths)
+                            if pending:
+                                planned = last_plan_summary
+                            else:
+                                planned = await asyncio.to_thread(self._plan_tasks, inflight_tasks, inflight_paths)
+                                if runtime_lease_lost(self.lease):
+                                    continue
+                                pending.extend(planned.get("ready_tasks") or [])
                         except Exception as exc:
                             plan_error = str(exc)
                             cond.notify_all()
@@ -1197,7 +1288,8 @@ class WorkerPool:
                             plan_error = str(preflight.get("reason") or "preflight_failed")
                             cond.notify_all()
                             return
-                        candidates = list(planned.get("ready_tasks") or [])
+                        candidates = list(pending)
+                        pending.clear()
                         if not candidates:
                             candidates = [
                                 item
@@ -1205,7 +1297,7 @@ class WorkerPool:
                                 if isinstance(item, dict) and not item.get("waits_for_inflight")
                             ]
                         if not has_active_unscoped:
-                            for cand in candidates:
+                            for idx, cand in enumerate(candidates):
                                 if not isinstance(cand, dict):
                                     continue
                                 cand_ids = self._group_task_ids(cand)
@@ -1216,6 +1308,7 @@ class WorkerPool:
                                     continue
                                 if not cand_owned.isdisjoint(inflight_paths):
                                     continue
+                                pending.extend(candidates[idx + 1 :])
                                 chosen = cand
                                 break
                         if chosen is not None:
@@ -1228,6 +1321,7 @@ class WorkerPool:
                             async with io_lock:
                                 claim_error = self._claim_tasks(chosen, worker_id)
                             if claim_error is not None:
+                                pending.clear()
                                 chosen_ids = self._group_task_ids(chosen)
                                 failed_task_ids.update(chosen_ids)
                                 claim_failures.append({"task_ids": chosen_ids, "error": claim_error})
@@ -1246,7 +1340,7 @@ class WorkerPool:
                             active_tasks[worker_id] = chosen
                             dispatched_task_ids.update(self._group_task_ids(chosen))
                             break
-                        if not active_tasks:
+                        if not active_tasks and not reviewing:
                             cond.notify_all()
                             return
                         await cond.wait()
@@ -1269,9 +1363,22 @@ class WorkerPool:
                 except asyncio.CancelledError:
                     active_tasks.pop(worker_id, None)
                     if not runtime_lease_lost(self.lease):
-                        unreleased = await run_cleanup_once(self._release_claims, self._group_task_ids(chosen))
+                        unreleased = await run_cleanup_once(
+                            self._release_claims, self._group_task_ids(chosen), worker_id
+                        )
                         release_failures.extend(unreleased)
                     raise
+                except QuotaPausedError as exc:
+                    async with cond:
+                        stopped_reason = "quota_paused"
+                        active_tasks.pop(worker_id, None)
+                        if not runtime_lease_lost(self.lease):
+                            release_failures.extend(self._release_claims(self._group_task_ids(chosen), worker_id))
+                        receipts.append(
+                            {"status": "paused", "notes": str(exc), "task_ids": self._group_task_ids(chosen)}
+                        )
+                        cond.notify_all()
+                    return
                 except Exception as exc:
                     receipt = {
                         "group_id": chosen.get("group_id"),
@@ -1284,23 +1391,49 @@ class WorkerPool:
                     }
 
                 receipt.setdefault("group_id", chosen.get("group_id"))
-                receipt.setdefault("worker_id", worker_id)
+                receipt["worker_id"] = worker_id
+                drained: list[str] = []
                 receipt.setdefault("task_ids", self._group_task_ids(chosen))
                 receipt.setdefault("chapter_ids", list(chosen.get("chapter_ids") or []))
 
                 async with cond:
                     try:
+                        pending.clear()
                         if str(receipt.get("status") or "").lower() != "completed":
                             failed_task_ids.update(self._group_task_ids(chosen))
                         if runtime_lease_lost(self.lease):
                             receipt["spec_update_skipped"] = "runtime_lease_lost"
                         else:
                             async with io_lock:
-                                self._complete_tasks(chosen, receipt)
+                                try:
+                                    chapters = self._complete_tasks(chosen, receipt)
+                                    if review_chapter is not None:
+                                        drained = [cid for cid in chapters if cid not in reviewing]
+                                        reviewing.update(drained)
+                                except RuntimeError as exc:
+                                    failed_task_ids.update(self._group_task_ids(chosen))
+                                    receipt.update(status="blocked", notes=str(exc))
+                                    plan_error = str(exc)
                         receipts.append(receipt)
                     finally:
                         active_tasks.pop(worker_id, None)
                         cond.notify_all()
+
+                if drained and review_chapter is not None:
+                    try:
+                        for cid in drained:
+                            if runtime_lease_lost(self.lease):
+                                break
+                            await review_chapter(cid)
+                    except QuotaPausedError:
+                        stopped_reason = "quota_paused"
+                    except Exception as exc:
+                        receipt["review_error"] = str(exc)
+                    finally:
+                        async with cond:
+                            reviewing.difference_update(drained)
+                            pending.clear()
+                            cond.notify_all()
 
         await asyncio.gather(*(_worker(worker_id) for worker_id in range(self.workers)))
         return {

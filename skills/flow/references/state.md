@@ -13,7 +13,7 @@ Agents read and update these Markdown files in present tense and verify continui
   - **`ignore_policy: local-only`**: `.agents/` lives in the primary checkout (`$MAIN_WORKTREE/.agents`, symlinked at `$WORKTREE/.agents`); read and write Flow Markdown in the primary checkout.
 - **Single-Chapter Flow (Default for Cohesive Features)**:
   - `<flow-root>/spec.md` (`has_chapters: false`) + `<flow-root>/tasks/tNN-<slug>.md` (`worksheet_format: compact` or `full`).
-- **Multi-Chapter Flow (Staged Checkpoints, Parallel Subsystems, `empirical_dependent` Checks, or `/flow:prd`)**:
+- **Multi-Chapter Flow (Staged Checkpoints, Parallel Subsystems, `empirical_dependent` Checks, or `/flow prd`)**:
   - `<flow-root>/spec.md` — Full roadmap (`has_chapters: true`, `current_chapter`, `chapters: [ch01-<slug>, ...]`, shared module interfaces and types, `Documentation & OKF Knowledge Plan`, chapter checklist, and `Current State & Remaining Plan Snapshot`).
   - `<flow-root>/chapters/index.md` — Frontmatter-free OKF v0.3 catalog (`# Chapters: <Title>` + `* [ch01 — <Title>](ch01-<slug>/spec.md) — [<state>] <one-sentence scope>`).
   - `<flow-root>/chapters/chNN-<slug>/{spec.md,planner-notes.md,tasks/tNN-<slug>.md}` (never mix root `specs/<flow_id>/tasks/` with `chapters/`).
@@ -145,6 +145,6 @@ tags: [feature, auth, tdd]
 
 ## State Mutations & Commit Sequencing
 
-1. **Plan & Validate**: Write specs, task worksheets, and `chapters/<ch_id>/planner-notes.md`, run `/flow:validate` (`exit 0`), pass independent review, and stamp `status: stable` plus `plan_commit: <HEAD_SHA>`.
-2. **Run Parallel Steps & CLI Sync**: Build task briefs with `flow tasks plan --flow <flow_id> --briefs --json`, run up to `4` workers per step editing separate files, and sync checklists between steps with `flow sync` (or `flow spec sync`). Also track per-author out-of-tree review notes under `<git-common-dir>/spec-feedback/<flow_id>/<author_slug>.json` (merging sibling stores on read) and optional orphan collaboration snapshots on `flow-specs`.
+1. **Plan & Validate**: Write specs, task worksheets, and `chapters/<ch_id>/planner-notes.md`, run `/flow validate` (`exit 0`), pass independent review, and stamp `status: stable` plus `plan_commit: <HEAD_SHA>`.
+2. **Run Parallel Steps & CLI Sync**: Build task briefs with `flow tasks plan --flow <flow_id> --briefs --json`, run up to the available worker budget per step editing separate files, and sync checklists between steps with `flow sync` (or `flow spec sync`). Also track per-author out-of-tree review notes under `<git-common-dir>/spec-feedback/<flow_id>/<author_slug>.json` (merging sibling stores on read) and optional orphan collaboration snapshots on `flow-specs`.
 3. **Commit Code First**: Validate at closeout, commit owned `files:`/`tests:` first to obtain `<CODE_SHA>`, and stamp `commit: <CODE_SHA>`, `[x] [<CODE_SHA>]`, and present-tense Markdown/OKF updates in the pre-review sync commit (never `git commit --amend`) before stamping `last_reviewed_commit`.

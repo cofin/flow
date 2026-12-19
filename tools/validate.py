@@ -195,21 +195,7 @@ SCHEMA_CARD_REQUIRED_KEYS: tuple[str, ...] = (
     "tags",
 )
 
-EXPECTED_SKILLS: frozenset[str] = frozenset(
-    {
-        "debloat",
-        "flow",
-        "flow-completion",
-        "flow-dispatch",
-        "flow-docs",
-        "flow-execution",
-        "flow-learn",
-        "flow-planning",
-        "flow-setup",
-        "multi-harness-plugins",
-        "okf",
-    }
-)
+EXPECTED_SKILLS: frozenset[str] = frozenset({"flow"})
 
 EXPECTED_AGENTS: frozenset[str] = frozenset(
     {

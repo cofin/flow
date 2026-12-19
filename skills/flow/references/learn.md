@@ -1,13 +1,13 @@
-# Flow Learn (`/flow:learn`, `refresh`, `sync`)
+# Flow Learn (`/flow learn`, `refresh`, `sync`)
 
-`/flow:learn [scope]` aligns the codebase, Git history, `.agents/bundles/knowledge/**`, `.agents/bundles/product/**`, active or completed `.agents/bundles/specs/**`, and `.agents/skills/` plus `.agents/agents/`. (For user-facing docs, READMEs, or PR bodies, route to [`flow-docs`](../../flow-docs/SKILL.md).)
+`/flow learn [scope]` aligns the codebase, Git history, `.agents/bundles/knowledge/**`, `.agents/bundles/product/**`, active or completed `.agents/bundles/specs/**`, and `.agents/skills/` plus `.agents/agents/`. (For user-facing docs, READMEs, or PR bodies, route to [`flow-docs`](../guides/flow-docs.md).)
 
 It combines four operations into one workflow that can run **at any point**:
 
 - **`refresh`**: Cross-machine (`git pull`) and cross-harness catch-up.
 - **`sync`**: Projecting `tasks/*.md`, `chapters/<ch_id>/spec.md`, and Git commits into `chapters/index.md`, root `spec.md` checklists, and `## 6. Current State & Remaining Plan Snapshot` in present tense.
 - **`knowledge`**: Parallel OKF v0.3 knowledge updates across namespaces, domain glossary sharpening, and `.agents/skills/` updates.
-- **`docs`**: Updating user-facing docs (`README.md`, `docs/`) to match current code via [`../../flow-docs/SKILL.md`](../../flow-docs/SKILL.md).
+- **`docs`**: Updating user-facing docs (`README.md`, `docs/`) to match current code via [`../guides/flow-docs.md`](../guides/flow-docs.md).
 
 ## Phase 1: Catch-Up & Drift Assessment
 
@@ -20,8 +20,8 @@ It combines four operations into one workflow that can run **at any point**:
      - **Task closed, commit missing**: If a `completed`/`closed` task points to a SHA absent from `HEAD` history, flag the conflict in the status summary instead of guessing.
      - **Stale cross-harness claims**: If `state: in_progress` (or `open` with non-null `claimed_by`) came from a prior session and no dirty files match `files:`/`tests:`, clear `claimed_by: null`, `claimed_at: null`, and reset `state: pending`.
      - **Present-Tense Checklist & Snapshot Sync**: Project `tasks/*.md` and `chapters/<ch_id>/spec.md` states into owning `spec.md` markers (`[ ]`, `[~]`, `[x] [<sha>]`, `[!]`, `[-]`), `chapters/index.md`, `current_chapter`, `current_task`, `[k/N files documented]`, and `## 6. Current State & Remaining Plan Snapshot`.
-     - **Chapter Parity & Review Check**: Confirm 1:1 parity across `chapters/ch*/`, `chapters/index.md`, and root `spec.md`, and flag any completed chapter lacking a fresh `last_reviewed_commit` for `/flow:review`.
-     - **Target Symbol Drift**: Check open `tasks/<id>-<slug>.md` and downstream chapters for drifted `files:` or `path/to/file::Symbol` anchors, and flag them for `/flow:revise <flow_id> [chapter_id]`.
+     - **Chapter Parity & Review Check**: Confirm 1:1 parity across `chapters/ch*/`, `chapters/index.md`, and root `spec.md`, and flag any completed chapter lacking a fresh `last_reviewed_commit` for `/flow review`.
+     - **Target Symbol Drift**: Check open `tasks/<id>-<slug>.md` and downstream chapters for drifted `files:` or `path/to/file::Symbol` anchors, and flag them for `/flow revise <flow_id> [chapter_id]`.
      - **Mid-Flow Discovery Harvest**: Extract confirmed discoveries from `tasks/*.md` (`## Notes & Discoveries`) and promoted `research/*.md` into `knowledge/**`.
 2. **Source-to-Knowledge Drift (`sources[].resource` Check)**:
    - Scan every `.agents/bundles/knowledge/**/*.md` chapter's `sources[].resource` paths (`repo:path/to/file::Symbol`) and prose `path/to/file::Symbol` references.
@@ -41,7 +41,7 @@ It combines four operations into one workflow that can run **at any point**:
      - **Idiomatic Patterns & Anti-Patterns (`knowledge/patterns/<topic>.md`)**: Document reusable patterns anchored to `path/to/file::Symbol`, paired with anti-patterns and `Reason:` notes.
      - **Verification & Testing (`knowledge/testing/<topic>.md` & `knowledge/workflow.md`)**: Document canonical test file mappings, local test doubles vs. external boundary mocks, real-code test rules, and fast inner-loop commands.
      - **Operational Gotchas & ADRs (`knowledge/gotchas/<area>.md` & `knowledge/decisions/adr-NNN-<slug>.md`)**: Document non-obvious footguns and apply the **ADR Filter** (*hard to reverse + surprising without context + genuine trade-off*).
-2. **Enforce `OKF v0.3` & Current-State Rules ([`../../flow-docs/references/agent-context.md`](../../flow-docs/references/agent-context.md))**:
+2. **Enforce `OKF v0.3` & Current-State Rules ([`../guides/flow-docs/agent-context.md`](../guides/flow-docs/agent-context.md))**:
    - **Codebase Truth Only**: Delete claims whose files or symbols no longer exist.
    - **Single-Sentence Scope Test**: If a chapter needs more than one sentence in `description:` or exceeds `~200` lines, split it into sub-chapters under `knowledge/<namespace>/<subsystem>/<topic>.md` with a frontmatter-free `index.md`.
    - **Current State Only**: Rewrite drifted sections in place in present tense. Delete chronological narrative (`"added in flow X"`), `Revision History` sections, standalone `---` body rules, and filler prose.
@@ -67,4 +67,4 @@ It combines four operations into one workflow that can run **at any point**:
    - **Flow & Environment**: Active `flow_id`, `state`, `current_chapter` (`k/N chapters`), `plan_revision`, `branch @ HEAD`, and working tree status.
    - **Catch-Up & Sync**: Commits synced from other machines/sessions, stale claims released, checklists/roadmaps synced, and unreviewed completed chapters flagged.
    - **Knowledge, Docs & Skills**: Drifted sources repaired, `[k/N files documented]` status, new or split `knowledge/**` chapters, and updated `.agents/skills/` and `.agents/agents/`.
-   - **Next Exact Step**: The exact chapter/task to run next (`/flow:implement <flow_id>`), review (`/flow:review <flow_id> <ch_id>`), or revise (`/flow:revise <flow_id> <ch_id>`).
+   - **Next Exact Step**: The exact chapter/task to run next (`/flow implement <flow_id>`), review (`/flow review <flow_id> <ch_id>`), or revise (`/flow revise <flow_id> <ch_id>`).

@@ -23,7 +23,7 @@ import {
 import { extractTruthBlock, parseFrontmatter } from "./core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "./core/harness-skills.mjs";
 import { resolveWorktreeContext } from "./core/worktree.mjs";
-import { asOkfTags, evaluateTrust } from "./knowledge/okf-v03.mjs";
+import { asOkfList, asOkfTags, evaluateTrust, isOkfConcept } from "./knowledge/okf-v03.mjs";
 import { SpecActivity } from "./spec/spec-activity.mjs";
 import { SpecFeedbackStore } from "./spec/feedback.mjs";
 import { SpecEngine } from "./spec/spec-engine.mjs";
@@ -176,9 +176,9 @@ export class BundleSnapshotBuilder {
     for (const sub of includeKnowledge ? ["knowledge", "product", "decisions", "research", "wiki"] : []) {
       const subDir = path.join(bundleRoot, sub);
       for (const mdFile of walkMarkdownFiles(subDir)) {
-        if (path.basename(mdFile) === "index.md") continue;
         const raw = fs.readFileSync(mdFile, "utf8");
         const { frontmatter, body } = parseFrontmatter(raw);
+        if (!isOkfConcept(mdFile, frontmatter)) continue;
         const relPath = toPosixRelative(agentsBaseRoot, mdFile);
         const relToBundle = toPosixRelative(bundleRoot, mdFile);
         const conceptId = relToBundle.replace(/\.md$/i, "");
@@ -193,13 +193,13 @@ export class BundleSnapshotBuilder {
           scopedTrust: trustEval.scoped_trust,
           verifiedBeforeChange: trustEval.verified_before_change,
           stale: trustEval.stale,
-          type: String(frontmatter.type || (sub === "decisions" ? "Decision" : sub === "research" ? "Research" : "Concept")),
+          type: frontmatter.type,
           title: String(frontmatter.title || body.match(/^#\s+(.+?)\s*$/m)?.[1] || path.basename(mdFile, ".md")),
           description: String(frontmatter.description || ""),
           status: trustEval.status,
           tags: asOkfTags(frontmatter.tags),
           truthBlock: extractTruthBlock(body),
-          sourcesCount: Array.isArray(frontmatter.sources) ? frontmatter.sources.length : 0,
+          sourcesCount: asOkfList(frontmatter.sources).length,
           relPath,
           unresolvedComments: commentCounts[relPath] || 0,
         });

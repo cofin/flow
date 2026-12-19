@@ -1,21 +1,16 @@
----
-name: flow-completion
-description: "Use when running PR reviews, pull request reviews, code reviews, diff reviews, self-reviews, spec reviews, or subtraction-only simplify reviews, finishing and syncing completed specs, archiving, cleaning up, reverting, or validating Flow bundles. Don't use for planning new specs (use flow-planning) or implementing open tasks (use flow-execution)."
----
-
 # Flow Completion
 
 <!-- lifecycle-ownership: owner=flow-completion; operations=review,simplify,finish,archive,cleanup,revert,validate -->
 
 ## Trigger
 
-Use for `review` ([`../flow/references/review.md`](../flow/references/review.md)), teammate PR review ([`../flow/references/peer-change-review.md`](../flow/references/peer-change-review.md)), `simplify` ([`../../templates/agent/simplify-card.md`](../../templates/agent/simplify-card.md)), `finish` ([`../flow/references/finish.md`](../flow/references/finish.md)), `archive` ([`../flow/references/archive.md`](../flow/references/archive.md)), `cleanup` ([`../flow/references/cleanup.md`](../flow/references/cleanup.md)), `revert` ([`../flow/references/revert.md`](../flow/references/revert.md)), and `validate` ([`../flow/references/validate.md`](../flow/references/validate.md)).
+Use for `review` ([`../references/review.md`](../references/review.md)), teammate PR review ([`../references/peer-change-review.md`](../references/peer-change-review.md)), `simplify` ([`../../../templates/agent/simplify-card.md`](../../../templates/agent/simplify-card.md)), `finish` ([`../references/finish.md`](../references/finish.md)), `archive` ([`../references/archive.md`](../references/archive.md)), `cleanup` ([`../references/cleanup.md`](../references/cleanup.md)), `revert` ([`../references/revert.md`](../references/revert.md)), and `validate` ([`../references/validate.md`](../references/validate.md)).
 
 ## Workflow
 
 1. **Independent Chapter or Flow Review (`review [flow_id] [chapter_id]`)**:
    - Compute the exact `base_commit..head_commit` range for the target chapter or full flow and inspect the changed code, test, spec, OKF, and doc surface.
-   - Dispatch isolated reviewers planned via `flow review plan --json`. Non-small diffs include a subtraction-only `simplify` reviewer beside `conformance` and `quality`. For a standalone subtraction pass (`simplify <target>`), pin a 1-to-2-line behavior goal and pass `--mode simplify` with [`../../templates/agent/simplify-card.md`](../../templates/agent/simplify-card.md). Run `workflows/flow-dual-review/workflow.py` on Google Antigravity (checking `git status --porcelain` afterward), or isolated `@code-reviewer`, `@quality-reviewer`, and matching `.agents/agents/<domain>-reviewer` subagents elsewhere ([`../flow/references/orchestration.md`](../flow/references/orchestration.md)). Pass only disk paths (`spec.md`, `chapters/index.md`, `chapters/<ch_id>/spec.md`, `tasks/*.md`, `.agents/skills/`, and `knowledge/`).
+   - Dispatch isolated reviewers planned via `flow review plan --json`. Non-small diffs include a subtraction-only `simplify` reviewer beside `conformance` and `quality`. For a standalone subtraction pass (`simplify <target>`), pin a 1-to-2-line behavior goal and pass `--mode simplify` with [`../../../templates/agent/simplify-card.md`](../../../templates/agent/simplify-card.md). Run `workflows/flow-dual-review/workflow.py` on Google Antigravity (checking `git status --porcelain` afterward), or isolated `@code-reviewer`, `@quality-reviewer`, and matching `.agents/agents/<domain>-reviewer` subagents elsewhere ([`../references/orchestration.md`](../references/orchestration.md)). Pass only disk paths (`spec.md`, `chapters/index.md`, `chapters/<ch_id>/spec.md`, `tasks/*.md`, `.agents/skills/`, and `knowledge/`).
    - Evaluate spec conformance, present-tense Markdown and doc sync, repository standards and deep-module design, and quality, current-state doc hygiene, and debloat.
    - Decide on each finding (`ADOPT` vs. `CONTEST` vs. `ESCALATE`), fix adopted code or doc-drift findings, re-verify, and stamp `last_reviewed_commit: <REVIEWED_HEAD_SHA>` on the reviewed chapter/flow `spec.md`.
 2. **Finish Flow (`finish` / "finish and sync")**:

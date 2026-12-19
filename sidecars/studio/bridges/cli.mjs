@@ -7,7 +7,7 @@
  * OpenCode V2, Cursor Agent, and Google Antigravity.
  */
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -60,7 +60,17 @@ export class CrossHarnessRunner {
       const hit = whichSync(binaryName, { ...this.env, PATH: resolvedDir });
       if (hit) return hit;
     }
-    return whichSync(binaryName, this.env);
+    const binary = whichSync(binaryName, this.env);
+    if (binary || binaryName !== "cursor-agent") return binary;
+    // "agent" is a generic executable name. Confirm Cursor identity before sending project prompts.
+    const modern = (overrideDir && whichSync("agent", { ...this.env, PATH: overrideDir })) || whichSync("agent", this.env);
+    if (!modern) return null;
+    try {
+      const help = execFileSync(modern, ["--help"], { env: this.env, timeout: 2000, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return /\bcursor\b/i.test(help) && help.includes("--output-format") ? modern : null;
+    } catch {
+      return null;
+    }
   }
 
   detectHarnesses() {
@@ -69,7 +79,7 @@ export class CrossHarnessRunner {
       return {
         id: item.id,
         label: item.label,
-        binary: item.binary,
+        binary: binPath ? path.basename(binPath) : item.binary,
         installed: Boolean(binPath),
         path: binPath,
         supportedModes: VALID_EXECUTION_MODES,
@@ -119,7 +129,7 @@ export class CrossHarnessRunner {
       const args = ["-p", prompt, "--output-format", "stream-json", "--verbose"];
       if (model) args.push("--model", model);
       if (cleanEffort) args.push("--effort", cleanEffort);
-      if (isReadOnly) args.push("--allowedTools", "Read,Grep,Glob");
+      if (isReadOnly) args.push("--tools", "Read,Grep,Glob", "--allowedTools", "Read,Grep,Glob");
       return args;
     }
     if (harness === "codex") {
@@ -140,7 +150,7 @@ export class CrossHarnessRunner {
     if (harness === "cursor-agent") {
       const args = ["-p", "--output-format", "stream-json"];
       if (model) args.push("--model", model);
-      if (!isReadOnly) args.push("--force");
+      if (isReadOnly) args.push("--mode=ask");
       args.push(prompt);
       return args;
     }
@@ -164,6 +174,8 @@ export class CrossHarnessRunner {
    *   prompt: string,
    *   authorVendor?: string | null,
    *   useAppServer?: boolean,
+   *   quotaConfirmed?: boolean,
+   *   allowModelFallback?: boolean,
    * }} params
    */
   async delegate(params) {
@@ -186,6 +198,13 @@ export class CrossHarnessRunner {
 
     if (chosenHarness === "codex" && params.useAppServer === true) {
       await this.codexBridge.connect({ cwd: workspacePath, isolatedHomeRoot: path.join(workspacePath, ".agents", "worktrees") });
+      const quota = await this.codexBridge.readQuota();
+      if (quota && (quota.remaining === 0 || (quota.remaining <= 0.25 && params.quotaConfirmed !== true))) {
+        return {
+          delegated: false, harness: "codex-app-server", status: "quota_paused", quota,
+          outputText: "Codex quota is low. Confirm continuing, pause until reset, or select a different model.",
+        };
+      }
       const thread = await this.codexBridge.startThread({
         cwd: workspacePath,
         model: selected.model || undefined,
@@ -217,7 +236,7 @@ export class CrossHarnessRunner {
       prompt: params.prompt,
       model: selected.model || undefined,
       effort: selected.effort || undefined,
-      fallbackChain: selected.fallback_chain || [],
+      allowModelFallback: params.allowModelFallback === true,
       wait: true,
     });
   }
@@ -270,7 +289,7 @@ export class CrossHarnessRunner {
     }
     const orderedDynamic = Array.isArray(params.fallbackChain) && params.fallbackChain.length > 0
       ? params.fallbackChain
-      : routed.fallback_chain || [];
+      : params.allowModelFallback === true ? routed.fallback_chain || [] : [];
     for (const step of orderedDynamic) {
       if (!step?.model || step.model === requestedModel) continue;
       if (!attemptChain.some((a) => a.model === step.model && a.effort === (step.effort || null))) {

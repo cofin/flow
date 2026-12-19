@@ -1,4 +1,4 @@
-# Flow Research & Prototyping (`/flow:research`, `/flow:task`)
+# Flow Research & Prototyping (`/flow research`, `/flow task`)
 
 Run primary-source research across codebases, external SDK/protocol docs, or time-boxed throwaway prototypes in `.agents/scratch/<slug>/`.
 Promote validated findings into `.agents/bundles/research/<topic>_<YYYYMMDD>.md` or `.agents/bundles/specs/<flow_id>/research/<topic>_<YYYYMMDD>.md`.
@@ -33,7 +33,7 @@ otherwise: direct_file_reads_for_one_or_two_files_in_single_module
    - On Google Antigravity (`run_workflow` / `invoke_subagent`), dispatch with `type_name="self"` and `model="inherit"` pointing to `agents/researcher.md` (`schema=RESEARCH_RESULT_SCHEMA` when using `run_workflow` `parallel()`).
    - Run `git status --porcelain` after completion to confirm zero working-tree mutations.
 
-## 2. Throwaway Prototyping & Ephemeral Spikes (`/flow:task`)
+## 2. Throwaway Prototyping & Ephemeral Spikes (`/flow task`)
 
 A prototype is **throwaway code that answers a design question** before locking a spec.
 Never write prototype code into production files.
@@ -50,7 +50,7 @@ Never write prototype code into production files.
 - **Untracked Scratch Location Only**: All spike files live in `.agents/scratch/<slug>/` (`notes.md`, `findings.md`, and prototype scripts). `.agents/scratch/` is untracked and never committed to `main`.
 - **Trivial to Run & In-Memory State**: Start from one command (or double-clicking an HTML file), keep state in memory, skip polish or abstractions, and print full state after every transition.
 - **Explicit Resolution (`Promote`, `Keep Notes`, or `Discard`)**:
-  - **Promote to Spec/PRD**: Fold the validated decision into `spec.md` (`/flow:spec` or `/flow:prd`), document rejected alternatives, and delete `.agents/scratch/<slug>/`.
+  - **Promote to Spec/PRD**: Fold the validated decision into `spec.md` (`/flow spec` or `/flow prd`), document rejected alternatives, and delete `.agents/scratch/<slug>/`.
   - **Keep Research Notes**: Distill empirical findings into an OKF Research document (`.agents/bundles/research/<topic>_<YYYYMMDD>.md`), delete `.agents/scratch/<slug>/`, and run `git checkout -- .`. Never move raw `findings.md` into `bundles/` as-is.
   - **Discard**: Delete `.agents/scratch/<slug>/` and restore a clean working tree.
 
@@ -95,5 +95,5 @@ Cite every verified claim with `[^primary-1]` footnotes resolved at the bottom o
 
 ## 4. Promotion & Knowledge Capture
 
-- **Promotion into a Spec**: When `/flow:prd` or `/flow:spec` adopts a research note from `.agents/bundles/research/<topic>_<YYYYMMDD>.md`, move it into `.agents/bundles/specs/<flow_id>/research/<topic>_<YYYYMMDD>.md`. Set `state: promoted` and `promoted_to: <flow_id>`, update frontmatter-free `research/index.md` if present, and add its path to `research: [...]` in `spec.md`. `.agents/bundles/research/` holds un-promoted research only.
-- **Capture into Knowledge**: When `/flow:implement` (chapter closeout), `/flow:learn`, or `/flow:archive` updates durable knowledge, fold verified facts from `specs/<flow_id>/research/*.md` into `.agents/bundles/knowledge/**` in present tense with `sources:` and `[^id]:` footnotes.
+- **Promotion into a Spec**: When `/flow prd` or `/flow spec` adopts a research note from `.agents/bundles/research/<topic>_<YYYYMMDD>.md`, move it into `.agents/bundles/specs/<flow_id>/research/<topic>_<YYYYMMDD>.md`. Set `state: promoted` and `promoted_to: <flow_id>`, update frontmatter-free `research/index.md` if present, and add its path to `research: [...]` in `spec.md`. `.agents/bundles/research/` holds un-promoted research only.
+- **Capture into Knowledge**: When `/flow implement` (chapter closeout), `/flow learn`, or `/flow archive` updates durable knowledge, fold verified facts from `specs/<flow_id>/research/*.md` into `.agents/bundles/knowledge/**` in present tense with `sources:` and `[^id]:` footnotes.
