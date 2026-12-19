@@ -746,3 +746,43 @@ def test_install_cli_status_separates_existing_stale_shim_from_current(tmp_path:
     missing_text = _install_cli(tmp_path, bin_dir, "--status").stdout
     assert "exists=false, current=false, target=none" in missing_text
     assert "install-cli' to install it." in missing_text
+
+
+def test_make_audit_ignores_only_shell_comments(tmp_path: Path) -> None:
+    bundle = _bundle(tmp_path)
+    (bundle / "knowledge").mkdir()
+    (tmp_path / "Makefile").write_text("install:\n", encoding="utf-8")
+    (bundle / "knowledge/workflow.md").write_text(
+        "```bash\n"
+        "make install # uv sync\n"
+        "make install missing # uv sync && make ignored\n"
+        "make VAR='a # b' single\n"
+        'make VAR="a # b" double\n'
+        r"make \# escaped"
+        "\n"
+        "make VAR=value#hash attached\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    audit = _flow(tmp_path, "setup", "audit")
+    missing = {i["message"].split("'")[1] for i in audit["issues"] if i["code"] == "make_target_unresolved"}
+    assert missing == {"make missing", "make single", "make double", "make escaped", "make attached"}
+
+
+def test_studio_resolves_mise_before_volta_with_minimal_path(tmp_path: Path) -> None:
+    assert NODE_BIN
+    binary = "node.exe" if sys.platform == "win32" else "node"
+    mise = tmp_path / ".local/share/mise/shims" / binary
+    volta = tmp_path / ".volta/bin" / binary
+    for shim in (mise, volta):
+        shim.parent.mkdir(parents=True)
+        shim.touch()
+    module = (REPO_ROOT / "sidecars/studio/core/fs-io.mjs").as_uri()
+    script = f"""
+import {{resolveNodeBinary}} from {json.dumps(module)};
+const HOME = {json.dumps(str(tmp_path))};
+console.log(resolveNodeBinary({{ HOME, PATH: "" }}));
+console.log(resolveNodeBinary({{ HOME, PATH: {json.dumps(str(volta.parent))} }}));
+"""
+    output = subprocess.check_output([NODE_BIN, "--input-type=module", "-e", script], text=True)
+    assert output.splitlines() == [str(mise), str(volta)]

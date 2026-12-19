@@ -45,7 +45,7 @@ export function parseTomlSections(tomlText) {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
 
-    const headerMatch = trimmed.match(/^\[([^\[\]]+)\]$/);
+    const headerMatch = trimmed.match(/^\[([^[\]]+)\]$/);
     if (headerMatch) {
       currentSection = headerMatch[1].trim();
       rawSections.add(currentSection);

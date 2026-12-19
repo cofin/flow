@@ -11,7 +11,6 @@ import path from "node:path";
 import {
   isClosedState,
   parseClaimIdentity,
-  readJsonSafe,
   readStudioLiveState,
   runtimeBaseDir,
   workspaceRuntimeId,

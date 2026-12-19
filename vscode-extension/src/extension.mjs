@@ -809,7 +809,7 @@ export async function activateWithVscode(context, vscode) {
       }
       if (msg.type === "apiRequest") {
         try {
-          const reqPayload = { ...(msg.payload || {}) };
+          const reqPayload = { ...msg.payload };
           const currentWs = resolveWorkspaceRoot(vscode);
           const allFolders = listVscodeWorkspacePaths(vscode);
           if (!reqPayload.activeWorkspaceUris && currentWs) {

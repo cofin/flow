@@ -32,7 +32,6 @@ import {
   extractHeadings,
   extractTruthBlock,
   hasOrderedRequiredHeadings,
-  scanWikilinks,
 } from "../core/frontmatter.mjs";
 import { formatFlowOperationPrompt } from "../core/harness-skills.mjs";
 import { discoverSpecRoots, resolveWorktreeContext } from "../core/worktree.mjs";
@@ -752,7 +751,7 @@ export class SpecEngine {
         bundle_root: this.bundleRel,
         okf_version: "0.3",
         workflow_preferences: {
-          ...(existing.workflow_preferences || {}),
+          ...existing.workflow_preferences,
           ignore_policy: policy,
         },
       });

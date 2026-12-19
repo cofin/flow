@@ -318,7 +318,7 @@ export class SpecActivity {
     const leaseDir = path.join(runtimeBaseDir(env), workspaceRuntimeId(canonicalRealPath(effectiveRoot)), "subagents");
     const altLeaseDir = path.join(runtimeBaseDir(env), workspaceRuntimeId(effectiveRoot), "subagents");
     const active = new Set();
-    for (const dir of [...new Set([leaseDir, altLeaseDir])]) {
+    for (const dir of new Set([leaseDir, altLeaseDir])) {
       if (!fs.existsSync(dir)) continue;
       for (const fname of fs.readdirSync(dir)) {
         if (!fname.endsWith(".lease")) continue;

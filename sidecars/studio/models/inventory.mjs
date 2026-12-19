@@ -7,7 +7,6 @@
  */
 
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -437,7 +436,7 @@ export class DynamicModelCatalog {
       vendor: "anthropic",
       reasoning: true,
       supported_efforts: ["low", "medium", "high", "xhigh", "max"],
-      ...(roleByAlias.get(id) || {}),
+      ...roleByAlias.get(id),
     }));
   }
 

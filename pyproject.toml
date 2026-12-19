@@ -119,6 +119,16 @@ replace = '"version": "{new_version}"'
 search = '"version": "{current_version}"'
 
 [[tool.bumpversion.files]]
+filename = "package-lock.json"
+replace = "\"name\": \"flow\",\n  \"version\": \"{new_version}\""
+search = "\"name\": \"flow\",\n  \"version\": \"{current_version}\""
+
+[[tool.bumpversion.files]]
+filename = "package-lock.json"
+replace = "\"name\": \"flow\",\n      \"version\": \"{new_version}\""
+search = "\"name\": \"flow\",\n      \"version\": \"{current_version}\""
+
+[[tool.bumpversion.files]]
 filename = "vscode-extension/package-lock.json"
 replace = "\"name\": \"flow-studio\",\n  \"version\": \"{new_version}\""
 search = "\"name\": \"flow-studio\",\n  \"version\": \"{current_version}\""

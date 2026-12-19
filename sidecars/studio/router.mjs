@@ -25,7 +25,6 @@ import {
   pushBundleToKnowledgeCatalog,
 } from "./knowledge/kc-sync.mjs";
 import { splitOkfFrontmatter, migrateOkfBundle, scanOkfBundle, validateOkfBundle } from "./knowledge/okf-v03.mjs";
-import { DynamicModelCatalog } from "./models/inventory.mjs";
 import { AdaptiveModelRouter, DecisionEngine } from "./models/routing.mjs";
 import { BundleSnapshotBuilder } from "./snapshot.mjs";
 import { WorkspaceBundleMigrator } from "./spec/bundle-migrator.mjs";

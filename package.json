@@ -1,7 +1,7 @@
 {
   "name": "flow",
   "version": "0.41.0",
-  "description": "Unified toolkit for Spec-Driven Development",
+  "description": "Spec-driven development for AI coding agents. Edit Markdown specs in Flow Studio and run independent tasks in parallel.",
   "type": "module",
   "main": ".opencode/plugins/flow.js",
   "exports": {
@@ -48,17 +48,31 @@
     "test": "uv run pytest -q"
   },
   "keywords": [
-    "flow",
     "spec-driven-development",
+    "ai-agents",
+    "agent-skills",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "cursor",
+    "opencode",
+    "github-copilot",
+    "mcp",
     "okf",
-    "tdd",
-    "ai-agent",
-    "workflow"
+    "tdd"
   ],
   "author": "cofin",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cofin/flow.git"
+  },
+  "devDependencies": {
+    "markdownlint-cli2": "0.25.0",
+    "oxlint": "1.98.0"
+  },
+  "homepage": "https://github.com/cofin/flow#readme",
+  "bugs": {
+    "url": "https://github.com/cofin/flow/issues"
   }
 }

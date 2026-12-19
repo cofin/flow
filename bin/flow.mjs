@@ -694,7 +694,7 @@ export async function executeFlowCommand(argv = process.argv.slice(2), ctx = {})
     const res = await executeOkfCli(subArgv, { cwd: ws, env });
     return {
       commandKey: "okf",
-      data: wantJson ? res.data : { __text: res.text, ...((typeof res.data === "object" && res.data) || {}) },
+      data: wantJson ? res.data : { __text: res.text, ...(typeof res.data === "object" && res.data) },
       json: wantJson,
       exitCode: res.exitCode,
     };

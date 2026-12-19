@@ -328,7 +328,7 @@ export class ReviewRoster {
     const raw = range === null || range === undefined ? "" : String(range);
     const clean = raw.trim();
     if (!clean) throw new Error("Review range is empty.");
-    if (/[\u0000-\u001f\u007f]/.test(clean)) throw new Error("Review range contains control characters.");
+    if ([...clean].some((c) => c < " " || c === "\u007f")) throw new Error("Review range contains control characters.");
     if (/\s/.test(clean)) throw new Error(`Review range must be a single revision range: ${JSON.stringify(clean)}`);
     if (clean.startsWith("-")) throw new Error(`Review range must not start with '-': ${JSON.stringify(clean)}`);
     return clean;

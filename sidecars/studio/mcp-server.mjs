@@ -583,9 +583,7 @@ export async function handleMcpRequest(
           allReadyChapters: args.all_ready_chapters,
         });
       } else if (name === "flow_tasks") {
-        payload = new TaskPlanner(ws, {
-          ...(args.workers ? { workers: Number(args.workers) } : {}),
-        }).plan({
+        payload = new TaskPlanner(ws, args.workers ? { workers: Number(args.workers) } : {}).plan({
           flowId: args.flow_id,
           chapterId: args.chapter_id || null,
           allReadyChapters: args.all_ready_chapters,

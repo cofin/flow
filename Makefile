@@ -41,7 +41,7 @@ OK := $(shell printf "$(GREEN)✓$(NC)")
 WARN := $(shell printf "$(YELLOW)⚠$(NC)")
 ERROR := $(shell printf "$(RED)✖$(NC)")
 
-MARKDOWN_GLOBS := "skills/**/*.md" "agents/*.md" "rules/*.md" ".agents/rules/*.md" "templates/**/*.md" "CONTRIBUTING.md" "README.md"
+JS_SOURCES := bin sidecars/studio .opencode/plugins mods/claude-flow/hooks tools/scripts vscode-extension/*.mjs vscode-extension/src
 
 .PHONY: help
 help:                                               ## Display this help text for Makefile
@@ -58,6 +58,7 @@ setup-env:                                          ## Configure local environme
 install: destroy clean setup-env                    ## Install the project and dependencies for local development
 	@echo "${INFO} Starting fresh installation..."
 	@uv sync --all-groups
+	@npm ci
 	@echo "${OK} Installation complete!"
 
 .PHONY: upgrade
@@ -65,6 +66,7 @@ upgrade: setup-env                                  ## Upgrade all dependencies 
 	@echo "${INFO} Updating all dependencies..."
 	@uv lock --upgrade
 	@uv sync --all-groups
+	@npm ci
 	@echo "${OK} Dependencies updated"
 
 .PHONY: destroy
@@ -87,7 +89,8 @@ clean:                                              ## Cleanup temporary build a
 
 .PHONY: lint
 lint:                                               ## Check Markdown, Python, and JavaScript sources without changing them
-	@npx --yes markdownlint-cli2 $(MARKDOWN_GLOBS)
+	@node_modules/.bin/markdownlint-cli2
+	@node_modules/.bin/oxlint --deny-warnings --ignore-pattern '**/*.bundle.*' $(JS_SOURCES)
 	@for f in bin/*.mjs sidecars/studio/*.mjs sidecars/studio/*/*.mjs sidecars/studio/web/app.js sidecars/studio/web/host-bridge.js .opencode/plugins/flow.js mods/claude-flow/hooks/*.mjs tools/scripts/*.mjs vscode-extension/*.mjs vscode-extension/src/*.mjs; do [ ! -f "$$f" ] || node --check "$$f" || exit 1; done
 	@uv run ruff check tools/ tests/ workflows/flow_common/
 	@uv run ruff format --check tools/ tests/ workflows/flow_common/
@@ -98,7 +101,7 @@ lint:                                               ## Check Markdown, Python, a
 
 .PHONY: format
 format:                                             ## Fix Markdown and Python formatting explicitly
-	@npx --yes markdownlint-cli2 --fix $(MARKDOWN_GLOBS)
+	@node_modules/.bin/markdownlint-cli2 --fix
 	@uv run ruff check --fix tools/ tests/
 	@uv run ruff format tools/ tests/
 	@echo "${OK} Format complete"

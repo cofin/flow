@@ -33,6 +33,39 @@ export function slowTargetMatcher(targets) {
   return (target) => patterns.some((re) => re.test(target));
 }
 
+/** Split simple shell commands without interpreting separators or comments inside words. */
+function* commandWords(command) {
+  let quote = "";
+  let word = "";
+  let words = [];
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (c === "\\" && quote !== "'") {
+      word += command.slice(i, i + 2);
+      i++;
+    } else if (quote) {
+      if (c === quote) quote = "";
+      word += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      word += c;
+    } else if (c === "#" && !word) {
+      break;
+    } else if (/\s|[;&|]/.test(c)) {
+      if (word) words.push(word);
+      word = "";
+      if (words.length && ";&|".includes(c)) {
+        yield words;
+        words = [];
+      }
+    } else {
+      word += c;
+    }
+  }
+  if (word) words.push(word);
+  if (words.length) yield words;
+}
+
 /**
  * Build-tool targets a shell command runs: `make a b`, `just a`, `task a`, `npm run a`, `pnpm a`.
  *
@@ -41,8 +74,7 @@ export function slowTargetMatcher(targets) {
  */
 export function commandTargets(command) {
   const out = [];
-  for (const segment of String(command || "").split(/&&|\|\||;|\|/)) {
-    const words = segment.trim().split(/\s+/).filter(Boolean);
+  for (const words of commandWords(String(command || ""))) {
     for (let i = 0; i < words.length; i += 1) {
       const runner = words[i];
       if (runner === "make") {
@@ -174,8 +206,7 @@ function parseMakeArgs(args) {
  */
 function makeInvocations(command) {
   const out = [];
-  for (const segment of String(command || "").split(/&&|\|\||;|\|/)) {
-    const words = segment.trim().split(/\s+/).filter(Boolean);
+  for (const words of commandWords(String(command || ""))) {
     const at = words.indexOf("make");
     if (at === -1) continue;
     const { makefile, directory, targets } = parseMakeArgs(words.slice(at + 1));

@@ -434,7 +434,7 @@ function splitPathTail(value) {
  * @returns {{ kind: "bare" | "escape", ref: string } | null}
  */
 function workspaceRepoRef(bundleRoot, workspaceRoot, sourceFile, value) {
-  if (!workspaceRoot || typeof value !== "string" || !value || value.startsWith("/") || /^repo:/.test(value)) {
+  if (!workspaceRoot || typeof value !== "string" || !value || value.startsWith("/") || value.startsWith('repo:')) {
     return null;
   }
   const { head, tail } = splitPathTail(value);

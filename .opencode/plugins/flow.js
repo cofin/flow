@@ -160,7 +160,7 @@ function findFlowRegistrations({ workspaceDir = process.cwd(), env = process.env
     ),
   ];
   const found = [];
-  for (const file of [...new Set(configFiles)]) {
+  for (const file of new Set(configFiles)) {
     let cfg;
     try {
       cfg = parseJsonc(fs.readFileSync(file, "utf8"));

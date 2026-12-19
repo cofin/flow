@@ -1873,7 +1873,7 @@
         const headers = splitRow(line);
         let j = i + 2;
         const rows = [];
-        while (j < rawLines.length && /^\|/.test(rawLines[j].trim())) {
+        while (j < rawLines.length && rawLines[j].trim().startsWith('|')) {
           rows.push(splitRow(rawLines[j]));
           j += 1;
         }
@@ -1954,7 +1954,7 @@
       while (
         j < rawLines.length &&
         rawLines[j].trim() &&
-        !/^(#{1,4}\s|```|~~~|\s*>|\s*(?:[-*+]|\d+\.)\s|\s*([-*_])\1{2,}\s*$|\[\^)/.test(rawLines[j]) &&
+        !/^(?:#{1,4}\s|```|~~~|\s*>|\s*(?:[-*+]|\d+\.)\s|\s*([-*_])\1{2,}\s*$|\[\^)/.test(rawLines[j]) &&
         !/^\|.*\|/.test(rawLines[j].trim())
       ) {
         pLines.push(rawLines[j]);

@@ -12,7 +12,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { readJsonSafe, StudioStateStore, uriToWorkspacePath, writeJsonAtomic } from "../core/fs-io.mjs";
+import { uriToWorkspacePath } from "../core/fs-io.mjs";
 import { DynamicModelCatalog } from "../models/inventory.mjs";
 
 const LS_SERVICE_PREFIX = "/exa.language_server_pb.LanguageServerService/";
