@@ -22,6 +22,7 @@ POST_TOOL_TELEMETRY_PS1 = REPO_ROOT / "hooks" / "post-tool-telemetry.ps1"
 POST_INVOCATION_SH = REPO_ROOT / "hooks" / "post-invocation.sh"
 POST_INVOCATION_PS1 = REPO_ROOT / "hooks" / "post-invocation.ps1"
 STOP_CHECK_SH = REPO_ROOT / "hooks" / "stop-check.sh"
+STOP_CHECK_PS1 = REPO_ROOT / "hooks" / "stop-check.ps1"
 POWERSHELL_BIN = shutil.which("pwsh") or shutil.which("powershell")
 
 
@@ -1025,6 +1026,94 @@ def test_hooks_activity_overlay_and_dirty_sha_relaxation(tmp_path: Path) -> None
     )
     act_after = json.loads(act_files[0].read_text(encoding="utf-8"))
     assert act_after["active"] is False
+
+
+@pytest.mark.parametrize("shell", ("sh", "ps1"))
+def test_stop_check_scopes_specs_to_editing_session(tmp_path: Path, shell: str) -> None:
+    """Verify a spec edited only by another session never blocks Stop, while unknown ownership still does."""
+    if shell == "ps1" and POWERSHELL_BIN is None:
+        pytest.skip("pwsh or powershell is not installed on this host")
+    run = _run_hook if shell == "sh" else _run_ps1
+    telemetry = POST_TOOL_TELEMETRY_SH if shell == "sh" else POST_TOOL_TELEMETRY_PS1
+    stop_check = STOP_CHECK_SH if shell == "sh" else STOP_CHECK_PS1
+    spec_path = _seed_flow_workspace(tmp_path)
+    spec_path.write_text(
+        "---\ntype: Spec\nflow_id: catalog-ui\nstate: completed\nlast_reviewed_commit: null\n---\n",
+        encoding="utf-8",
+    )
+    rt_dir = tmp_path / "rt"
+    extra_env = {
+        "FLOW_RUNTIME_DIR": str(rt_dir),
+        "FLOW_CONFIG_DIR": str(tmp_path / "cfg"),
+        "FLOW_STOP_CHECK": "enforce",
+    }
+
+    def edit_spec(session: str, **extra: str) -> None:
+        payload = {
+            "cwd": str(tmp_path),
+            "session_id": session,
+            "tool_name": "Edit",
+            "tool_input": {"file_path": spec_path.as_posix()},
+            **extra,
+        }
+        run(telemetry, "claude", payload, extra_env=extra_env)
+        for live_state in rt_dir.glob("*/studio-live-state.json"):
+            live_state.unlink()
+
+    def is_blocked(session: str, harness: str = "claude") -> bool:
+        return run(stop_check, harness, {"cwd": str(tmp_path), "session_id": session}, extra_env=extra_env) != {}
+
+    assert is_blocked("reviewer")
+
+    edit_spec("author")
+    assert is_blocked("author")
+    assert not is_blocked("reviewer")
+    assert is_blocked("reviewer", harness="cursor")
+
+    marker = next(rt_dir.glob("*/spec-editors/catalog-ui/author"))
+    stale = marker.stat().st_mtime - 25 * 60 * 60
+    os.utime(marker, (stale, stale))
+    assert is_blocked("reviewer")
+
+    os.utime(marker)
+    edit_spec("worker", parentConversationId="reviewer")
+    assert is_blocked("reviewer")
+
+
+@pytest.mark.parametrize("shell", ("sh", "ps1"))
+@pytest.mark.parametrize(("dirty", "expect_blocked"), ((True, False), (False, True)))
+def test_stop_check_accepts_uncommitted_marker_while_declared_files_are_dirty(
+    tmp_path: Path, shell: str, dirty: bool, expect_blocked: bool
+) -> None:
+    """Verify ``commit: uncommitted`` follows the same dirty-file rule as an empty commit."""
+    if shell == "ps1" and POWERSHELL_BIN is None:
+        pytest.skip("pwsh or powershell is not installed on this host")
+    git_kw: dict[str, Any] = {"cwd": tmp_path, "check": True, "capture_output": True}
+    subprocess.run(["git", "init"], **git_kw)
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py"], **git_kw)
+    identity = ["-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", *identity, "commit", "-m", "seed"], **git_kw)
+    if dirty:
+        (tmp_path / "app.py").write_text("x = 2\n", encoding="utf-8")
+
+    spec_path = _seed_flow_workspace(tmp_path)
+    spec_path.write_text(
+        "---\ntype: Spec\nflow_id: catalog-ui\nstate: active\n---\n\n- [x] t01 — App (tasks/t01-app.md)\n",
+        encoding="utf-8",
+    )
+    (spec_path.parent / "tasks").mkdir()
+    (spec_path.parent / "tasks" / "t01-app.md").write_text(
+        "---\ntype: Task\nid: catalog-ui:t01\nstate: completed\ncommit: uncommitted\nfiles: [app.py]\n---\n",
+        encoding="utf-8",
+    )
+
+    run, script = (_run_hook, STOP_CHECK_SH) if shell == "sh" else (_run_ps1, STOP_CHECK_PS1)
+    extra_env = {"FLOW_RUNTIME_DIR": str(tmp_path / "rt"), "FLOW_STOP_CHECK": "enforce"}
+    payload = run(script, "claude", {"cwd": str(tmp_path)}, extra_env=extra_env)
+    assert (payload.get("decision") == "block") is expect_blocked, payload
+    if expect_blocked:
+        assert "commit SHA is missing" in payload["reason"]
 
 
 def _guard_verdict(payload: dict[str, Any], harness: str) -> tuple[str, str]:

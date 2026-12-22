@@ -216,6 +216,15 @@ cat > "$STATE_FILE" <<EOF
 }
 EOF
 
+# Record which session edits each spec so stop-check can skip specs owned by other sessions.
+SPEC_REST="${P_FILE##*/"$BUNDLE_REL"/specs/}"
+SPEC_EDITOR="${P_PARENT:-$P_CONV}"
+if [ "$SPEC_REST" != "$P_FILE" ] && [ -n "$SPEC_EDITOR" ] && [ -f "$EFFECTIVE_ROOT/$BUNDLE_REL/specs/${SPEC_REST%%/*}/spec.md" ]; then
+  EDITOR_DIR="$RUNTIME_WS_DIR/spec-editors/${SPEC_REST%%/*}"
+  mkdir -p "$EDITOR_DIR" 2>/dev/null || true
+  touch "$EDITOR_DIR/$(printf '%s' "$SPEC_EDITOR" | sed 's/[^A-Za-z0-9._-]/_/g')" 2>/dev/null || true
+fi
+
 if [ -n "$P_FILE" ] && [ -n "$P_CONV" ] && [ -d "$EFFECTIVE_ROOT/$BUNDLE_REL/specs" ] && command -v node >/dev/null 2>&1; then
   FLOW_CLI_BIN="$HOOK_DIR/../bin/flow.mjs"
   if [ -f "$FLOW_CLI_BIN" ]; then

@@ -135,6 +135,17 @@ $payload = [ordered]@{
 
 ($payload | ConvertTo-Json -Compress) | Set-Content -LiteralPath $StateFile -Encoding UTF8
 
+# Record which session edits each spec so stop-check can skip specs owned by other sessions.
+$specEditor = if ($PParent) { $PParent } else { $PConv }
+$specMatch = [regex]::Match(($PFile -replace '\\', '/'), ".*/$([regex]::Escape($BundleRel))/specs/([^/]+)")
+if ($specMatch.Success -and $specEditor -and (Test-Path -LiteralPath (Join-Path $EffectiveRoot "$BundleRel/specs/$($specMatch.Groups[1].Value)/spec.md") -PathType Leaf)) {
+    try {
+        $editorDir = Join-Path $RuntimeWsDir "spec-editors/$($specMatch.Groups[1].Value)"
+        New-Item -ItemType Directory -Path $editorDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $editorDir ([regex]::Replace($specEditor, '[^A-Za-z0-9._-]', '_'))) -Value $payload.updatedAt -Encoding UTF8
+    } catch {}
+}
+
 if (-not [string]::IsNullOrEmpty($PFile) -and -not [string]::IsNullOrEmpty($PConv)) {
     $specsCheckDir = Join-Path $EffectiveRoot "$BundleRel/specs"
     $flowCliBin = Join-Path (Split-Path -Parent $PSScriptRoot) "bin/flow.mjs"
