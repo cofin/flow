@@ -22,6 +22,7 @@ POST_TOOL_TELEMETRY_PS1 = REPO_ROOT / "hooks" / "post-tool-telemetry.ps1"
 POST_INVOCATION_SH = REPO_ROOT / "hooks" / "post-invocation.sh"
 POST_INVOCATION_PS1 = REPO_ROOT / "hooks" / "post-invocation.ps1"
 STOP_CHECK_SH = REPO_ROOT / "hooks" / "stop-check.sh"
+STOP_CHECK_PS1 = REPO_ROOT / "hooks" / "stop-check.ps1"
 POWERSHELL_BIN = shutil.which("pwsh") or shutil.which("powershell")
 
 
@@ -1025,6 +1026,124 @@ def test_hooks_activity_overlay_and_dirty_sha_relaxation(tmp_path: Path) -> None
     )
     act_after = json.loads(act_files[0].read_text(encoding="utf-8"))
     assert act_after["active"] is False
+
+
+@pytest.mark.parametrize("shell", ("sh", "ps1"))
+def test_stop_check_scopes_specs_to_editing_session(tmp_path: Path, shell: str) -> None:
+    """Verify a spec edited only by another session never blocks Stop, while unknown ownership still does."""
+    if shell == "ps1" and POWERSHELL_BIN is None:
+        pytest.skip("pwsh or powershell is not installed on this host")
+    run = _run_hook if shell == "sh" else _run_ps1
+    telemetry = POST_TOOL_TELEMETRY_SH if shell == "sh" else POST_TOOL_TELEMETRY_PS1
+    stop_check = STOP_CHECK_SH if shell == "sh" else STOP_CHECK_PS1
+    ws = tmp_path / "ws"
+    unreviewed = "---\ntype: Spec\nstate: completed\nlast_reviewed_commit: null\n---\n"
+    spec_path = _seed_flow_workspace(ws)
+    spec_path.write_text(unreviewed, encoding="utf-8")
+    task_path = spec_path.parent / "tasks" / "t01-app.md"
+    task_path.parent.mkdir()
+    task_path.write_text(
+        "---\ntype: Task\nid: catalog-ui:t01\nstate: pending\nfiles:\n  - src/app.py\ntests: [tests/ui]\n---\n",
+        encoding="utf-8",
+    )
+    rt_dir = tmp_path / "rt"
+    extra_env = {
+        "FLOW_RUNTIME_DIR": str(rt_dir),
+        "FLOW_CONFIG_DIR": str(tmp_path / "cfg"),
+        "FLOW_STOP_CHECK": "enforce",
+    }
+
+    def edit(
+        session: str, path: Path, *, key: str = "file_path", env: dict[str, str] | None = None, **extra: str
+    ) -> None:
+        payload = {
+            "cwd": ws.as_posix(),
+            "session_id": session,
+            "tool_name": "Edit",
+            "tool_input": {key: path.as_posix()},
+            **extra,
+        }
+        run(telemetry, "claude", payload, extra_env={**extra_env, **(env or {})})
+        for live_state in rt_dir.glob("*/studio-live-state.json"):
+            live_state.unlink()
+
+    def stop(session: str, harness: str = "claude") -> str:
+        payload = run(stop_check, harness, {"cwd": ws.as_posix(), "session_id": session}, extra_env=extra_env)
+        return str(payload.get("reason") or payload.get("followup_message") or "")
+
+    assert stop("reviewer")
+
+    edit("author", tmp_path / "elsewhere" / ".agents" / "bundles" / "specs" / "catalog-ui" / "spec.md")
+    edit("worker", task_path, env={"FLOW_SWARM_WORKER": "1"})
+    edit("implementer", ws / "src" / "app.py")
+    assert stop("reviewer")
+
+    edit("author", task_path, key="TargetFile")
+    edit("tester", ws / "tests" / "ui" / "test_app.py")
+    edit("reviewer", ws / "src" / "app.pyi")
+    assert stop("author")
+    assert stop("implementer")
+    assert stop("tester")
+    assert not stop("reviewer")
+    assert not stop("reviewer", harness="agy")
+    assert stop("reviewer", harness="cursor")
+
+    other_spec = spec_path.parent.parent / "other-spec" / "spec.md"
+    other_spec.parent.mkdir()
+    other_spec.write_text(unreviewed, encoding="utf-8")
+    reason = stop("reviewer")
+    assert "specs/other-spec" in reason
+    assert "specs/catalog-ui" not in reason
+    shutil.rmtree(other_spec.parent)
+
+    marker = next(rt_dir.glob("*/spec-editors/catalog-ui/author"))
+    stale = marker.stat().st_mtime - 25 * 60 * 60
+    os.utime(marker, (stale, stale))
+    assert stop("reviewer")
+
+    os.utime(marker)
+    edit("worker", spec_path, parentConversationId="reviewer")
+    assert stop("reviewer")
+
+
+@pytest.mark.parametrize("shell", ("sh", "ps1"))
+@pytest.mark.parametrize(
+    ("declared", "expect_blocked"), (("app.py", False), ("new/pkg/mod.py", False), ("clean.py", True))
+)
+def test_stop_check_accepts_uncommitted_marker_while_declared_files_are_dirty(
+    tmp_path: Path, shell: str, declared: str, expect_blocked: bool
+) -> None:
+    """Verify ``commit: uncommitted`` follows the same dirty-file rule as an empty commit."""
+    if shell == "ps1" and POWERSHELL_BIN is None:
+        pytest.skip("pwsh or powershell is not installed on this host")
+    git_kw: dict[str, Any] = {"cwd": tmp_path, "check": True, "capture_output": True}
+    subprocess.run(["git", "init"], **git_kw)
+    (tmp_path / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "app.py", "clean.py"], **git_kw)
+    identity = ["-c", "user.name=Test", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", *identity, "commit", "-m", "seed"], **git_kw)
+    (tmp_path / "app.py").write_text("x = 2\n", encoding="utf-8")
+    (tmp_path / "new" / "pkg").mkdir(parents=True)
+    (tmp_path / "new" / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+
+    spec_path = _seed_flow_workspace(tmp_path)
+    spec_path.write_text(
+        "---\ntype: Spec\nflow_id: catalog-ui\nstate: active\n---\n\n- [x] [abcdef1] t01 — App (tasks/t01-app.md)\n",
+        encoding="utf-8",
+    )
+    (spec_path.parent / "tasks").mkdir()
+    (spec_path.parent / "tasks" / "t01-app.md").write_text(
+        f"---\ntype: Task\nid: catalog-ui:t01\nstate: completed\ncommit: uncommitted\nfiles: [{declared}]\n---\n",
+        encoding="utf-8",
+    )
+
+    run, script = (_run_hook, STOP_CHECK_SH) if shell == "sh" else (_run_ps1, STOP_CHECK_PS1)
+    extra_env = {"FLOW_RUNTIME_DIR": str(tmp_path / "rt"), "FLOW_STOP_CHECK": "enforce"}
+    payload = run(script, "claude", {"cwd": str(tmp_path)}, extra_env=extra_env)
+    assert (payload.get("decision") == "block") is expect_blocked, payload
+    if expect_blocked:
+        assert "commit SHA is missing" in payload["reason"]
 
 
 def _guard_verdict(payload: dict[str, Any], harness: str) -> tuple[str, str]:

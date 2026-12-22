@@ -211,6 +211,7 @@ has_dirty_declared_files() {
       dirty = $0
       sub(/^.* -> /, "", dirty)
       sub(/^\.\//, "", dirty)
+      sub(/"?\/?$/, "", dirty)
       for (i = 1; i <= cnt; i++) {
         t = targets[i]
         sub(/^\.\//, "", t)
@@ -223,6 +224,19 @@ has_dirty_declared_files() {
     }
   ')"
   [ "$MATCH_DIRTY" = "1" ]
+}
+
+# True when another session edited the spec in the last 24 hours and this session edited neither it nor its declared files.
+# Limited to harnesses whose telemetry hook reports edited file paths; anything unknown stays enforced.
+spec_edited_only_elsewhere() {
+  editor_dir="$RUNTIME_WS_DIR/spec-editors/$1"
+  case "$HARNESS" in
+    claude|agy|antigravity) ;;
+    *) return 1 ;;
+  esac
+  [ -n "$SAFE_CONV" ] && [ -d "$editor_dir" ] && [ ! -e "$editor_dir/$SAFE_CONV" ] || return 1
+  [ ! -e "$RUNTIME_WS_DIR/spec-source-editors/$1/$SAFE_CONV" ] || return 1
+  [ -n "$(find "$editor_dir" -type f -mmin -1440 2>/dev/null | head -n 1)" ]
 }
 
 VIOLATIONS=""
@@ -383,7 +397,7 @@ check_tasks_against_spec() {
         expected_mark="x"
         TASK_DONE=$((TASK_DONE + 1))
         case "$t_commit" in
-          ""|null|~)
+          ""|null|~|uncommitted)
             if has_dirty_declared_files "$t_owned"; then
               SCOPE_DIRTY_RELAXED=1
             else
@@ -476,7 +490,7 @@ check_tasks_against_spec() {
             printf "%s: task %s has state marker [%s] in spec.md but expected [%s]", scope, tbase, mark, want_mark
             exit
           }
-          if (want_mark == "x" && tsha != "" && tsha != "null" && match(line, /\[[0-9a-fA-F]{7,40}\]/)) {
+          if (want_mark == "x" && tsha != "" && tsha != "null" && tsha != "uncommitted" && match(line, /\[[0-9a-fA-F]{7,40}\]/)) {
             csha = substr(line, RSTART + 1, RLENGTH - 2)
             if (index(tsha, csha) != 1 && index(csha, tsha) != 1) {
               printf "MISMATCH:%s|%s", tsha, csha
@@ -632,6 +646,7 @@ for root_spec in "$SPECS_DIR"/*/spec.md; do
   [ "$r_type" = "flow" ] && continue
   [ "$r_gate" = "off" ] || [ "$r_gate" = "advisory" ] && continue
   [ "$r_state" = "paused" ] || [ "$r_paused" = "true" ] || [ "$r_handoff" = "true" ] && continue
+  spec_edited_only_elsewhere "$flow_dir_name" && continue
 
   check_living_doc_hygiene "$root_spec" "specs/$flow_dir_name/spec.md" "0"
 

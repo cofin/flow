@@ -40,6 +40,8 @@ PARSED="$(printf '%s\n' "$STDIN_PAYLOAD" | awk '
       s = substr(buf, RSTART, RLENGTH); sub(/^.*"Path"[[:space:]]*:[[:space:]]*"/, "", s); sub(/"$/, "", s); gsub(/\\\\/, "/", s); fpath = s
     } else if (match(buf, /"file_path"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
       s = substr(buf, RSTART, RLENGTH); sub(/^.*"file_path"[[:space:]]*:[[:space:]]*"/, "", s); sub(/"$/, "", s); gsub(/\\\\/, "/", s); fpath = s
+    } else if (match(buf, /"TargetFile"[[:space:]]*:[[:space:]]*"[^"]+"/)) {
+      s = substr(buf, RSTART, RLENGTH); sub(/^.*"TargetFile"[[:space:]]*:[[:space:]]*"/, "", s); sub(/"$/, "", s); gsub(/\\\\/, "/", s); fpath = s
     }
 
     if (match(buf, /"stepIdx"[[:space:]]*:[[:space:]]*[0-9]+/)) {
@@ -215,6 +217,67 @@ cat > "$STATE_FILE" <<EOF
   "specDigest": "$(flow_json_escape "$PREV_DIGEST")"
 }
 EOF
+
+# Print each flow whose task worksheets declare the repository-relative path $1 in files: or tests:.
+flows_declaring_path() {
+  for task_file in "$EFFECTIVE_ROOT/$BUNDLE_REL/specs"/*/tasks/*.md "$EFFECTIVE_ROOT/$BUNDLE_REL/specs"/*/chapters/*/tasks/*.md; do
+    [ -f "$task_file" ] || continue
+    EDITED_PATH="$1" awk '
+      function check(raw,    n, arr, i, item) {
+        sub(/[[:space:]]+#.*$/, "", raw); sub(/^\[/, "", raw); sub(/\][[:space:]]*$/, "", raw)
+        n = split(raw, arr, ",")
+        for (i = 1; i <= n; i++) {
+          item = arr[i]
+          gsub(/^[[:space:]]*["'\'']?|["'\'']?[[:space:]]*$/, "", item); sub(/::.*$/, "", item); sub(/^\.\//, "", item); sub(/\/$/, "", item)
+          if (item != "" && (item == edited || index(edited, item "/") == 1)) found = 1
+        }
+      }
+      BEGIN { edited = ENVIRON["EDITED_PATH"] }
+      NR == 1 { if ($0 !~ /^---[[:space:]]*$/) exit; next }
+      /^---[[:space:]]*$/ { exit }
+      /^(files|tests):/ { sub(/^(files|tests):[[:space:]]*/, ""); check($0); in_list = 1; next }
+      /^[^[:space:]-]/ { in_list = 0 }
+      in_list && /^[[:space:]]*-[[:space:]]+/ { sub(/^[[:space:]]*-[[:space:]]+/, ""); check($0) }
+      END { exit (found ? 0 : 1) }
+    ' "$task_file" || continue
+    flow_name="${task_file#"$EFFECTIVE_ROOT/$BUNDLE_REL/specs/"}"
+    printf '%s\n' "${flow_name%%/*}"
+  done
+}
+
+mark_spec_session() {
+  mkdir -p "$RUNTIME_WS_DIR/$1/$2" 2>/dev/null || true
+  touch "$RUNTIME_WS_DIR/$1/$2/$SPEC_EDITOR" 2>/dev/null || true
+}
+
+# Record sessions that edit a spec, or source files it declares, so stop-check can skip specs owned by other sessions.
+# A worker without a known parent stays unrecorded so its coordinator is still checked.
+SPEC_EDITOR="$(printf '%s' "${P_PARENT:-$P_CONV}" | sed 's/[^A-Za-z0-9._-]/_/g')"
+flow_detect_worker_invocation
+if [ "$IS_WORKER_AGENT" = "1" ] && [ -z "$P_PARENT" ]; then
+  SPEC_EDITOR=""
+fi
+EDIT_REL=""
+for edit_root in "$PROJECT_DIR" "$EFFECTIVE_ROOT" "$(CDPATH= cd -- "$PROJECT_DIR" 2>/dev/null && pwd -P || true)"; do
+  edit_root="${edit_root%/}"
+  [ -n "$edit_root" ] || continue
+  case "$P_FILE" in
+    "$edit_root"/*)
+      EDIT_REL="${P_FILE#"$edit_root"/}"
+      break
+      ;;
+  esac
+done
+if [ -n "$SPEC_EDITOR" ] && [ -n "$EDIT_REL" ]; then
+  SPEC_REST="${EDIT_REL#"$BUNDLE_REL"/specs/}"
+  if [ "$SPEC_REST" = "$EDIT_REL" ]; then
+    flows_declaring_path "$EDIT_REL" | sort -u | while IFS= read -r declared_flow; do
+      mark_spec_session spec-source-editors "$declared_flow"
+    done
+  elif [ -f "$EFFECTIVE_ROOT/$BUNDLE_REL/specs/${SPEC_REST%%/*}/spec.md" ]; then
+    mark_spec_session spec-editors "${SPEC_REST%%/*}"
+  fi
+fi
 
 if [ -n "$P_FILE" ] && [ -n "$P_CONV" ] && [ -d "$EFFECTIVE_ROOT/$BUNDLE_REL/specs" ] && command -v node >/dev/null 2>&1; then
   FLOW_CLI_BIN="$HOOK_DIR/../bin/flow.mjs"

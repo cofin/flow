@@ -200,13 +200,26 @@ if ($null -ne $GitCmd) {
                 if ($dl.Length -gt 3) {
                     $p = $dl.Substring(3).Trim().Trim('"')
                     if ($p.Contains(" -> ")) { $p = ($p -split " -> ")[-1].Trim().Trim('"') }
-                    $GitDirtyFiles += ($p -replace '\\', '/').TrimStart('./')
+                    $GitDirtyFiles += ($p -replace '\\', '/').TrimStart('./').TrimEnd('/')
                 }
             }
         }
     } catch {
         $HasGit = $false
     }
+}
+
+# True when another session edited the spec in the last 24 hours and this session edited neither it nor its declared files.
+# Limited to harnesses whose telemetry hook reports edited file paths; anything unknown stays enforced.
+function Test-SpecEditedOnlyElsewhere([string]$FlowName) {
+    $editorDir = Join-Path $rtPaths.RuntimeWsDir "spec-editors/$FlowName"
+    if ($Harness -notin @("claude", "agy", "antigravity") -or [string]::IsNullOrEmpty($SafeConv)) { return $false }
+    if (-not (Test-Path -LiteralPath $editorDir -PathType Container) -or (Test-Path -LiteralPath (Join-Path $editorDir $SafeConv))) {
+        return $false
+    }
+    if (Test-Path -LiteralPath (Join-Path $rtPaths.RuntimeWsDir "spec-source-editors/$FlowName/$SafeConv")) { return $false }
+    $cutoff = [DateTime]::UtcNow.AddHours(-24)
+    return @(Get-ChildItem -LiteralPath $editorDir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $cutoff }).Count -gt 0
 }
 
 function Test-HasDirtyDeclaredFiles([System.Collections.Generic.List[string]]$OwnedPaths) {
@@ -368,7 +381,7 @@ function Test-TasksAgainstSpec([string]$OwnerSpec, [string]$TasksDir, [string]$S
                 $expMark = "x"
                 $res.Done++
                 $ownedPaths = Get-OwnedPaths $tLines
-                if ([string]::IsNullOrEmpty($tCommit) -or $tCommit -eq "null" -or $tCommit -eq "~") {
+                if ([string]::IsNullOrEmpty($tCommit) -or $tCommit -in @("null", "~", "uncommitted")) {
                     if (Test-HasDirtyDeclaredFiles $ownedPaths) {
                         $res.DirtyRelaxed = $true
                     } else {
@@ -555,6 +568,7 @@ foreach ($fDir in $FlowDirs) {
     if ($rState -eq "archived" -or $rType -eq "flow") { continue }
     if ($rGate -in @("off", "advisory")) { continue }
     if ($rState -eq "paused" -or $rPaused -eq "true" -or $rHandoff -eq "true") { continue }
+    if (Test-SpecEditedOnlyElsewhere $fDir.Name) { continue }
 
     $rHasCh = ($rfm.ContainsKey("has_chapters") -and $rfm["has_chapters"] -eq "true")
     $rCurrCh = if ($rfm.ContainsKey("current_chapter")) { $rfm["current_chapter"] } else { "" }

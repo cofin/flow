@@ -31,7 +31,7 @@ if (-not [string]::IsNullOrWhiteSpace($StdinPayload)) {
         $m = [regex]::Match($StdinPayload, $pat)
         if ($m.Success) { $PTool = $m.Groups[1].Value; break }
     }
-    foreach ($pat in @('"Path"\s*:\s*"([^"]+)"', '"file_path"\s*:\s*"([^"]+)"')) {
+    foreach ($pat in @('"Path"\s*:\s*"([^"]+)"', '"file_path"\s*:\s*"([^"]+)"', '"TargetFile"\s*:\s*"([^"]+)"')) {
         $m = [regex]::Match($StdinPayload, $pat)
         if ($m.Success) { $PFile = ($m.Groups[1].Value -replace '\\\\', '/'); break }
     }
@@ -134,6 +134,71 @@ $payload = [ordered]@{
 }
 
 ($payload | ConvertTo-Json -Compress) | Set-Content -LiteralPath $StateFile -Encoding UTF8
+
+# True when the task worksheet declares the repository-relative path in files: or tests:.
+function Test-TaskDeclaresPath([string]$TaskFile, [string]$EditedPath) {
+    $lines = @(Get-Content -LiteralPath $TaskFile -Encoding UTF8)
+    if ($lines.Count -eq 0 -or $lines[0].Trim() -ne "---") { return $false }
+    $inList = $false
+    for ($i = 1; $i -lt $lines.Count; $i++) {
+        $raw = $null
+        if ($lines[$i].Trim() -eq "---") { break }
+        if ($lines[$i] -match '^(files|tests):\s*(.*)$') {
+            $inList = $true
+            $raw = $Matches[2]
+        } elseif ($lines[$i] -match '^[^\s-]') {
+            $inList = $false
+        } elseif ($inList -and $lines[$i] -match '^\s*-\s+(.+)$') {
+            $raw = $Matches[1]
+        }
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        foreach ($part in (($raw -replace '\s+#.*$', '').Trim().TrimStart('[').TrimEnd(']') -split ',')) {
+            $item = ((($part.Trim().Trim('"').Trim("'")) -replace '::.*$', '') -replace '^\./', '').TrimEnd('/')
+            if ($item -and ($EditedPath -eq $item -or $EditedPath.StartsWith("$item/"))) { return $true }
+        }
+    }
+    return $false
+}
+
+# Record sessions that edit a spec, or source files it declares, so stop-check can skip specs owned by other sessions.
+# A worker without a known parent stays unrecorded so its coordinator is still checked.
+$specEditor = if ($PParent) { $PParent } elseif (Test-FlowWorkerInvocation -StdinPayload $StdinPayload) { "" } else { $PConv }
+$editPath = $PFile -replace '\\', '/'
+$editRel = ""
+foreach ($root in @($ProjectDir, $EffectiveRoot)) {
+    $rootPrefix = ($root -replace '\\', '/').TrimEnd('/') + "/"
+    if ($editPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        $editRel = $editPath.Substring($rootPrefix.Length)
+        break
+    }
+}
+if ($specEditor -and $editRel) {
+    try {
+        $specsRoot = Join-Path $EffectiveRoot "$BundleRel/specs"
+        $markerKind = "spec-editors"
+        $markedFlows = @()
+        if ($editRel.StartsWith("$BundleRel/specs/")) {
+            $flowName = $editRel.Substring("$BundleRel/specs/".Length).Split('/')[0]
+            if (Test-Path -LiteralPath (Join-Path $specsRoot "$flowName/spec.md") -PathType Leaf) { $markedFlows = @($flowName) }
+        } elseif (Test-Path -LiteralPath $specsRoot -PathType Container) {
+            $markerKind = "spec-source-editors"
+            foreach ($specDir in @(Get-ChildItem -LiteralPath $specsRoot -Directory)) {
+                $taskFiles = @(Get-ChildItem -LiteralPath $specDir.FullName -Filter "*.md" -File -Recurse | Where-Object { $_.Directory.Name -eq "tasks" })
+                foreach ($taskFile in $taskFiles) {
+                    if (Test-TaskDeclaresPath $taskFile.FullName $editRel) {
+                        $markedFlows += $specDir.Name
+                        break
+                    }
+                }
+            }
+        }
+        foreach ($flowName in $markedFlows) {
+            $markerDir = Join-Path $RuntimeWsDir "$markerKind/$flowName"
+            New-Item -ItemType Directory -Path $markerDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $markerDir ([regex]::Replace($specEditor, '[^A-Za-z0-9._-]', '_'))) -Value $payload.updatedAt -Encoding UTF8
+        }
+    } catch {}
+}
 
 if (-not [string]::IsNullOrEmpty($PFile) -and -not [string]::IsNullOrEmpty($PConv)) {
     $specsCheckDir = Join-Path $EffectiveRoot "$BundleRel/specs"
