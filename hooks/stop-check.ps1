@@ -200,7 +200,7 @@ if ($null -ne $GitCmd) {
                 if ($dl.Length -gt 3) {
                     $p = $dl.Substring(3).Trim().Trim('"')
                     if ($p.Contains(" -> ")) { $p = ($p -split " -> ")[-1].Trim().Trim('"') }
-                    $GitDirtyFiles += ($p -replace '\\', '/').TrimStart('./')
+                    $GitDirtyFiles += ($p -replace '\\', '/').TrimStart('./').TrimEnd('/')
                 }
             }
         }
@@ -209,7 +209,7 @@ if ($null -ne $GitCmd) {
     }
 }
 
-# True when another session edited the spec in the last 24 hours and this session has no recorded edit.
+# True when another session edited the spec in the last 24 hours and this session edited neither it nor its declared files.
 # Limited to harnesses whose telemetry hook reports edited file paths; anything unknown stays enforced.
 function Test-SpecEditedOnlyElsewhere([string]$FlowName) {
     $editorDir = Join-Path $rtPaths.RuntimeWsDir "spec-editors/$FlowName"
@@ -217,6 +217,7 @@ function Test-SpecEditedOnlyElsewhere([string]$FlowName) {
     if (-not (Test-Path -LiteralPath $editorDir -PathType Container) -or (Test-Path -LiteralPath (Join-Path $editorDir $SafeConv))) {
         return $false
     }
+    if (Test-Path -LiteralPath (Join-Path $rtPaths.RuntimeWsDir "spec-source-editors/$FlowName/$SafeConv")) { return $false }
     $cutoff = [DateTime]::UtcNow.AddHours(-24)
     return @(Get-ChildItem -LiteralPath $editorDir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTimeUtc -gt $cutoff }).Count -gt 0
 }

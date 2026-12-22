@@ -2239,7 +2239,7 @@ def _git_dirty_paths(git_root: Path | None) -> set[str]:
         raw = line[3:].strip().strip('"')
         if " -> " in raw:
             raw = raw.split(" -> ")[-1].strip().strip('"')
-        clean = raw.replace("\\", "/").lstrip("./")
+        clean = raw.replace("\\", "/").lstrip("./").rstrip("/")
         if clean:
             dirty.add(clean)
     return dirty
